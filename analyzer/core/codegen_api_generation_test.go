@@ -104,13 +104,30 @@ func TestGenerateTypesFileEmitsSafeManifestZodContracts(t *testing.T) {
 		{Key: "date", Type: "IsoDateTimeString", Required: true, Zod: &ZodFieldConfig{Base: "iso-datetime"}},
 		{Key: "email", Type: "string", Nullable: true, Required: false, Zod: &ZodFieldConfig{AcceptEmptyString: true, Refinements: []ZodRefinement{{Kind: "email", Message: "valid email"}}}},
 		{Key: "pattern", Type: "string", Required: true, Zod: &ZodFieldConfig{Refinements: []ZodRefinement{{Kind: "regex", Value: `a'); evil()//`, Message: `bad "value"`}}}},
+		{Key: "optionalPattern", Type: "string", Required: false, Zod: &ZodFieldConfig{AcceptEmptyString: true, Refinements: []ZodRefinement{{Kind: "regex", Value: `^[a-z]+$`, Message: "valid slug"}}}},
 	}
 	reachable := map[string]StructDefinition{"x.Payload": {Name: "Payload", Package: "x", Qualified: "x.Payload", Fields: fields}}
 	report := &Report{APIClientConfig: &APIClientConfig{ScalarAliases: []APIScalarAlias{{Name: "IsoDateTimeString", Type: "string"}}}}
 	got := string(generateTypesFile(report, reachable, reachable, map[string]bool{}))
-	for _, want := range []string{"export type IsoDateTimeString = string;", "z.union([z.number(), z.string()])", "z.string().datetime()", ".or(z.literal(''))", ".nullable().optional()", "new RegExp(\"a'); evil()//\")"} {
+	for _, want := range []string{
+		"export type IsoDateTimeString = string;",
+		"z.union([z.number(), z.string()])",
+		"z.string().datetime()",
+		`email: z.string().email({ message: "valid email" }).or(z.literal('')).nullable().optional()`,
+		`optionalPattern: z.string().regex(new RegExp("^[a-z]+$"), { message: "valid slug" }).or(z.literal('')).optional()`,
+		".nullable().optional()",
+		"new RegExp(\"a'); evil()//\")",
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("generated types missing %q:\n%s", want, got)
+		}
+	}
+	for _, invalid := range []string{
+		`z.string().or(z.literal('')).email(`,
+		`z.string().or(z.literal('')).regex(`,
+	} {
+		if strings.Contains(got, invalid) {
+			t.Errorf("generated types apply a refinement after the accept-empty union %q:\n%s", invalid, got)
 		}
 	}
 }

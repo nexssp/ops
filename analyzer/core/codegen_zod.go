@@ -90,9 +90,6 @@ func rulesToTag(rules []validatorRule) string {
 func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) (string, []string) {
 	expr, unknown := buildFieldZod(f, tsStructs, raw, colliding)
 	if f.Zod != nil {
-		if f.Zod.AcceptEmptyString {
-			expr += ".or(z.literal(''))"
-		}
 		for _, refinement := range f.Zod.Refinements {
 			value := strconv.Quote(refinement.Value)
 			messageOpt := ""
@@ -118,6 +115,11 @@ func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 			default:
 				unknown = append(unknown, refinement.Kind)
 			}
+		}
+		// Add the empty-string branch after refinements; a union no longer
+		// exposes ZodString methods such as .email() and .regex().
+		if f.Zod.AcceptEmptyString {
+			expr += ".or(z.literal(''))"
 		}
 	}
 
