@@ -81,6 +81,9 @@ func validateAPISurfaceTypes(types []core.APISurfaceType) error {
 			if !validAPISurfaceTypeExpression(field.Type) {
 				return fmt.Errorf("apply API surface manifest: type %q field %q has invalid TypeScript type %q", apiType.Name, field.Key, field.Type)
 			}
+			if field.Default != nil && field.Type != "string" {
+				return fmt.Errorf("apply API surface manifest: type %q field %q has a default for unsupported type %q", apiType.Name, field.Key, field.Type)
+			}
 			if err := validateZodFieldConfig(apiType.Name, field); err != nil {
 				return err
 			}

@@ -87,8 +87,12 @@ func TestApplyAPISurfaceManifestProjectsRoutesAndPreservesMetadata(t *testing.T)
 		!strings.Contains(apiMethods[1], "_fetcherBlob({ method: 'GET', path: resolvePath('/api/reports/{id}/pdf', req) })") {
 		t.Errorf("raw blob action did not become a typed, path-aware SDK method:\n%s", apiMethods[1])
 	}
-	if strings.Contains(apiMethods[1], "streamReport") || strings.Contains(apiMethods[1], "adminBackup") || strings.Contains(apiMethods[1], "metricsSystem") {
-		t.Errorf("streaming or non-surface actions unexpectedly became typed SDK methods:\n%s", apiMethods[1])
+	if !strings.Contains(apiMethods[1], "streamReport: (req: { id: string | number }, options?: NDJSONStreamOptions<string>): Promise<void>") ||
+		!strings.Contains(apiMethods[1], "_streamFetcher<string>({ method: 'GET', path: resolvePath('/api/reports/{id}/stream', req), ...(options ?? {}) })") {
+		t.Errorf("streaming manifest action did not become a typed NDJSON SDK method:\n%s", apiMethods[1])
+	}
+	if strings.Contains(apiMethods[1], "adminBackup") || strings.Contains(apiMethods[1], "metricsSystem") {
+		t.Errorf("non-surface actions unexpectedly became typed SDK methods:\n%s", apiMethods[1])
 	}
 }
 

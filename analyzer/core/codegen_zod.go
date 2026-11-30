@@ -126,7 +126,9 @@ func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 	if f.Nullable || (f.Zod != nil && f.Zod.Nullable) {
 		expr += ".nullable()"
 	}
-	if !f.Required {
+	if f.Default != nil {
+		expr += ".default(" + strconv.Quote(*f.Default) + ")"
+	} else if !f.Required {
 		// Emit .optional() only, not .optional().nullable(). Go's
 		// non-pointer types never emit null on the wire, so accepting null
 		// in the schema creates a null/undefined mismatch between the
@@ -149,6 +151,8 @@ func scalarZodBase(tsType string, tsStructs, raw map[string]StructDefinition, co
 	switch tsType {
 	case "string", "IsoDateString":
 		return "z.string()"
+	case "ErrorKind":
+		return "z.nativeEnum(ErrorKind)"
 	case "number":
 		return "z.number()"
 	case "boolean":

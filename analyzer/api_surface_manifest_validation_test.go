@@ -60,6 +60,7 @@ func TestApplyAPISurfaceManifestMergesTypesAndClientConfig(t *testing.T) {
 }
 
 func TestApplyAPISurfaceManifestRejectsUnsafeTypeAndInvalidZodAtomically(t *testing.T) {
+	defaultValue := "tool"
 	tests := []struct {
 		name  string
 		types []core.APISurfaceType
@@ -74,6 +75,11 @@ func TestApplyAPISurfaceManifestRejectsUnsafeTypeAndInvalidZodAtomically(t *test
 			name:  "unsupported zod base",
 			types: []core.APISurfaceType{{Name: "BadSchema", Fields: []core.FieldContract{{Key: "value", Type: "string", Zod: &core.ZodFieldConfig{Base: "execute"}}}}},
 			want:  "unsupported Zod base",
+		},
+		{
+			name:  "default on unsupported type",
+			types: []core.APISurfaceType{{Name: "BadDefault", Fields: []core.FieldContract{{Key: "value", Type: "number", Default: &defaultValue}}}},
+			want:  "default for unsupported type",
 		},
 	}
 	for _, tc := range tests {

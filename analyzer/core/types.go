@@ -109,14 +109,15 @@ type ActionContract struct {
 }
 
 type FieldContract struct {
-	Name          string `json:"name"`
-	Key           string `json:"key"`
-	Type          string `json:"type"`
-	Required      bool   `json:"required"`
-	Nullable      bool   `json:"nullable,omitempty"`
-	JSONOmitEmpty bool   `json:"-"`
-	Validation    string `json:"validation,omitempty"`
-	RawTags       string `json:"raw_tags,omitempty"`
+	Name          string  `json:"name"`
+	Key           string  `json:"key"`
+	Type          string  `json:"type"`
+	Required      bool    `json:"required"`
+	Default       *string `json:"default,omitempty"`
+	Nullable      bool    `json:"nullable,omitempty"`
+	JSONOmitEmpty bool    `json:"-"`
+	Validation    string  `json:"validation,omitempty"`
+	RawTags       string  `json:"raw_tags,omitempty"`
 
 	// Multipart marks a field transported as a file part in a multipart/form-data
 	// request. The analyzer sets it for form-tagged []byte or transport FormFile fields.

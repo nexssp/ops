@@ -130,4 +130,82 @@ func TestGenerateTypesFileEmitsSafeManifestZodContracts(t *testing.T) {
 			t.Errorf("generated types apply a refinement after the accept-empty union %q:\n%s", invalid, got)
 		}
 	}
+	if strings.HasSuffix(got, "\n\n") {
+		t.Error("generated types file has a trailing blank line")
+	}
+}
+
+func TestGenerateTypesFileEmitsMercuryChatContractMetadata(t *testing.T) {
+	modeDefault := "tool"
+	reachable := map[string]StructDefinition{
+		"manifest.MercuryTask": {
+			Name: "MercuryTask", Package: "manifest", Qualified: "manifest.MercuryTask",
+			Fields: []FieldContract{
+				{Key: "mode", Type: "string", Required: true, Default: &modeDefault, Validation: "required,oneof=ask tool"},
+				{Key: "active_tools", Type: "ToolCandidate[]", Required: false, Validation: "max=5,dive"},
+			},
+		},
+		"manifest.ToolCandidate": {
+			Name: "ToolCandidate", Package: "manifest", Qualified: "manifest.ToolCandidate",
+			Fields: []FieldContract{{Key: "name", Type: "string", Required: true}},
+		},
+		"manifest.ChatStreamError": {
+			Name: "ChatStreamError", Package: "manifest", Qualified: "manifest.ChatStreamError",
+			Fields: []FieldContract{{Key: "error", Type: "ErrorKind", Required: true}},
+		},
+		"manifest.ChatStreamEvent": {
+			Name: "ChatStreamEvent", Package: "manifest", Qualified: "manifest.ChatStreamEvent",
+			Fields: []FieldContract{{Key: "type", Type: "string", Required: true, Validation: "oneof=activity token.delta done error"}},
+		},
+	}
+	report := &Report{Structs: reachable}
+	colliding, tsStructs := analyzeCollisions(reachable)
+	got := string(generateTypesFile(report, reachable, tsStructs, colliding))
+	for _, want := range []string{
+		`import { ErrorKind } from './client';`,
+		`mode?: "ask" | "tool";`,
+		`mode: z.enum(["ask", "tool"]).default("tool"),`,
+		`active_tools: z.array(z.lazy(() => ToolCandidateSchema)).max(5).optional(),`,
+		`error: ErrorKind;`,
+		`error: z.nativeEnum(ErrorKind),`,
+		`type: "activity" | "token.delta" | "done" | "error";`,
+		`type: z.enum(["activity", "token.delta", "done", "error"]),`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("generated contract types are missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestGenerateEndpointsFileEmitsTypedNDJSONStreamingMethod(t *testing.T) {
+	report := &Report{
+		Actions: []ActionContract{{
+			Name: "chat.stream", SDKMethodName: "streamChat", Scope: "public", Method: "POST",
+			Path: "/api/chat", ReqTypeName: "ChatRequest", ResTypeName: "ChatStreamEvent", Streaming: true,
+		}},
+		Structs: map[string]StructDefinition{
+			"chat.ChatRequest": {
+				Name: "ChatRequest", Package: "chat", Qualified: "chat.ChatRequest",
+				Fields: []FieldContract{{Key: "task", Type: "string", Required: true}, {Key: "stream", Type: "boolean"}},
+			},
+			"chat.ChatStreamEvent": {
+				Name: "ChatStreamEvent", Package: "chat", Qualified: "chat.ChatStreamEvent",
+				Fields: []FieldContract{{Key: "type", Type: "string", Required: true}, {Key: "delta", Type: "string"}},
+			},
+		},
+	}
+	colliding, tsStructs := analyzeCollisions(report.Structs)
+	generated := string(generateEndpointsFile(report, tsStructs, colliding))
+	for _, want := range []string{
+		"_streamFetcher",
+		"import type { NDJSONStreamOptions } from './client';",
+		`"streaming":true`,
+		"streamChat: (req: Types.ChatRequest, options?: NDJSONStreamOptions<Types.ChatStreamEvent>): Promise<void>",
+		"Types.ChatRequestSchema.parse(req ?? {});",
+		"_streamFetcher<Types.ChatStreamEvent>({ method: 'POST', path: resolvePathOnly('/api/chat', req), body: req, ...(options ?? {}) });",
+	} {
+		if !strings.Contains(generated, want) {
+			t.Errorf("generated stream endpoint is missing %q:\n%s", want, generated)
+		}
+	}
 }

@@ -84,3 +84,34 @@ func TestValidatePublicAPIStillChecksRawBlobRequestDTO(t *testing.T) {
 		t.Fatalf("diagnostics = %+v; safe Record should be accepted for a raw blob request", diagnostics)
 	}
 }
+
+func TestValidatePublicAPIChecksStreamingRequestAndEventDTOs(t *testing.T) {
+	report := &Report{
+		Actions: []ActionContract{{
+			Name: "chat.stream", Scope: "public", Method: "POST", Path: "/api/chat",
+			ReqTypeName: "ChatRequest", ResTypeName: "ChatEvent", Streaming: true,
+		}},
+		Structs: map[string]StructDefinition{
+			"chat.ChatRequest": {
+				Name: "ChatRequest", Package: "chat", Qualified: "chat.ChatRequest",
+				Fields: []FieldContract{{Key: "task", Type: "string"}},
+			},
+			"chat.ChatEvent": {
+				Name: "ChatEvent", Package: "chat", Qualified: "chat.ChatEvent",
+				Fields: []FieldContract{{Key: "type", Type: "string"}},
+			},
+		},
+	}
+	if diagnostics := ValidatePublicAPI(report); len(diagnostics) != 0 {
+		t.Fatalf("valid streaming contracts produced diagnostics: %+v", diagnostics)
+	}
+
+	report.Structs["chat.ChatEvent"] = StructDefinition{
+		Name: "ChatEvent", Package: "chat", Qualified: "chat.ChatEvent",
+		Fields: []FieldContract{{Key: "extension", Type: "unknown"}},
+	}
+	diagnostics := ValidatePublicAPI(report)
+	if len(diagnostics) != 1 || !strings.Contains(diagnostics[0].Message, "ChatEvent.extension") {
+		t.Fatalf("diagnostics = %+v; want streaming event DTO's unsupported field rejected", diagnostics)
+	}
+}

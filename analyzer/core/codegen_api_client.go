@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"strings"
+
+	"github.com/nexssp/kernel/xerr"
 )
 
 // generateClientFile emits _gen/api/client.ts.
@@ -24,7 +26,11 @@ func generateClientFile(configs ...*APIClientConfig) []byte {
 	if len(configs) > 0 {
 		config = configs[0]
 	}
-	errorKinds := []string{"BadRequest", "Unauthorized", "Forbidden", "NotFound", "Conflict", "Validation", "TooManyRequests", "Timeout", "Unavailable", "Internal"}
+	kinds := xerr.AllKinds()
+	errorKinds := make([]string, len(kinds))
+	for i, kind := range kinds {
+		errorKinds[i] = string(kind)
+	}
 	if config != nil && len(config.ErrorKinds) > 0 {
 		errorKinds = config.ErrorKinds
 	}
@@ -40,7 +46,7 @@ func generateClientFile(configs ...*APIClientConfig) []byte {
 //
 // Low-level HTTP clients. The default fetchers make no authentication
 // assumptions. Supply headers/credentials in FetchOptions or replace a fetcher
-// with setFetcher / setMultipartFetcher / setBlobFetcher.
+// with setFetcher / setMultipartFetcher / setBlobFetcher / setStreamFetcher.
 
 export enum ErrorKind {
 __ERROR_KINDS__}
@@ -54,16 +60,25 @@ export interface ValidationDetail {
   value?: string;
 }
 
-export interface AppError {
+export interface ErrorResponse {
   error: ErrorKind;
   message: string;
   request_id?: string;
   details?: ValidationDetail[];
 }
 
+function errorMessage(payload: unknown, fallbackMessage: string): string {
+  if (typeof payload === "object" && payload !== null) {
+    const message = (payload as Record<string, unknown>).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  if (typeof payload === "string" && payload.trim()) return payload;
+  return fallbackMessage || "Request failed";
+}
+
 export class APIError extends Error {
-  constructor(public status: number, public data: AppError) {
-    super(data.message);
+  constructor(public status: number, public data: unknown, fallbackMessage = "Request failed") {
+    super(errorMessage(data, fallbackMessage));
   }
 }
 
@@ -95,20 +110,27 @@ export type BlobOptions = {
 };
 export type BlobFetcher = (opts: BlobOptions) => Promise<Blob>;
 
-function parseError(payload: unknown, fallbackMessage: string): AppError {
-  if (typeof payload === "object" && payload !== null && "error" in payload) {
-    return payload as AppError;
-  }
-  return { error: ErrorKind.Internal, message: fallbackMessage };
-}
+export type NDJSONStreamOptions<T> = {
+  headers?: HeadersInit;
+  credentials?: RequestCredentials;
+  signal?: AbortSignal;
+  onConnected?: () => void;
+  onEvent?: (event: T) => void;
+};
+export type NDJSONStreamFetchOptions<T> = NDJSONStreamOptions<T> & {
+  method: string;
+  path: string;
+  body?: unknown;
+};
+export type NDJSONStreamFetcher = <T = unknown>(opts: NDJSONStreamFetchOptions<T>) => Promise<void>;
 
 async function parseJSON(response: Response): Promise<unknown> {
   const text = await response.text();
-  if (!text) return {};
+  if (!text) return text;
   try {
     return JSON.parse(text);
   } catch {
-    return { error: ErrorKind.Internal, message: text };
+    return text;
   }
 }
 
@@ -128,13 +150,13 @@ async function defaultFetcher<T = unknown>({ method, path, body, headers: reques
   if (responseMode === "blob") {
     if (!response.ok) {
       const payload = await parseJSON(response);
-      throw new APIError(response.status, parseError(payload, response.statusText));
+      throw new APIError(response.status, payload, response.statusText);
     }
     return await response.blob() as T;
   }
   const payload = await parseJSON(response);
   if (!response.ok) {
-    throw new APIError(response.status, parseError(payload, response.statusText));
+    throw new APIError(response.status, payload, response.statusText);
   }
   return payload as T;
 }
@@ -150,7 +172,7 @@ async function defaultMultipartFetcher<T = unknown>({ method, path, body, header
   });
   const payload = await parseJSON(response);
   if (!response.ok) {
-    throw new APIError(response.status, parseError(payload, response.statusText));
+    throw new APIError(response.status, payload, response.statusText);
   }
   return payload as T;
 }
@@ -168,18 +190,67 @@ async function defaultBlobFetcher({ method, path, body, headers: requestHeaders,
   });
   if (!response.ok) {
     const payload = await parseJSON(response);
-    throw new APIError(response.status, parseError(payload, response.statusText));
+    throw new APIError(response.status, payload, response.statusText);
   }
   return response.blob();
+}
+
+async function defaultStreamFetcher<T = unknown>({ method, path, body, headers: requestHeaders, credentials, signal, onConnected, onEvent }: NDJSONStreamFetchOptions<T>): Promise<void> {
+  const headers = new Headers(requestHeaders);
+  if (body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(path, {
+    method,
+    headers,
+    credentials: credentials ?? "omit",
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    const payload = await parseJSON(response);
+    throw new APIError(response.status, payload, response.statusText);
+  }
+  if (!response.body) throw new Error("The response stream is not available in this browser.");
+
+  onConnected?.();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffered += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const lines = buffered.split("\n");
+      buffered = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let event: T;
+        try {
+          event = JSON.parse(line) as T;
+        } catch {
+          throw new Error("Mercury3 returned an invalid stream event.");
+        }
+        onEvent?.(event);
+      }
+      if (done) break;
+    }
+  } catch (error) {
+    await reader.cancel(error).catch(() => {});
+    throw error;
+  }
+  if (buffered.trim()) throw new Error("Mercury3 returned an incomplete stream event.");
 }
 
 export let _fetcher: Fetcher = defaultFetcher;
 export let _fetcherMultipart: MultipartFetcher = defaultMultipartFetcher;
 export let _fetcherBlob: BlobFetcher = defaultBlobFetcher;
+export let _streamFetcher: NDJSONStreamFetcher = defaultStreamFetcher;
 
 export function setFetcher(fn: Fetcher) { _fetcher = fn; }
 export function setMultipartFetcher(fn: MultipartFetcher) { _fetcherMultipart = fn; }
 export function setBlobFetcher(fn: BlobFetcher) { _fetcherBlob = fn; }
+export function setStreamFetcher(fn: NDJSONStreamFetcher) { _streamFetcher = fn; }
 
 /**
  * Resolve a URL for a query-style method (GET, DELETE).
