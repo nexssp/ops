@@ -4,11 +4,11 @@ go 1.27.4
 
 require (
 	github.com/nats-io/nats-server/v2 v2.15.3
-	github.com/nexssp/flow v0.105.0
+	github.com/nexssp/flow v0.111.0
 	github.com/nexssp/kernel v1.0.0
-	github.com/nexssp/observability v0.11.0
-	github.com/nexssp/srcpack v0.9.1-0.20261126214225-fa81df45636d
-	github.com/nexssp/transport v0.22.1
+	github.com/nexssp/observability v0.13.0
+	github.com/nexssp/srcpack v0.10.0
+	github.com/nexssp/transport v0.24.0
 )
 
 require (
@@ -60,8 +60,8 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261123191846-1e707ab9fbc2 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261130183617-828f6ef09496 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261130183617-828f6ef09496 // indirect
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
