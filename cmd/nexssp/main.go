@@ -85,7 +85,7 @@ func handleUIScaffold(args []string) {
 		os.Exit(1)
 	}
 
-	handleSDKGen([]string{})
+	handleSDKGen(uiScaffoldSDKArgs(args))
 
 	fmt.Printf("\n✨ Scaffolding complete (%d files processed in ui/)!\n\n", count)
 	fmt.Println("👉 Quick start:")
@@ -479,7 +479,8 @@ func printHelp() {
 ⚡ Nexss Operations CLI (nexssp)
 
 	Usage:
-		  nexssp ui:init [--force]        Scaffold SvelteKit 3 + Svelte 5 from this project
+		  nexssp ui:init [--force] [--api-manifest <file>] [--scan <dir>...]
+	                                  Scaffold SvelteKit 3 + Svelte 5 and generate its API client
 		  nexssp backend [flags] [root...] Generate a Flow/Kernel HTTP backend from action routes
 	  nexssp sdk [flags] [root...]    Generate TypeScript + Zod SDK from action contracts
 		nexssp sdk api [apiDir] [--scan <dir>...]
