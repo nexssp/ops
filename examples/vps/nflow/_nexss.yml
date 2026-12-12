@@ -1,0 +1,68 @@
+project:
+  name: nflow-backend-demo
+
+ops:
+  version: 1
+  adapter: vps
+  setup:
+    providers:
+      - id: database
+        name: PostgreSQL documentation
+        url: https://www.postgresql.org/docs/
+    settings:
+      - id: DATABASE_URL
+        label: PostgreSQL connection string
+        description: Connection string for the existing project database.
+        type: string
+        required: true
+        secret: true
+        provider: database
+      - id: REDIS_ADMIN
+        label: Redis provisioning credential
+        description: Target administrator credential used only to provision this project's ACL account.
+        type: string
+        required: true
+        secret: true
+      - id: OTEL_AUTH
+        label: OpenObserve auth header
+        description: Optional shared collector authorization header.
+        type: string
+        required: false
+        secret: true
+
+  deployment:
+    version: 1
+    driver: vps
+    profile: production
+    artifact:
+      path: release
+    build:
+      - run: ["mkdir", "-p", "release"]
+      - run: ["rsync", "-a", "--delete", "--exclude=.git", "--exclude=.env", "--exclude=.env.*", "--exclude=release", "./", "release/"]
+    runtime:
+      kind: systemd
+    environment:
+      - name: DATABASE_URL
+        setting: DATABASE_URL
+    health:
+      kind: liveness
+      path: /health/live
+      timeout_seconds: 5
+    hooks:
+      before_activate:
+        - run: ["nflow", "run", "migrate.nflow"]
+          dir: .
+      backup:
+        run: ["./ops/backup.sh"]
+    observability:
+      provider: openobserve
+      auth_secret_setting: OTEL_AUTH
+      service_name: nflow-backend-demo
+      best_effort: true
+    redis_acl:
+      username: nflow-backend-demo
+      key_pattern: "~nflow-backend-demo:*"
+      allow_commands: ["+get", "+set", "+del", "+expire", "+ttl"]
+      admin_secret_setting: REDIS_ADMIN
+      password_key: REDIS_PASSWORD
+      connection_env: REDIS_URL

@@ -199,6 +199,13 @@ type Adapter interface {
 	Deploy(ctx context.Context, project ProjectContext, secrets SecretStore) error
 }
 
+// LifecycleAdapter is an optional extension for adapters that provide explicit
+// backup and code-release rollback operations. Rollback must not restore data.
+type LifecycleAdapter interface {
+	Backup(ctx context.Context, project ProjectContext, secrets SecretStore) error
+	Rollback(ctx context.Context, project ProjectContext, secrets SecretStore) error
+}
+
 // AdapterError carries a stable, non-secret error code across the adapter
 // process boundary. Do not put raw values or provider responses in Code.
 type AdapterError struct {
@@ -218,6 +225,10 @@ func (err AdapterError) Error() string {
 		return "adapter reported a partial setup apply; review its recovery guidance before retrying"
 	case "deploy_partial":
 		return "adapter reported an incomplete deployment; review its recovery guidance before retrying"
+	case "recovery_failed":
+		return "deployment recovery was not verified; inspect the code pointer, environment file, and service before retrying"
+	case "cleanup_failed":
+		return "deployment is active, but temporary remote cleanup failed; inspect the target before retrying"
 	}
 	return "adapter operation failed (" + err.Code + ")"
 }

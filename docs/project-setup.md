@@ -45,6 +45,9 @@ nexssp setup
 nexssp setup --project ./path/to/project
 nexssp deploy
 nexssp deploy --project ./path/to/project
+nexssp project
+nexssp backup
+nexssp rollback
 ```
 
 Without `--project`, OPS reads `_nexss.yml` from the current folder only; it does not search parent folders. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary.
@@ -53,7 +56,7 @@ Without `--project`, OPS reads `_nexss.yml` from the current folder only; it doe
 
 ## Adapter executable
 
-OPS does not bundle project-specific adapters. For `ops.adapter: sample-service`, install an adapter executable named `nexssp-adapter-sample-service` on `PATH`. The CLI derives this fixed executable name from the validated adapter ID; it does not run a shell, accept a manifest-provided command path, or auto-install adapters. An adapter is therefore a separately installed program that the user or project owner has chosen to make available.
+OPS includes a built-in shared VPS adapter for `ops.adapter: vps`. See [Shared VPS deployment](vps-deployment.md) for target setup, deploy, backup, code rollback, and generic Go/PHP/NFlow examples. For other adapter IDs such as `sample-service`, install an adapter executable named `nexssp-adapter-sample-service` on `PATH`. The CLI derives this fixed executable name from the validated adapter ID; it does not run a shell, accept a manifest-provided command path, or auto-install custom adapters. A custom adapter is a separately installed program the user or project owner has chosen to make available.
 
 The executable reads one bounded JSON request from stdin and writes one JSON response to stdout. It can implement the `project.Adapter` interface and call `project.ServeAdapter`; that helper validates the protocol, gates configure/deploy on readiness, and maps raw errors to stable error codes rather than serializing error text. Adapter stderr is suppressed by the shared CLI. A minimal entry point is:
 

@@ -49,6 +49,27 @@ func NewNativeSecretStore(project ProjectContext) (SecretStore, error) {
 	return newNativeSecretStoreWithBackend(project, systemKeyring{})
 }
 
+// NewTargetSecretStore constructs a native keyring namespace shared by projects
+// that use the same private VPS target profile. It has no file-based fallback.
+func NewTargetSecretStore(profile string) (SecretStore, error) {
+	return newTargetSecretStoreWithBackend(profile, systemKeyring{})
+}
+
+func newTargetSecretStoreWithBackend(profile string, backend keyringBackend) (SecretStore, error) {
+	if !deploymentNamePattern.MatchString(profile) {
+		return nil, fmt.Errorf("target profile name is invalid")
+	}
+	service := "nexssp/vps-target/" + profile
+	store, err := newKeyringSecretStore(service, backend)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := store.backend.Get(service, keyringProbeKey); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return nil, fmt.Errorf("native OS keyring is unavailable; unlock it or enable the platform credential service: %w", err)
+	}
+	return store, nil
+}
+
 func newNativeSecretStoreWithBackend(project ProjectContext, backend keyringBackend) (SecretStore, error) {
 	if err := project.Validate(); err != nil {
 		return nil, err

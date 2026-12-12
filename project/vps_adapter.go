@@ -1,0 +1,481 @@
+package project
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"os/exec"
+	"strings"
+)
+
+// VPSAdapterClient runs the shared built-in VPS adapter in-process. It removes
+// the need to install one nexssp-adapter executable per project.
+type VPSAdapterClient struct {
+	ProfilesPath          string
+	NewProjectSecretStore SecretStoreFactory
+	NewTargetSecretStore  func(string) (SecretStore, error)
+	Driver                *VPSReleaseDriver
+}
+
+// Call routes a request through the same bounded protocol and readiness gates
+// used by external adapters, but binds the built-in adapter directly.
+func (client VPSAdapterClient) Call(ctx context.Context, request AdapterRequest) (AdapterResponse, error) {
+	if request.Project.Manifest.OPS.Adapter != "vps" {
+		return AdapterResponse{}, fmt.Errorf("built-in VPS adapter requires ops.adapter: vps")
+	}
+	if err := validateAdapterRequest(request); err != nil {
+		return AdapterResponse{}, err
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return AdapterResponse{}, fmt.Errorf("encode adapter request")
+	}
+	defer clear(payload)
+	if len(payload) > maxAdapterRequestSize {
+		return AdapterResponse{}, fmt.Errorf("adapter request exceeds the size limit")
+	}
+	var output bytes.Buffer
+	adapter := SharedVPSAdapter{
+		ProfilesPath:         client.ProfilesPath,
+		NewTargetSecretStore: client.NewTargetSecretStore,
+		Driver:               client.Driver,
+	}
+	storeFactory := client.NewProjectSecretStore
+	if storeFactory == nil {
+		storeFactory = NativeSecretStoreFactory
+	}
+	if err := ServeAdapter(ctx, adapter, storeFactory, bytes.NewReader(payload), &output); err != nil {
+		return AdapterResponse{}, err
+	}
+	response, err := decodeAdapterResponse(output.Bytes())
+	if err != nil {
+		return AdapterResponse{}, err
+	}
+	if response.Version != AdapterProtocolVersion {
+		return AdapterResponse{}, fmt.Errorf("built-in VPS adapter returned an unsupported protocol version")
+	}
+	if response.ErrorCode != "" {
+		return AdapterResponse{}, AdapterError{Code: response.ErrorCode}
+	}
+	if request.Action == AdapterReadiness {
+		if err := ValidateChecks(request.Project.Manifest, response.Checks); err != nil {
+			return AdapterResponse{}, fmt.Errorf("built-in VPS adapter returned invalid readiness data: %w", err)
+		}
+	} else if len(response.Checks) != 0 {
+		return AdapterResponse{}, fmt.Errorf("built-in VPS adapter returned unexpected readiness data")
+	}
+	return response, nil
+}
+
+// SharedVPSAdapter implements common setup and lifecycle operations for
+// project manifests that declare ops.adapter: vps.
+type SharedVPSAdapter struct {
+	ProfilesPath         string
+	NewTargetSecretStore func(string) (SecretStore, error)
+	Driver               *VPSReleaseDriver
+}
+
+func (adapter SharedVPSAdapter) ID() string { return "vps" }
+
+func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectContext, values SetupValues, projectSecrets SecretStore) error {
+	_, profile, _, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	targetSecrets, err := adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
+	if err != nil && (project.Manifest.OPS.Deployment.RedisACL != nil || project.Manifest.OPS.Deployment.Observability.AuthSecretSetting != "" || profile.OpenObserve != nil && profile.OpenObserve.AuthSecretRef != "") {
+		return err
+	}
+	changes := make([]secretChange, 0, len(values)+1)
+	rollback := func() {
+		for index := len(changes) - 1; index >= 0; index-- {
+			change := changes[index]
+			if change.found {
+				_ = change.store.Set(context.Background(), change.key, change.value)
+			} else {
+				_ = change.store.Delete(context.Background(), change.key)
+			}
+		}
+	}
+	set := func(store SecretStore, key, value string) error {
+		old, found, err := store.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, secretChange{store: store, key: key, value: old, found: found})
+		return store.Set(ctx, key, value)
+	}
+	clear := func(store SecretStore, key string) error {
+		old, found, err := store.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, secretChange{store: store, key: key, value: old, found: found})
+		return store.Delete(ctx, key)
+	}
+	for _, setting := range project.Manifest.OPS.Setup.Settings {
+		input := values[setting.ID]
+		if input.Action == "" || input.Action == SetupKeep {
+			continue
+		}
+		store := projectSecrets
+		if isTargetSecretSettingForProfile(project.Manifest, profile, setting.ID) {
+			if targetSecrets == nil {
+				rollback()
+				return fmt.Errorf("target keyring unavailable")
+			}
+			store = targetSecrets
+		}
+		switch input.Action {
+		case SetupSet:
+			if err := set(store, setting.ID, input.Value); err != nil {
+				rollback()
+				return AdapterError{Code: "apply_partial"}
+			}
+		case SetupClear:
+			if err := clear(store, setting.ID); err != nil {
+				rollback()
+				return AdapterError{Code: "apply_partial"}
+			}
+		}
+	}
+	if redis := project.Manifest.OPS.Deployment.RedisACL; redis != nil {
+		if profile.Redis == nil {
+			rollback()
+			return fmt.Errorf("target profile is missing Redis provisioning configuration")
+		}
+		if targetSecrets == nil {
+			rollback()
+			return fmt.Errorf("target keyring is unavailable")
+		}
+		password, found, err := projectSecrets.Get(ctx, redis.PasswordKey)
+		if err != nil {
+			rollback()
+			return AdapterError{Code: "apply_partial"}
+		}
+		if !found {
+			password, err = newProjectPassword()
+			if err != nil {
+				rollback()
+				return fmt.Errorf("generate project Redis credential")
+			}
+			if err := set(projectSecrets, redis.PasswordKey, password); err != nil {
+				rollback()
+				return AdapterError{Code: "apply_partial"}
+			}
+		}
+		adminPassword, found, err := targetSecrets.Get(ctx, redis.AdminSecretSetting)
+		if err != nil || !found {
+			rollback()
+			return fmt.Errorf("Redis administrator secret is not configured in the target keyring")
+		}
+		driver := adapter.releaseDriver()
+		if err := driver.provisionRedisACL(ctx, profile, *redis, adminPassword, password); err != nil {
+			rollback()
+			return AdapterError{Code: "apply_partial"}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		rollback()
+		return err
+	}
+	return nil
+}
+
+func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectContext, projectSecrets SecretStore) ([]Check, error) {
+	checks := make([]Check, 0, len(project.Manifest.OPS.Setup.Settings)+4)
+	config, profile, binding, profileErr := adapter.target(project)
+	profileStatus := CheckReady
+	profileMessage := "target profile and project binding are configured"
+	if profileErr != nil {
+		profileStatus = CheckMissing
+		profileMessage = "configure the private target profile and its project binding"
+	}
+	checks = append(checks, Check{ID: "vps_target", Status: profileStatus, Message: profileMessage, Required: true})
+
+	var targetSecrets SecretStore
+	if profileErr == nil {
+		targetSecrets, _ = adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
+	}
+	for _, setting := range project.Manifest.OPS.Setup.Settings {
+		store := projectSecrets
+		if isTargetSecretSettingForProfile(project.Manifest, profile, setting.ID) {
+			store = targetSecrets
+		}
+		check := Check{ID: setting.ID, Required: setting.Required}
+		if store == nil {
+			check.Status = CheckMissing
+			check.Message = "native keyring value is unavailable"
+		} else {
+			value, found, err := store.Get(ctx, setting.ID)
+			switch {
+			case err != nil:
+				check.Status = CheckInvalid
+				check.Message = "native keyring could not be read"
+			case !found:
+				check.Status = CheckMissing
+				check.Message = "value is not configured"
+			case ValidateValue(setting, value) != nil:
+				check.Status = CheckInvalid
+				check.Message = "configured value does not match the declared type"
+			default:
+				check.Status = CheckReady
+				check.Message = "configured"
+			}
+		}
+		checks = append(checks, check)
+	}
+
+	deployment := project.Manifest.OPS.Deployment
+	if deployment == nil {
+		return checks, nil
+	}
+	if len(deployment.Build) > 0 {
+		buildStatus := CheckReady
+		for _, command := range deployment.Build {
+			if _, err := exec.LookPath(command.Run[0]); err != nil {
+				buildStatus = CheckMissing
+				break
+			}
+		}
+		message := "build tools are available"
+		if buildStatus != CheckReady {
+			message = "install the declared local build command"
+		}
+		checks = append(checks, Check{ID: "build_tools", Status: buildStatus, Message: message, Required: true})
+	}
+	if profileErr == nil && deployment.Runtime.Kind == "systemd" && strings.TrimSpace(binding.Service) == "" {
+		checks = append(checks, Check{ID: "runtime_service", Status: CheckMissing, Message: "configure the project service binding in the private target profile", Required: true})
+	}
+	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Runtime.EnvironmentFileLink != ""
+	if profileErr == nil && profile.OpenObserve != nil && profile.OpenObserve.Endpoint != "" {
+		needsEnvironmentFile = true
+	}
+	if profileErr == nil && needsEnvironmentFile && binding.EnvironmentFile == "" {
+		checks = append(checks, Check{ID: "runtime_environment", Status: CheckMissing, Message: "configure an external environment-file binding in the private target profile", Required: true})
+	}
+	if profileErr == nil && binding.HealthBaseURL == "" {
+		checks = append(checks, Check{ID: "runtime_health", Status: CheckMissing, Message: "configure the health-check base URL in the private target profile", Required: true})
+	}
+	if deployment.RedisACL != nil {
+		status, message := CheckMissing, "Redis ACL has not been provisioned for this project"
+		if profileErr == nil && profile.Redis != nil {
+			if _, found, err := projectSecrets.Get(ctx, deployment.RedisACL.PasswordKey); err == nil && found {
+				status, message = CheckReady, "project-specific Redis ACL credential is present"
+			}
+		}
+		checks = append(checks, Check{ID: "redis_acl", Status: status, Message: message, Required: true})
+	}
+	if deployment.Observability.Provider == "openobserve" {
+		status, message := CheckWarning, "OpenObserve endpoint or auth is not configured; telemetry export remains best-effort"
+		if profileErr == nil && config.Profiles[deployment.Profile].OpenObserve != nil {
+			openObserve := config.Profiles[deployment.Profile].OpenObserve
+			endpoint := openObserve.Endpoint
+			secretID := openObserveSecretSetting(project.Manifest, profile)
+			secretReady := secretID == ""
+			if secretID != "" && targetSecrets != nil {
+				_, secretReady, _ = targetSecrets.Get(ctx, secretID)
+			}
+			if secretID != "" && !hasSecretSetting(project.Manifest, secretID) {
+				secretReady = false
+				message = "OpenObserve auth reference must name a declared secret setup setting; telemetry export remains best-effort"
+			}
+			if endpoint != "" && secretReady {
+				status, message = CheckReady, "shared OpenObserve endpoint and auth reference are configured; reachability is not assumed"
+			}
+		}
+		checks = append(checks, Check{ID: "openobserve", Status: status, Message: message, Required: false})
+	}
+	return checks, nil
+}
+
+func (adapter SharedVPSAdapter) Deploy(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
+	_, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().Deploy(ctx, project, profile, binding, values)
+}
+
+func (adapter SharedVPSAdapter) Backup(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
+	_, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().Backup(ctx, project, profile, binding, values)
+}
+
+func (adapter SharedVPSAdapter) Rollback(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
+	_, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().Rollback(ctx, project, profile, binding, values)
+}
+
+func (adapter SharedVPSAdapter) target(project ProjectContext) (TargetProfilesFile, VPSProfile, VPSProjectTarget, error) {
+	config, err := LoadTargetProfiles(adapter.ProfilesPath)
+	if err != nil {
+		return TargetProfilesFile{}, VPSProfile{}, VPSProjectTarget{}, err
+	}
+	profile, ok := config.Profiles[project.Manifest.OPS.Deployment.Profile]
+	if !ok {
+		return TargetProfilesFile{}, VPSProfile{}, VPSProjectTarget{}, fmt.Errorf("selected VPS target profile is not configured")
+	}
+	binding, ok := profile.Projects[project.Manifest.Project.Name]
+	if !ok {
+		return TargetProfilesFile{}, VPSProfile{}, VPSProjectTarget{}, fmt.Errorf("project binding is not configured in the selected VPS target profile")
+	}
+	return config, profile, binding, nil
+}
+
+func (adapter SharedVPSAdapter) targetSecretStore(profile string) (SecretStore, error) {
+	factory := adapter.NewTargetSecretStore
+	if factory == nil {
+		factory = NewTargetSecretStore
+	}
+	return factory(profile)
+}
+
+func (adapter SharedVPSAdapter) releaseDriver() *VPSReleaseDriver {
+	if adapter.Driver != nil {
+		return adapter.Driver
+	}
+	return &VPSReleaseDriver{}
+}
+
+func isTargetSecretSetting(manifest Manifest, id string) bool {
+	deployment := manifest.OPS.Deployment
+	if deployment == nil {
+		return false
+	}
+	if deployment.Observability.AuthSecretSetting == id && id != "" {
+		return true
+	}
+	return deployment.RedisACL != nil && deployment.RedisACL.AdminSecretSetting == id
+}
+
+func isTargetSecretSettingForProfile(manifest Manifest, profile VPSProfile, id string) bool {
+	if isTargetSecretSetting(manifest, id) {
+		return true
+	}
+	return id != "" && profile.OpenObserve != nil && profile.OpenObserve.AuthSecretRef == id
+}
+
+func openObserveSecretSetting(manifest Manifest, profile VPSProfile) string {
+	if profile.OpenObserve != nil && profile.OpenObserve.AuthSecretRef != "" {
+		return profile.OpenObserve.AuthSecretRef
+	}
+	if manifest.OPS.Deployment != nil {
+		return manifest.OPS.Deployment.Observability.AuthSecretSetting
+	}
+	return ""
+}
+
+func hasSecretSetting(manifest Manifest, id string) bool {
+	for _, setting := range manifest.OPS.Setup.Settings {
+		if setting.ID == id && setting.Secret {
+			return true
+		}
+	}
+	return false
+}
+
+func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project ProjectContext, projectSecrets SecretStore, profile VPSProfile) (map[string]string, error) {
+	values := make(map[string]string, len(project.Manifest.OPS.Deployment.Environment)+4)
+	for _, binding := range project.Manifest.OPS.Deployment.Environment {
+		store := projectSecrets
+		if isTargetSecretSettingForProfile(project.Manifest, profile, binding.Setting) {
+			var err error
+			store, err = adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
+			if err != nil {
+				return nil, err
+			}
+		}
+		value, found, err := store.Get(ctx, binding.Setting)
+		if err != nil || !found {
+			return nil, fmt.Errorf("required runtime setting %q is unavailable", binding.Setting)
+		}
+		values[binding.Name] = value
+	}
+	deployment := project.Manifest.OPS.Deployment
+	if redis := deployment.RedisACL; redis != nil {
+		password, found, err := projectSecrets.Get(ctx, redis.PasswordKey)
+		if err != nil || !found || profile.Redis == nil {
+			return nil, fmt.Errorf("project-specific Redis ACL credential is not ready")
+		}
+		values[redis.ConnectionEnv] = redisConnectionURL(*profile.Redis, redis.Username, password)
+	}
+	if deployment.Observability.Provider == "openobserve" && profile.OpenObserve != nil && profile.OpenObserve.Endpoint != "" {
+		if _, err := url.ParseRequestURI(profile.OpenObserve.Endpoint); err == nil {
+			var auth string
+			secretID := openObserveSecretSetting(project.Manifest, profile)
+			if secretID != "" {
+				store, storeErr := adapter.targetSecretStore(deployment.Profile)
+				if storeErr == nil {
+					auth, _, _ = store.Get(ctx, secretID)
+				}
+			}
+			if secretID == "" || auth != "" {
+				values["OTEL_EXPORTER_OTLP_ENDPOINT"] = profile.OpenObserve.Endpoint
+				values["OTEL_EXPORTER_OTLP_TIMEOUT"] = "2000"
+				if auth != "" {
+					values["OTEL_EXPORTER_OTLP_HEADERS"] = auth
+				}
+				serviceName := deployment.Observability.ServiceName
+				if serviceName == "" {
+					serviceName = project.Manifest.Project.Name
+				}
+				values["OTEL_SERVICE_NAME"] = serviceName
+			}
+		}
+	}
+	return values, nil
+}
+
+type secretChange struct {
+	store SecretStore
+	key   string
+	value string
+	found bool
+}
+
+func newProjectPassword() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+func redisConnectionURL(target VPSRedisTarget, username, password string) string {
+	user := url.UserPassword(username, password)
+	scheme := "redis"
+	if target.TLS {
+		scheme = "rediss"
+	}
+	return (&url.URL{Scheme: scheme, User: user, Host: net.JoinHostPort(target.Host, fmt.Sprint(target.Port)), Path: fmt.Sprintf("/%d", target.Database)}).String()
+}
+
+func remoteRedisCommand(target VPSRedisTarget, spec RedisACLSpec, password string) []byte {
+	arguments := []string{"ACL", "SETUSER", spec.Username, "reset", "on", ">" + password, spec.KeyPattern}
+	arguments = append(arguments, spec.AllowCommands...)
+	return []byte(strings.Join(arguments, " ") + "\n")
+}

@@ -57,6 +57,22 @@ func handleProjectDeploy(args []string) error {
 	return runProjectCommand("deploy", args)
 }
 
+func handleProjectBackup(args []string) error {
+	return runProjectCommand("backup", args)
+}
+
+func handleProjectRollback(args []string) error {
+	return runProjectCommand("rollback", args)
+}
+
+func handleProjectMenu(args []string) error {
+	return runProjectCommand("project", args)
+}
+
+func handleTargetSetup(args []string) error {
+	return runProjectCommand("target", args)
+}
+
 func runProjectCommand(command string, args []string) error {
 	options, err := parseProjectCommandArgs(args)
 	if err != nil {
@@ -85,12 +101,29 @@ func runProjectCommand(command string, args []string) error {
 
 	ui := project.NewTerminalUI(os.Stdin, os.Stdout)
 	ctx := context.Background()
-	client := project.CommandAdapterClient{}
+	var client project.AdapterClient = project.CommandAdapterClient{}
+	targetProfilesPath := ""
+	if projectContext.Manifest.OPS.Adapter == "vps" {
+		profilesPath, err := project.DefaultTargetProfilesPath()
+		if err != nil {
+			return fmt.Errorf("%s: resolve private VPS target profile path: %w", command, err)
+		}
+		targetProfilesPath = profilesPath
+		client = project.VPSAdapterClient{ProfilesPath: profilesPath}
+	}
 	switch command {
 	case "setup":
 		return project.RunSetup(ctx, projectContext, client, ui)
 	case "deploy":
 		return project.RunDeploy(ctx, projectContext, client, ui)
+	case "backup":
+		return project.RunBackup(ctx, projectContext, client, ui)
+	case "rollback":
+		return project.RunRollback(ctx, projectContext, client, ui)
+	case "project":
+		return project.RunProjectMenu(ctx, projectContext, client, ui)
+	case "target":
+		return project.RunTargetSetup(ctx, projectContext, targetProfilesPath, ui)
 	default:
 		return fmt.Errorf("unsupported project command %q", command)
 	}
@@ -110,6 +143,28 @@ Values are applied only after explicit confirmation.
 
 Check required readiness and run the selected project's deploy adapter.
 With no --project, _nexss.yml is read from the current folder only.
+`)
+	case "backup":
+		fmt.Print(`Usage: nexssp backup [--project <folder>]
+
+Run the project's explicitly configured backup hook.
+Database backup and data restore behavior are project-specific.
+`)
+	case "rollback":
+		fmt.Print(`Usage: nexssp rollback [--project <folder>]
+
+Switch to the previous code release and verify its configured HTTP endpoint.
+This does not restore a database or application data.
+`)
+	case "project":
+		fmt.Print(`Usage: nexssp project [--project <folder>]
+
+Open the guided setup, deploy, backup, and code rollback menu.
+`)
+	case "target":
+		fmt.Print(`Usage: nexssp target [--project <folder>]
+
+Configure this project's private VPS target profile outside its repository.
 `)
 	}
 }

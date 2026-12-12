@@ -53,9 +53,10 @@ type ProjectMetadata struct {
 
 // OPSMetadata opts a workspace into the versioned setup and adapter contract.
 type OPSMetadata struct {
-	Version int       `yaml:"version" json:"version"`
-	Adapter string    `yaml:"adapter" json:"adapter"`
-	Setup   SetupSpec `yaml:"setup" json:"setup"`
+	Version    int             `yaml:"version" json:"version"`
+	Adapter    string          `yaml:"adapter" json:"adapter"`
+	Setup      SetupSpec       `yaml:"setup" json:"setup"`
+	Deployment *DeploymentSpec `yaml:"deployment,omitempty" json:"deployment,omitempty"`
 }
 
 // SetupSpec describes provider links and settings shown by the generic UX.
@@ -291,6 +292,9 @@ func Validate(manifest Manifest) error {
 				return fmt.Errorf("setting %q references unknown provider %q", setting.ID, setting.Provider)
 			}
 		}
+	}
+	if err := ValidateDeployment(manifest); err != nil {
+		return err
 	}
 	return nil
 }

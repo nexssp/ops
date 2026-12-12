@@ -24,6 +24,8 @@ const (
 	AdapterReadiness AdapterAction = "readiness"
 	AdapterConfigure AdapterAction = "configure"
 	AdapterDeploy    AdapterAction = "deploy"
+	AdapterBackup    AdapterAction = "backup"
+	AdapterRollback  AdapterAction = "rollback"
 )
 
 // AdapterRequest is the single JSON message sent to an adapter process.
@@ -174,6 +176,26 @@ func ServeAdapter(ctx context.Context, adapter Adapter, newSecretStore SecretSto
 		if err == nil {
 			err = adapter.Deploy(ctx, request.Project, secrets)
 		}
+	case AdapterBackup, AdapterRollback:
+		var checks []Check
+		checks, err = adapter.Readiness(ctx, request.Project, secrets)
+		if err == nil {
+			err = ValidateChecks(request.Project.Manifest, checks)
+		}
+		if err == nil && hasBlockingChecks(checks) {
+			err = AdapterError{Code: "readiness_blocked"}
+		}
+		lifecycle, ok := adapter.(LifecycleAdapter)
+		if err == nil && !ok {
+			err = AdapterError{Code: "unsupported_action"}
+		}
+		if err == nil {
+			if request.Action == AdapterBackup {
+				err = lifecycle.Backup(ctx, request.Project, secrets)
+			} else {
+				err = lifecycle.Rollback(ctx, request.Project, secrets)
+			}
+		}
 	default:
 		err = AdapterError{Code: "unsupported_action"}
 	}
@@ -195,7 +217,7 @@ func validateAdapterRequest(request AdapterRequest) error {
 		return fmt.Errorf("invalid adapter id")
 	}
 	switch request.Action {
-	case AdapterReadiness, AdapterDeploy:
+	case AdapterReadiness, AdapterDeploy, AdapterBackup, AdapterRollback:
 		if len(request.Values) != 0 {
 			return fmt.Errorf("values are not allowed for %s", request.Action)
 		}

@@ -38,6 +38,19 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 	if err != nil {
 		return err
 	}
+	if project.Manifest.OPS.Adapter == "vps" && checkStatusMap(checks)["vps_target"] != CheckReady {
+		ui.Warn("The private VPS target profile needs to be configured before application settings can be applied.")
+		if err := RunTargetSetup(ctx, project, "", ui); err != nil {
+			return err
+		}
+		checks, err = fetchReadiness(ctx, project, client)
+		if err != nil {
+			return err
+		}
+		if checkStatusMap(checks)["vps_target"] != CheckReady {
+			return fmt.Errorf("private VPS target profile is still incomplete; setup stopped")
+		}
+	}
 	ui.Info(fmt.Sprintf("Setup for %s (%s)", project.Manifest.Project.Name, project.Manifest.OPS.Adapter))
 	for _, provider := range project.Manifest.OPS.Setup.Providers {
 		ui.Info(fmt.Sprintf("Provider: %s — %s", provider.Name, provider.URL))

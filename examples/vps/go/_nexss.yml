@@ -1,0 +1,65 @@
+project:
+  name: go-app-example
+
+ops:
+  version: 1
+  adapter: vps
+  setup:
+    providers:
+      - id: database
+        name: PostgreSQL documentation
+        url: https://www.postgresql.org/docs/
+    settings:
+      - id: DATABASE_URL
+        label: PostgreSQL connection string
+        description: Connection string for the existing project database.
+        type: string
+        required: true
+        secret: true
+        provider: database
+      - id: REDIS_ADMIN
+        label: Redis provisioning credential
+        description: Target administrator credential used only to provision this project's ACL account.
+        type: string
+        required: true
+        secret: true
+      - id: OTEL_AUTH
+        label: OpenObserve auth header
+        description: Optional shared collector authorization header.
+        type: string
+        required: false
+        secret: true
+
+  deployment:
+    version: 1
+    driver: vps
+    profile: production
+    artifact:
+      path: dist
+    build:
+      - run: ["mkdir", "-p", "dist"]
+      - run: ["go", "build", "-o", "dist/app", "./cmd/server"]
+    runtime:
+      kind: systemd
+    environment:
+      - name: DATABASE_URL
+        setting: DATABASE_URL
+    health:
+      kind: readiness
+      path: /health/ready
+      timeout_seconds: 5
+    hooks:
+      backup:
+        run: ["./ops/backup.sh"]
+    observability:
+      provider: openobserve
+      auth_secret_setting: OTEL_AUTH
+      service_name: go-app-example
+      best_effort: true
+    redis_acl:
+      username: go-app-example
+      key_pattern: "~go-app-example:*"
+      allow_commands: ["+get", "+set", "+del", "+expire", "+ttl"]
+      admin_secret_setting: REDIS_ADMIN
+      password_key: REDIS_PASSWORD
+      connection_env: REDIS_URL

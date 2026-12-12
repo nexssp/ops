@@ -49,6 +49,26 @@ func main() {
 			fmt.Fprintf(os.Stderr, "deploy: %v\n", err)
 			os.Exit(1)
 		}
+	case "backup":
+		if err := handleProjectBackup(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "backup: %v\n", err)
+			os.Exit(1)
+		}
+	case "rollback":
+		if err := handleProjectRollback(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "rollback: %v\n", err)
+			os.Exit(1)
+		}
+	case "project", "ops":
+		if err := handleProjectMenu(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "project: %v\n", err)
+			os.Exit(1)
+		}
+	case "target", "target:setup":
+		if err := handleTargetSetup(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "target: %v\n", err)
+			os.Exit(1)
+		}
 	case "help", "--help", "-h":
 		printHelp()
 	default:
@@ -503,6 +523,10 @@ func printHelp() {
 	nexssp ui:studio [--force]      Emit the app-embedded Studio SPA route
 	nexssp setup [--project <folder>] Collect project settings and validate readiness
 	nexssp deploy [--project <folder>] Gate deployment on readiness and run its adapter
+	nexssp backup [--project <folder>] Run the project's configured backup hook
+	nexssp rollback [--project <folder>] Roll back code only; application data is unchanged
+	nexssp project [--project <folder>] Open the guided project lifecycle menu
+	nexssp target [--project <folder>] Configure a private VPS target profile
 	nexssp help                     Show this help
 
 	Scan flags (backend / sdk / actions / analyze):
