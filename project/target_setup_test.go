@@ -1,0 +1,58 @@
+package project
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestEnsureTargetProfilesPathOutsideProject(t *testing.T) {
+	temp := t.TempDir()
+	projectDir := filepath.Join(temp, "repo")
+	if err := os.MkdirAll(projectDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	privateDir := filepath.Join(temp, "private")
+	if err := os.MkdirAll(privateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("rejects path inside repository", func(t *testing.T) {
+		path := filepath.Join(projectDir, "config", "targets.yml")
+		if err := ensureTargetProfilesPathOutsideProject(path, projectDir); err == nil {
+			t.Fatal("expected repository-local target profile to be rejected")
+		}
+	})
+
+	t.Run("allows private path outside repository", func(t *testing.T) {
+		path := filepath.Join(privateDir, "ops", "targets.yml")
+		if err := ensureTargetProfilesPathOutsideProject(path, projectDir); err != nil {
+			t.Fatalf("external target profile path was rejected: %v", err)
+		}
+	})
+
+	t.Run("rejects symlinked parent into repository", func(t *testing.T) {
+		alias := filepath.Join(privateDir, "repo-link")
+		if err := os.Symlink(projectDir, alias); err != nil {
+			t.Skipf("symlinks are unavailable: %v", err)
+		}
+		path := filepath.Join(alias, "targets.yml")
+		if err := ensureTargetProfilesPathOutsideProject(path, projectDir); err == nil {
+			t.Fatal("expected symlinked repository path to be rejected")
+		}
+	})
+
+	t.Run("rejects existing file symlink into repository", func(t *testing.T) {
+		target := filepath.Join(projectDir, "targets.yml")
+		if err := os.WriteFile(target, []byte("version: 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(privateDir, "targets.yml")
+		if err := os.Symlink(target, alias); err != nil {
+			t.Skipf("symlinks are unavailable: %v", err)
+		}
+		if err := ensureTargetProfilesPathOutsideProject(alias, projectDir); err == nil {
+			t.Fatal("expected file symlink into repository to be rejected")
+		}
+	})
+}

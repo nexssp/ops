@@ -59,6 +59,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "rollback: %v\n", err)
 			os.Exit(1)
 		}
+	case "env":
+		if err := handleProjectEnv(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "env: %v\n", err)
+			os.Exit(1)
+		}
+	case "dev":
+		if err := handleProjectDev(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "dev: %v\n", err)
+			os.Exit(1)
+		}
 	case "project", "ops":
 		if err := handleProjectMenu(subArgs); err != nil {
 			fmt.Fprintf(os.Stderr, "project: %v\n", err)
@@ -521,11 +531,12 @@ func printHelp() {
                                   Run static AST analysis & contract diagnostics
 	nexssp studio [file.nflow]      Open a local Svelte Studio for a Flow file
 	nexssp ui:studio [--force]      Emit the app-embedded Studio SPA route
-	nexssp setup [--project <folder>] Collect project settings and validate readiness
-	nexssp deploy [--project <folder>] Gate deployment on readiness and run its adapter
+		nexssp setup [--project <folder>] Collect project settings and validate readiness
+		nexssp dev [setup|start] [--project <folder>] Prepare or start local development
+		nexssp deploy [--project <folder>] Gate deployment on readiness and run its adapter
 	nexssp backup [--project <folder>] Run the project's configured backup hook
 	nexssp rollback [--project <folder>] Roll back code only; application data is unchanged
-	nexssp project [--project <folder>] Open the guided project lifecycle menu
+		nexssp project [--project <folder>] Open the guided or native project menu
 	nexssp target [--project <folder>] Configure a private VPS target profile
 	nexssp help                     Show this help
 

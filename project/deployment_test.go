@@ -7,10 +7,13 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
@@ -46,6 +49,53 @@ func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
 	manifest.OPS.Deployment.Runtime.EnvironmentFileLink = "../.env"
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "environment_file_link") {
 		t.Fatalf("Validate() error = %v, want unsafe runtime link rejection", err)
+	}
+
+	manifest = deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{ID: "PUBLIC_SITE_KEY", Label: "Public site key", Type: SettingString, Required: true})
+	manifest.OPS.Deployment.BuildEnvironment = []BuildEnvironmentBinding{{Name: "PUBLIC_TURNSTILE_SITE_KEY", Setting: "PUBLIC_SITE_KEY"}}
+	manifest.OPS.Deployment.BuildEnvironmentValues = map[string]string{"PUBLIC_REGISTRATION_ENABLED": "false"}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want a public build binding accepted: ", err)
+	}
+
+	manifest.OPS.Setup.Settings[len(manifest.OPS.Setup.Settings)-1].Secret = true
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "non-secret") {
+		t.Fatalf("Validate() error = %v, want secret build binding rejection", err)
+	}
+
+	manifest = deploymentTestManifest()
+	manifest.OPS.Deployment.BuildEnvironment = []BuildEnvironmentBinding{{Name: "PUBLIC_KEY", Setting: "MISSING"}}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "non-secret") {
+		t.Fatalf("Validate() error = %v, want undeclared build setting rejection", err)
+	}
+
+	manifest = deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL.AllowCommands = []string{"+ping", "+eval", "+evalsha", "+hmget", "+hmset", "+expire"}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want the scoped NFlow Redis commands accepted", err)
+	}
+	manifest.OPS.Deployment.RedisACL.AllowCommands = append(manifest.OPS.Deployment.RedisACL.AllowCommands, "+flushall")
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("Validate() error = %v, want dangerous Redis command rejection", err)
+	}
+}
+
+func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
+	projectDir := t.TempDir()
+	outputPath := filepath.Join(projectDir, "build-env.txt")
+	project := ProjectContext{Dir: projectDir}
+	driver := &VPSReleaseDriver{}
+	command := CommandSpec{Run: []string{"/bin/sh", "-c", "printf '%s|%s' \"$PUBLIC_TURNSTILE_SITE_KEY\" \"$PATH\" > \"" + outputPath + "\""}}
+	if err := driver.runBuild(context.Background(), project, []CommandSpec{command}, map[string]string{"PUBLIC_TURNSTILE_SITE_KEY": "public-test-key"}); err != nil {
+		t.Fatalf("runBuild() error = %v", err)
+	}
+	contents, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(contents), "public-test-key|") {
+		t.Fatalf("build environment output = %q, want injected public key and inherited PATH", contents)
 	}
 }
 
@@ -242,6 +292,293 @@ func TestEnvironmentFileQuotesSpecialCharactersAndRejectsControlCharacters(t *te
 	}
 }
 
+func TestRuntimeValuesIncludeTrackedValuesAndSkipMissingOptionalBindings(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "none"}
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{ID: "OPTIONAL_VALUE", Label: "Optional value", Type: SettingString})
+	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment, EnvironmentBinding{Name: "OPTIONAL_VALUE", Setting: "OPTIONAL_VALUE"})
+	manifest.OPS.Deployment.EnvironmentValues = map[string]string{"AUTH_TURNSTILE_ENABLED": "true"}
+	store := newMemorySecretStore()
+	store.values["DATABASE_URL"] = "postgres://example.invalid/db"
+	values, err := (SharedVPSAdapter{}).runtimeValues(context.Background(), ProjectContext{Manifest: manifest}, store, testTargetProfiles().Profiles["production"])
+	if err != nil {
+		t.Fatalf("runtimeValues() error = %v", err)
+	}
+	if values["AUTH_TURNSTILE_ENABLED"] != "true" {
+		t.Fatalf("tracked runtime value = %q, want true", values["AUTH_TURNSTILE_ENABLED"])
+	}
+	if _, found := values["OPTIONAL_VALUE"]; found {
+		t.Fatal("missing optional runtime setting was emitted")
+	}
+}
+
+func TestConditionalRuntimeValuesUseDefaultAndSkipSecretWhenDisabled(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "none"}
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "AUTH_TURNSTILE_ENABLED", Label: "Turnstile enabled", Type: SettingBoolean, Default: "true"},
+		Setting{ID: "AUTH_TURNSTILE_SECRET_KEY", Label: "Turnstile server key", Type: SettingString, Secret: true, RequiredWhen: &SettingCondition{Setting: "AUTH_TURNSTILE_ENABLED", Equals: "true"}},
+	)
+	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment,
+		EnvironmentBinding{Name: "AUTH_TURNSTILE_ENABLED", Setting: "AUTH_TURNSTILE_ENABLED"},
+		EnvironmentBinding{Name: "AUTH_TURNSTILE_SECRET_KEY", Setting: "AUTH_TURNSTILE_SECRET_KEY"},
+	)
+	store := newMemorySecretStore()
+	store.values["DATABASE_URL"] = "postgres://example.invalid/db"
+	project := ProjectContext{Manifest: manifest}
+	profile := testTargetProfiles().Profiles["production"]
+	adapter := SharedVPSAdapter{}
+	if _, err := adapter.runtimeValues(context.Background(), project, store, profile); err == nil || !strings.Contains(err.Error(), "required runtime setting") {
+		t.Fatalf("runtimeValues(default enabled) error = %v, want missing conditional secret to block", err)
+	}
+	if err := store.Set(context.Background(), "AUTH_TURNSTILE_ENABLED", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(context.Background(), "AUTH_TURNSTILE_SECRET_KEY", "old-server-secret"); err != nil {
+		t.Fatal(err)
+	}
+	values, err := adapter.runtimeValues(context.Background(), project, store, profile)
+	if err != nil {
+		t.Fatalf("runtimeValues(disabled) error = %v", err)
+	}
+	if values["AUTH_TURNSTILE_ENABLED"] != "false" {
+		t.Fatalf("runtime Turnstile switch = %q, want false", values["AUTH_TURNSTILE_ENABLED"])
+	}
+	if _, found := values["AUTH_TURNSTILE_SECRET_KEY"]; found {
+		t.Fatal("conditional Turnstile secret was passed to runtime while disabled")
+	}
+}
+
+func TestBuildEnvironmentValuesResolvePublicSettings(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{ID: "PUBLIC_SITE_KEY", Label: "Public site key", Type: SettingString, Required: true})
+	manifest.OPS.Deployment.BuildEnvironment = []BuildEnvironmentBinding{{Name: "PUBLIC_TURNSTILE_SITE_KEY", Setting: "PUBLIC_SITE_KEY"}}
+	manifest.OPS.Deployment.BuildEnvironmentValues = map[string]string{"PUBLIC_REGISTRATION_ENABLED": "false"}
+	store := newMemorySecretStore()
+	store.values["PUBLIC_SITE_KEY"] = "public-site-key"
+	values, err := (SharedVPSAdapter{}).buildEnvironmentValues(context.Background(), ProjectContext{Manifest: manifest}, store)
+	if err != nil {
+		t.Fatalf("buildEnvironmentValues() error = %v", err)
+	}
+	if values["PUBLIC_TURNSTILE_SITE_KEY"] != "public-site-key" || values["PUBLIC_REGISTRATION_ENABLED"] != "false" {
+		t.Fatalf("build environment values = %#v, want bound key and tracked flag", values)
+	}
+}
+
+func TestConditionalTurnstileBuildUsesDefaultAndSkipsSiteKeyWhenDisabled(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "AUTH_TURNSTILE_ENABLED", Label: "Turnstile enabled", Type: SettingBoolean, Default: "true"},
+		Setting{ID: "PUBLIC_TURNSTILE_SITE_KEY", Label: "Turnstile site key", Type: SettingString, RequiredWhen: &SettingCondition{Setting: "AUTH_TURNSTILE_ENABLED", Equals: "true"}},
+	)
+	manifest.OPS.Deployment.BuildEnvironment = []BuildEnvironmentBinding{
+		{Name: "PUBLIC_TURNSTILE_ENABLED", Setting: "AUTH_TURNSTILE_ENABLED"},
+		{Name: "PUBLIC_TURNSTILE_SITE_KEY", Setting: "PUBLIC_TURNSTILE_SITE_KEY"},
+	}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want conditional build bindings accepted", err)
+	}
+	store := newMemorySecretStore()
+	if _, err := (SharedVPSAdapter{}).buildEnvironmentValues(context.Background(), ProjectContext{Manifest: manifest}, store); err == nil || !strings.Contains(err.Error(), "required build setting") {
+		t.Fatalf("buildEnvironmentValues(enabled by default) error = %v, want missing site key to block", err)
+	}
+	if err := store.Set(context.Background(), "AUTH_TURNSTILE_ENABLED", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(context.Background(), "PUBLIC_TURNSTILE_SITE_KEY", "previous-public-key"); err != nil {
+		t.Fatal(err)
+	}
+	values, err := (SharedVPSAdapter{}).buildEnvironmentValues(context.Background(), ProjectContext{Manifest: manifest}, store)
+	if err != nil {
+		t.Fatalf("buildEnvironmentValues(disabled) error = %v", err)
+	}
+	if values["PUBLIC_TURNSTILE_ENABLED"] != "false" {
+		t.Fatalf("Turnstile build toggle = %q, want false", values["PUBLIC_TURNSTILE_ENABLED"])
+	}
+	if _, found := values["PUBLIC_TURNSTILE_SITE_KEY"]; found {
+		t.Fatal("conditional site key was passed into the build when Turnstile was disabled")
+	}
+}
+
+func TestEnvironmentOnlyUpdateAndUndoDoNotBuildOrSwitchCode(t *testing.T) {
+	projectDir := t.TempDir()
+	environmentPath := filepath.Join(projectDir, "runtime.env")
+	if err := os.WriteFile(environmentPath, []byte("PUBLIC_VALUE=old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildMarker := filepath.Join(projectDir, "build-was-run")
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Build = []CommandSpec{{Run: []string{"/bin/sh", "-c", "touch " + shellQuote(buildMarker)}}}
+	project := ProjectContext{Dir: projectDir, Manifest: manifest}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) }))
+	defer server.Close()
+	fakeSSH := filepath.Join(projectDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeSudo := filepath.Join(projectDir, "sudo")
+	if err := os.WriteFile(fakeSudo, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", projectDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	profile := testTargetProfiles().Profiles["production"]
+	binding := profile.Projects["project-example"]
+	binding.EnvironmentFile = environmentPath
+	binding.EnvironmentFileMode = "0600"
+	binding.HealthBaseURL = server.URL
+	driver := &VPSReleaseDriver{SSHPath: fakeSSH, HTTPClient: server.Client(), HealthAttempts: 1, PollInterval: time.Millisecond}
+	if err := driver.UpdateEnvironment(context.Background(), project, profile, binding, map[string]string{"PUBLIC_VALUE": "new"}); err != nil {
+		t.Fatalf("UpdateEnvironment() error = %v", err)
+	}
+	updated, err := os.ReadFile(environmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(updated) != "PUBLIC_VALUE=\"new\"\n" {
+		t.Fatalf("updated environment = %q, want new value", updated)
+	}
+	if err := driver.UndoEnvironment(context.Background(), project, profile, binding); err != nil {
+		t.Fatalf("UndoEnvironment() error = %v", err)
+	}
+	restored, err := os.ReadFile(environmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != "PUBLIC_VALUE=old\n" {
+		t.Fatalf("restored environment = %q, want original value", restored)
+	}
+	if _, err := os.Stat(buildMarker); !os.IsNotExist(err) {
+		t.Fatalf("build marker stat error = %v, want no build", err)
+	}
+	if _, err := os.Stat(environmentPath + ".ops-previous"); !os.IsNotExist(err) {
+		t.Fatalf("undo snapshot stat error = %v, want consumed snapshot", err)
+	}
+}
+
+func TestDeployWithEmptyEnvironmentValuesPreservesExistingRuntimeFile(t *testing.T) {
+	projectDir := t.TempDir()
+	artifactDir := filepath.Join(projectDir, "dist")
+	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(artifactDir, "app"), []byte("artifact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environmentPath := filepath.Join(projectDir, "runtime.env")
+	const original = "UNMANAGED_VALUE=keep-me\n"
+	if err := os.WriteFile(environmentPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) }))
+	defer server.Close()
+	fakeSSH := filepath.Join(projectDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "project-example"},
+		OPS: OPSMetadata{
+			Version: ManifestVersion,
+			Adapter: "vps",
+			Deployment: &DeploymentSpec{
+				Version:  DeploymentSchemaVersion,
+				Driver:   "vps",
+				Profile:  "production",
+				Artifact: ArtifactSpec{Path: "dist"},
+				Runtime:  RuntimeSpec{Kind: "static"},
+				Health:   HealthCheckSpec{Kind: "readiness", Path: "/health/ready", TimeoutSeconds: 2},
+			},
+		},
+	}
+	profile := testTargetProfiles().Profiles["production"]
+	binding := profile.Projects["project-example"]
+	binding.Root = filepath.Join(projectDir, "remote", "project-example")
+	binding.EnvironmentFile = environmentPath
+	binding.HealthBaseURL = server.URL
+	driver := &VPSReleaseDriver{SSHPath: fakeSSH, HTTPClient: server.Client(), HealthAttempts: 1, PollInterval: time.Millisecond}
+	if err := driver.Deploy(context.Background(), ProjectContext{Dir: projectDir, Manifest: manifest}, profile, binding, nil, nil); err != nil {
+		t.Fatalf("Deploy() with empty runtime values error = %v", err)
+	}
+	updated, err := os.ReadFile(environmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(updated) != original {
+		t.Fatalf("runtime environment after empty deploy = %q, want original %q", updated, original)
+	}
+}
+
+func TestEnvironmentStagingFailurePreservesLiveAndPreviousFiles(t *testing.T) {
+	workDir := t.TempDir()
+	sshPath := filepath.Join(workDir, "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failingCat := filepath.Join(workDir, "cat")
+	if err := os.WriteFile(failingCat, []byte("#!/bin/sh\nexit 42\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", workDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetPath := filepath.Join(workDir, "runtime.env")
+	backupPath := filepath.Join(workDir, "runtime.env.previous")
+	const live = "LIVE_VALUE=keep\n"
+	const previous = "PREVIOUS_VALUE=keep\n"
+	if err := os.WriteFile(targetPath, []byte(live), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backupPath, []byte(previous), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := &VPSReleaseDriver{SSHPath: sshPath}
+	sshConfig := VPSSSHConfig{Host: "ssh.example.invalid", User: "deploy", Port: 22}
+	if err := driver.installEnvironment(context.Background(), sshConfig, targetPath, backupPath, "0600", "", []byte("NEW_VALUE=new\n")); err == nil {
+		t.Fatal("installEnvironment() error = nil, want staging failure")
+	}
+	for filename, want := range map[string]string{targetPath: live, backupPath: previous} {
+		got, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatalf("read %s: %v", filename, err)
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", filename, got, want)
+		}
+	}
+}
+
+func TestEmptyEnvironmentUpdateDoesNotContactTargetOrChangeFile(t *testing.T) {
+	projectDir := t.TempDir()
+	environmentPath := filepath.Join(projectDir, "runtime.env")
+	const original = "LIVE_VALUE=keep\n"
+	if err := os.WriteFile(environmentPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sshCalled := filepath.Join(projectDir, "ssh-called")
+	fakeSSH := filepath.Join(projectDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\ntouch "+shellQuote(sshCalled)+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profile := testTargetProfiles().Profiles["production"]
+	binding := profile.Projects["project-example"]
+	binding.EnvironmentFile = environmentPath
+	driver := &VPSReleaseDriver{SSHPath: fakeSSH}
+	err := driver.UpdateEnvironment(context.Background(), ProjectContext{Manifest: deploymentTestManifest()}, profile, binding, nil)
+	if err == nil || !strings.Contains(err.Error(), "no runtime environment values") {
+		t.Fatalf("UpdateEnvironment() error = %v, want empty-values rejection", err)
+	}
+	if _, err := os.Stat(sshCalled); !os.IsNotExist(err) {
+		t.Fatalf("SSH marker stat error = %v, want no target contact", err)
+	}
+	updated, err := os.ReadFile(environmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(updated) != original {
+		t.Fatalf("runtime environment after empty update = %q, want original %q", updated, original)
+	}
+}
+
 func TestProvisionRedisACLDispatchesWithAbsoluteWorkingDirectory(t *testing.T) {
 	sshPath := filepath.Join(t.TempDir(), "ssh")
 	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\ncat >/dev/null\n"), 0o700); err != nil {
@@ -255,6 +592,49 @@ func TestProvisionRedisACLDispatchesWithAbsoluteWorkingDirectory(t *testing.T) {
 	spec := RedisACLSpec{Username: "project-example", KeyPattern: "~project-example:*", AllowCommands: []string{"+get", "+set"}}
 	if err := driver.provisionRedisACL(context.Background(), profile, spec, "admin-secret", "project-secret"); err != nil {
 		t.Fatalf("provisionRedisACL() error = %v", err)
+	}
+}
+
+func TestProvisionRedisACLRequiresTLSWhenDeclared(t *testing.T) {
+	driver := &VPSReleaseDriver{}
+	profile := VPSProfile{Redis: &VPSRedisTarget{Host: "redis.example.invalid", Port: 6380, AdminUser: "ops-provisioner"}}
+	spec := RedisACLSpec{Username: "project-example", KeyPattern: "~project-example:*", AllowCommands: []string{"+ping"}, RequireTLS: true}
+	if err := driver.provisionRedisACL(context.Background(), profile, spec, "admin-secret", "project-secret"); err == nil || !strings.Contains(err.Error(), "requires Redis TLS") {
+		t.Fatalf("provisionRedisACL() error = %v, want TLS required", err)
+	}
+}
+
+func TestConfigurePreservesGeneratedRedisPasswordAfterAmbiguousACLFailure(t *testing.T) {
+	profilesDirectory := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(profilesDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profilesPath := filepath.Join(profilesDirectory, "targets.yml")
+	if err := SaveTargetProfiles(profilesPath, testTargetProfiles()); err != nil {
+		t.Fatal(err)
+	}
+	projectSecrets := newMemorySecretStore()
+	targetSecrets := newMemorySecretStore()
+	targetSecrets.values["REDIS_ADMIN"] = "redis-admin-secret"
+	sshPath := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL.RequireTLS = true
+	project := testProjectContext(t, manifest)
+	adapter := SharedVPSAdapter{
+		ProfilesPath:         profilesPath,
+		NewTargetSecretStore: func(string) (SecretStore, error) { return targetSecrets, nil },
+		Driver:               &VPSReleaseDriver{SSHPath: sshPath},
+	}
+	err := adapter.Configure(context.Background(), project, nil, projectSecrets)
+	if adapterErr, ok := err.(AdapterError); !ok || adapterErr.Code != "redis_acl_partial" {
+		t.Fatalf("Configure() error = %v, want redis_acl_partial", err)
+	}
+	password, found, err := projectSecrets.Get(context.Background(), "REDIS_PASSWORD")
+	if err != nil || !found || password == "" {
+		t.Fatalf("generated Redis password = (%q, %t, %v), want preserved credential", password, found, err)
 	}
 }
 
@@ -284,8 +664,27 @@ func TestRecoveryFailureIsReturnedToTheCaller(t *testing.T) {
 	}
 }
 
+func TestWaitHealthHonorsConfiguredTimeoutWithCustomClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		<-request.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	driver := &VPSReleaseDriver{HTTPClient: &http.Client{}, HealthAttempts: 1}
+	started := time.Now()
+	err := driver.waitHealth(ctx, HealthCheckSpec{Kind: "readiness", Path: "/health/ready", TimeoutSeconds: 1}, server.URL)
+	if err == nil {
+		t.Fatal("waitHealth() error = nil, want configured request timeout")
+	}
+	if ctx.Err() != nil || time.Since(started) >= 3*time.Second {
+		t.Fatalf("waitHealth() took %s or exhausted parent context; configured timeout was not enforced", time.Since(started))
+	}
+}
+
 func TestVPSExampleManifestsValidate(t *testing.T) {
-	for _, directory := range []string{"../examples/vps/go", "../examples/vps/php", "../examples/vps/nflow"} {
+	for _, directory := range []string{"../examples/vps/go", "../examples/vps/php", "../examples/vps/nflow", "../examples/vps/nflow/ui"} {
 		t.Run(filepath.Base(directory), func(t *testing.T) {
 			if _, err := LoadContext(directory); err != nil {
 				t.Fatalf("LoadContext(%q) error = %v", directory, err)

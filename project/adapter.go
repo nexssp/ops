@@ -107,11 +107,14 @@ func ValidateChecks(manifest Manifest, checks []Check) error {
 		byID[check.ID] = check
 	}
 	for _, setting := range manifest.OPS.Setup.Settings {
-		if !setting.Required {
+		if !setting.Required && setting.RequiredWhen == nil {
 			continue
 		}
 		check, exists := byID[setting.ID]
-		if !exists || !check.Required {
+		if setting.RequiredWhen != nil && !exists {
+			return fmt.Errorf("adapter must return a readiness check for conditional setting %q", setting.ID)
+		}
+		if !exists || setting.Required && !check.Required {
 			return fmt.Errorf("adapter must return a required readiness check for setting %q", setting.ID)
 		}
 	}
@@ -141,6 +144,7 @@ func ValidateSetupValues(manifest Manifest, values SetupValues, checks []Check) 
 		if !exists {
 			input = SettingInput{Action: SetupKeep}
 		}
+		required := settingRequiredForSetup(setting, settings, values, readiness)
 		switch input.Action {
 		case SetupSet:
 			if strings.TrimSpace(input.Value) == "" {
@@ -150,11 +154,11 @@ func ValidateSetupValues(manifest Manifest, values SetupValues, checks []Check) 
 				return err
 			}
 		case SetupKeep:
-			if setting.Required && readiness[setting.ID].Status != CheckReady {
+			if required && readiness[setting.ID].Status != CheckReady {
 				return fmt.Errorf("required setting %q is not ready; enter a value before applying setup", setting.ID)
 			}
 		case SetupClear:
-			if setting.Required {
+			if required {
 				return fmt.Errorf("required setting %q cannot be cleared", setting.ID)
 			}
 		default:
@@ -206,6 +210,13 @@ type LifecycleAdapter interface {
 	Rollback(ctx context.Context, project ProjectContext, secrets SecretStore) error
 }
 
+// EnvironmentAdapter provides explicit remote environment-file update and undo
+// operations. Undo does not require current setup values or alter code releases.
+type EnvironmentAdapter interface {
+	UpdateEnvironment(ctx context.Context, project ProjectContext, secrets SecretStore) error
+	UndoEnvironment(ctx context.Context, project ProjectContext, secrets SecretStore) error
+}
+
 // AdapterError carries a stable, non-secret error code across the adapter
 // process boundary. Do not put raw values or provider responses in Code.
 type AdapterError struct {
@@ -223,10 +234,14 @@ func (err AdapterError) Error() string {
 		return "required readiness checks are not ready"
 	case "apply_partial":
 		return "adapter reported a partial setup apply; review its recovery guidance before retrying"
+	case "redis_acl_partial":
+		return "Redis ACL provisioning may have partially applied; the generated project credential was preserved, so verify ACL status before retrying"
 	case "deploy_partial":
 		return "adapter reported an incomplete deployment; review its recovery guidance before retrying"
 	case "recovery_failed":
 		return "deployment recovery was not verified; inspect the code pointer, environment file, and service before retrying"
+	case "active_release_pointer_warning":
+		return "the code release is active and healthy, but the previous-release pointer was not recorded; rollback may be unavailable until that pointer is repaired"
 	case "cleanup_failed":
 		return "deployment is active, but temporary remote cleanup failed; inspect the target before retrying"
 	}

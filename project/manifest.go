@@ -48,15 +48,24 @@ type Manifest struct {
 
 // ProjectMetadata identifies the project to the shared setup and adapter APIs.
 type ProjectMetadata struct {
-	Name string `yaml:"name" json:"name"`
+	Name            string `yaml:"name" json:"name"`
+	SecretNamespace string `yaml:"secret_namespace,omitempty" json:"secret_namespace,omitempty"`
 }
 
 // OPSMetadata opts a workspace into the versioned setup and adapter contract.
 type OPSMetadata struct {
-	Version    int             `yaml:"version" json:"version"`
-	Adapter    string          `yaml:"adapter" json:"adapter"`
-	Setup      SetupSpec       `yaml:"setup" json:"setup"`
-	Deployment *DeploymentSpec `yaml:"deployment,omitempty" json:"deployment,omitempty"`
+	Version     int              `yaml:"version" json:"version"`
+	Adapter     string           `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Setup       SetupSpec        `yaml:"setup" json:"setup"`
+	Development *DevelopmentSpec `yaml:"development,omitempty" json:"development,omitempty"`
+	NativeMenu  *NativeMenuSpec  `yaml:"native_menu,omitempty" json:"native_menu,omitempty"`
+	Deployment  *DeploymentSpec  `yaml:"deployment,omitempty" json:"deployment,omitempty"`
+}
+
+// NativeMenuSpec declares an existing project-owned interactive workflow.
+// Commands run directly, without a shell, from the project directory.
+type NativeMenuSpec struct {
+	Run []string `yaml:"run" json:"run"`
 }
 
 // SetupSpec describes provider links and settings shown by the generic UX.
@@ -76,13 +85,22 @@ type Provider struct {
 // Secret values must never be placed in the manifest; Secret only marks how the
 // value should be collected and handed to the project adapter.
 type Setting struct {
-	ID          string      `yaml:"id" json:"id"`
-	Label       string      `yaml:"label" json:"label"`
-	Description string      `yaml:"description,omitempty" json:"description,omitempty"`
-	Type        SettingType `yaml:"type" json:"type"`
-	Required    bool        `yaml:"required" json:"required"`
-	Secret      bool        `yaml:"secret,omitempty" json:"secret,omitempty"`
-	Provider    string      `yaml:"provider,omitempty" json:"provider,omitempty"`
+	ID           string            `yaml:"id" json:"id"`
+	Label        string            `yaml:"label" json:"label"`
+	Description  string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Type         SettingType       `yaml:"type" json:"type"`
+	Required     bool              `yaml:"required" json:"required"`
+	Default      string            `yaml:"default,omitempty" json:"default,omitempty"`
+	RequiredWhen *SettingCondition `yaml:"required_when,omitempty" json:"required_when,omitempty"`
+	Secret       bool              `yaml:"secret,omitempty" json:"secret,omitempty"`
+	Provider     string            `yaml:"provider,omitempty" json:"provider,omitempty"`
+}
+
+// SettingCondition makes an otherwise optional setting required when a
+// non-secret boolean setup setting has the declared value.
+type SettingCondition struct {
+	Setting string `yaml:"setting" json:"setting"`
+	Equals  string `yaml:"equals" json:"equals"`
 }
 
 var (
@@ -232,11 +250,21 @@ func Validate(manifest Manifest) error {
 	if hasControlCharacters(manifest.Project.Name) {
 		return fmt.Errorf("project.name must not contain control characters")
 	}
+	if manifest.Project.SecretNamespace != "" && !manifestIDPattern.MatchString(manifest.Project.SecretNamespace) {
+		return fmt.Errorf("project.secret_namespace must be a valid identifier")
+	}
 	if manifest.OPS.Version != ManifestVersion {
 		return fmt.Errorf("ops.version must be %d, got %d", ManifestVersion, manifest.OPS.Version)
 	}
-	if !adapterIDPattern.MatchString(manifest.OPS.Adapter) {
-		return fmt.Errorf("ops.adapter must be a lowercase identifier using letters, numbers, and hyphens")
+	if manifest.OPS.NativeMenu == nil {
+		if !adapterIDPattern.MatchString(manifest.OPS.Adapter) {
+			return fmt.Errorf("ops.adapter is required and must be a lowercase identifier using letters, numbers, and hyphens")
+		}
+	} else if manifest.OPS.Adapter != "" {
+		return fmt.Errorf("omit ops.adapter when ops.native_menu is configured; the native menu is a launcher, not an adapter")
+	}
+	if err := ValidateNativeMenu(manifest); err != nil {
+		return err
 	}
 	if len(manifest.OPS.Setup.Providers) > maxProviders {
 		return fmt.Errorf("ops.setup.providers exceeds the %d-item limit", maxProviders)
@@ -267,6 +295,7 @@ func Validate(manifest Manifest) error {
 		}
 	}
 
+	settingsByID := make(map[string]Setting, len(manifest.OPS.Setup.Settings))
 	for i, setting := range manifest.OPS.Setup.Settings {
 		if !manifestIDPattern.MatchString(setting.ID) {
 			return fmt.Errorf("ops.setup.settings[%d].id is missing or invalid", i)
@@ -275,6 +304,7 @@ func Validate(manifest Manifest) error {
 			return fmt.Errorf("duplicate manifest id %q (%s and setting)", setting.ID, previous)
 		}
 		allIDs[setting.ID] = "setting"
+		settingsByID[setting.ID] = setting
 		if strings.TrimSpace(setting.Label) == "" {
 			return fmt.Errorf("setting %q requires a label", setting.ID)
 		}
@@ -292,9 +322,59 @@ func Validate(manifest Manifest) error {
 				return fmt.Errorf("setting %q references unknown provider %q", setting.ID, setting.Provider)
 			}
 		}
+		if setting.Default != "" {
+			if setting.Secret {
+				return fmt.Errorf("setting %q must not declare a default because it is secret", setting.ID)
+			}
+			defaultSetting := setting
+			defaultSetting.Required = false
+			if err := ValidateValue(defaultSetting, setting.Default); err != nil {
+				return fmt.Errorf("setting %q has an invalid default value", setting.ID)
+			}
+		}
+	}
+	for _, setting := range manifest.OPS.Setup.Settings {
+		if setting.RequiredWhen == nil {
+			continue
+		}
+		condition := setting.RequiredWhen
+		controller, exists := settingsByID[condition.Setting]
+		if !exists || condition.Setting == setting.ID {
+			return fmt.Errorf("setting %q required_when must reference a different declared setting", setting.ID)
+		}
+		if controller.Secret || controller.Type != SettingBoolean {
+			return fmt.Errorf("setting %q required_when must reference a non-secret boolean setting", setting.ID)
+		}
+		if err := ValidateValue(controller, condition.Equals); err != nil {
+			return fmt.Errorf("setting %q required_when.equals must match its boolean setting", setting.ID)
+		}
+	}
+	if err := ValidateDevelopment(manifest); err != nil {
+		return err
 	}
 	if err := ValidateDeployment(manifest); err != nil {
 		return err
+	}
+	return nil
+}
+
+// ValidateNativeMenu checks the optional argument-array entrypoint for an
+// existing project-owned interactive operations menu.
+func ValidateNativeMenu(manifest Manifest) error {
+	nativeMenu := manifest.OPS.NativeMenu
+	if nativeMenu == nil {
+		return nil
+	}
+	if len(nativeMenu.Run) == 0 || len(nativeMenu.Run) > 64 {
+		return fmt.Errorf("ops.native_menu.run must contain between 1 and 64 arguments")
+	}
+	if strings.TrimSpace(nativeMenu.Run[0]) == "" {
+		return fmt.Errorf("ops.native_menu.run executable is required")
+	}
+	for index, argument := range nativeMenu.Run {
+		if len(argument) > 4096 || hasControlCharacters(argument) {
+			return fmt.Errorf("ops.native_menu.run[%d] must be at most 4096 characters and contain no control characters", index)
+		}
 	}
 	return nil
 }

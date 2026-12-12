@@ -1,8 +1,8 @@
 # Shared VPS deployment
 
-OPS includes one built-in `vps` adapter for Go, PHP, and NFlow projects. Each project keeps only portable build, runtime, health, Redis ACL, and hook declarations in `_nexss.yml`. SSH routing, remote directories, service unit names, health origins, Redis endpoints, and external environment-file paths live in a private target profile outside the repository. Credentials are stored in the operating system keyring.
+OPS provides a reusable `vps` adapter for projects that opt into its manifest-driven release workflow. `_nexss.yml` declares portable build, runtime, health, environment, backup, and hook behavior. SSH routing, remote paths, service names, Redis endpoints, and environment-file paths live in a private target profile outside the repository; secrets live in the operating system keyring.
 
-The driver assumes the VPS is already provisioned. It does not install PostgreSQL, Redis, nginx, PHP-FPM, project systemd units, or OpenObserve. Existing shared services are referenced by the profile; OPS only creates a distinct Redis ACL user for each project. The deploy account needs write access to its release root and environment file, strict SSH host-key trust, and non-interactive permission to restart only the declared systemd unit when the project uses the `systemd` runtime.
+The driver assumes the VPS is already provisioned. It does not install PostgreSQL, Redis, nginx, PHP-FPM, systemd units, or OpenObserve. The deploy account needs write access to the declared release and backup locations, strict SSH host-key trust, and non-interactive permission to restart only the declared systemd unit when the runtime uses systemd.
 
 ## Guided commands
 
@@ -12,56 +12,90 @@ From a project directory containing `_nexss.yml`:
 nexssp project
 ```
 
-The menu offers private target setup, project secret setup, deploy, backup, and code-only rollback. The corresponding direct commands are `nexssp target`, `nexssp setup`, `nexssp deploy`, `nexssp backup`, and `nexssp rollback`. Target setup is interactive and saves to the OS user config directory under `nexss/ops/targets.yml`; `NEXSS_OPS_TARGETS_FILE` can select a different private file. The profile directory is created privately and the file is written atomically with mode `0600`. On Unix, OPS refuses group/world-readable profile files and symlinks.
+The menu offers private target setup, local development setup/start, project settings, deploy, backup, code rollback, and—when an external systemd environment is configured—environment-only update and undo. Direct commands are:
 
-Set up each target profile once, then add a per-project binding. Do not copy real target values into `_nexss.yml` or examples. Target profile settings include:
+```sh
+nexssp target
+nexssp dev setup
+nexssp dev
+nexssp setup
+nexssp deploy
+nexssp backup
+nexssp rollback
+nexssp env update
+nexssp env undo
+```
 
-- SSH host, account, port, optional identity/known-hosts file.
-- Per-project release root, existing systemd unit (when needed), external environment-file path and permissions, and health-check origin.
+Target setup stores operator-specific configuration under the OS user config directory at `nexss/ops/targets.yml`; `NEXSS_OPS_TARGETS_FILE` can select another private file. The profile is written atomically with mode `0600`. On Unix, OPS rejects group/world-readable profile files and symlinks. Do not commit real target values.
+
+`nexssp setup` stores project settings in the native keyring. A manifest may set `project.secret_namespace` when separate components intentionally share settings; otherwise project folders remain isolated. For VPS projects, settings are written to the external runtime environment file on deploy or `nexssp env update`.
+
+## Target profile
+
+Set up a profile once, then add a binding for each project. Keep these values out of `_nexss.yml` and tracked examples:
+
+- SSH host, account, port, and optional identity/known-hosts file.
+- Per-project release root, existing systemd unit when needed, external environment-file path and permissions, health-check origin, and optional backup root.
 - Shared Redis host/port/TLS/database and the administrator username used only to provision project ACLs.
-- Optional shared OpenObserve OTLP endpoint and a profile-keyring reference for its auth header.
+- Optional shared OpenObserve OTLP endpoint and target-keyring reference for its authorization header.
 
-The port inventory may be different from defaults; enter the actual observed Redis port during target setup. The driver does not probe or guess service ports. Strict SSH host-key checking is always enabled; add the expected host key to `known_hosts` before connecting.
+Enter the observed Redis port during target setup; OPS does not probe or guess service ports. Strict SSH host-key checking is always enabled. Add the expected host key to `known_hosts` before connecting.
 
-## Manifest fields
+## Manifest behavior
 
-`ops.adapter` must be `vps`, and `ops.deployment` uses schema version `1`. The manifest declares:
+`ops.adapter` is `vps`, and `ops.deployment` uses schema version `1`. The manifest can declare:
 
-- An artifact directory and optional exact project-relative exclusions. OPS packages regular files only, rejects symlinks and special files, and caps archives at 256 MiB and 100,000 entries.
-- Build commands as argument arrays, run locally in order without a shell. A command can use `dir` to run under a project-relative directory. Build output is suppressed; failures report a generic error.
-- `runtime.kind: systemd` for an existing service OPS should restart after activation, or `runtime.kind: static` when a preconfigured web server serves the `current` release pointer without restarting a shared service.
-- Optional `runtime.environment_file_link` for an application that reads a dotenv-style file from its release directory. OPS creates that link to the external profile path after unpacking the release; the link path itself is portable and must stay inside the release.
-- Environment bindings from declared setup settings. Secret values are read from the native keyring and written only to the external environment file. Default file mode is `0600`. Mode `0640` is permitted only with a specifically configured Unix group for a runtime that must read the file directly.
-- An explicit health-check `kind` (`readiness` or `liveness`), path, and timeout. A liveness endpoint proves only that the process responds; it is not a dependency/readiness check.
-- A required, project-specific backup hook and optional `before_activate` hooks. Hooks are argument arrays, not shell strings; if invoking a script, declare the script path as an argument.
+- An artifact directory, optional project-relative exclusions, and local build commands as argument arrays (no shell interpretation). Artifacts reject symlinks and special files and are size/count limited.
+- `runtime.kind: systemd` for a declared existing service, or `runtime.kind: static` when a preconfigured web server serves the `current` release pointer without a shared-service restart.
+- An optional `runtime.environment_file_link` to link a private external environment file into a release.
+- Runtime environment bindings from declared setup settings, plus non-secret fixed defaults. Runtime files default to mode `0600`; mode `0640` requires an explicitly configured Unix group.
+- An explicit liveness or readiness endpoint and timeout. Liveness only proves that the process responds; it does not prove dependency readiness.
+- Pre-activation hooks, and either the built-in `postgres_backup` action or a project-owned backup hook.
+- Optional Redis ACL and best-effort OpenObserve configuration.
 
-The selected artifact directory's contents (not its containing directory name) unpack directly into each immutable release root. The VPS driver runs pre-activation hooks, atomically switches the `current` symlink, restarts the configured service if applicable, then polls the configured HTTP endpoint. A failed restart or health check switches the code pointer back and restores the prior external environment file. The previous release pointer is updated after a healthy deployment.
+The selected artifact directory's contents unpack into each immutable release. OPS runs a configured backup before deployment, runs pre-activation hooks, switches `current`, restarts systemd when applicable, and checks the declared HTTP endpoint. If activation or health fails, it restores the prior code pointer and runtime environment. The `previous` pointer is updated after a healthy deployment.
 
-## Existing shared services and per-project Redis
+## Environment-only updates
 
-PostgreSQL and other databases are never provisioned by this workflow. Put each project's existing database connection string in its required secret setup setting; it is stored in that project's keyring namespace and mapped to its runtime environment.
+For a systemd project with an external runtime environment file, use:
 
-Redis uses the configured shared service, but each project gets a generated password and its own ACL username. The Redis administrator password is stored in the target-profile keyring, not in the project repository. The generated application password is stored in that project's keyring. A manifest must declare one restricted key pattern and an explicit positive command allowlist; wildcards, command categories, ACL/admin commands, and broad key patterns are rejected. Review the allowlist against the application's actual Redis calls before provisioning.
+```sh
+nexssp env update
+```
 
-## Go, PHP, and NFlow behavior
+After readiness and explicit confirmation, OPS writes the current configured runtime values to that file, restarts the existing service, and checks health. It does not build, upload, create a release, or switch code. The previous environment file becomes a one-step undo point. Restore it with:
 
-The generic examples under `examples/vps/` show the intended shape; they are non-production templates and their build paths, hooks, Redis commands, and health endpoints must match each app.
+```sh
+nexssp env undo
+```
 
-For Go, build a self-contained binary under the declared artifact directory (the example puts it at `current/app`) and bind it to an already-installed systemd unit. For PHP, the example stages a release directory, links the private external environment file as `.env`, and uses `runtime.kind: static` so a shared PHP-FPM service is not restarted for every app deploy. Configure existing nginx to serve the profile's `current/public` path and configure the appropriate PHP-FPM pool to read the external file. If the app requires an FPM reload, use a dedicated per-project unit or explicitly accept the impact of restarting the selected shared unit; OPS does not rewrite nginx or PHP-FPM configuration.
+Undo also restarts and health-checks the runtime; a successful undo consumes the undo point. If an update fails health verification, OPS restores the previous file and checks the restored runtime. Static-site build settings are different: changing them requires a new build and release, not a runtime environment update.
 
-For NFlow, place `nflow run migrate.nflow` in `hooks.before_activate`. It runs in the new release before code activation. The HTTP service starts only after the `current` pointer switches. The NFlow example labels `/health/live` as `liveness`; it must not be treated as dependency readiness. Use a separate readiness endpoint when the app provides one.
+## Backups and recovery
 
-## Backups, rollback, and observability
+A manifest may opt into the built-in verified PostgreSQL snapshot with `ops.deployment.postgres_backup`, naming the database environment variable and optionally the expected server major version. The target profile must provide a private `backup_root` outside the release root. The driver checks the server/client version compatibility, creates a custom-format `pg_dump`, verifies it with `pg_restore --list`, writes a checksum and metadata, and publishes the snapshot only after verification. It runs this backup before deployment and code rollback, and `nexssp backup` runs it on demand.
 
-`nexssp backup` runs only the project's declared backup hook from the current release. OPS does not infer database semantics, claim offsite backups, or perform database restore. Configure and verify each project hook against its real database and backup destination.
+Alternatively, a project can declare a backup hook for data or provider-specific behavior. Hooks are argument arrays run in the selected release; OPS does not infer a restore procedure. Configure and verify a project hook against the real database and destination. Backups are not automatically offsite unless the project explicitly makes the destination offsite and verifies it.
 
-`nexssp rollback` switches code to the previous release, restarts the selected runtime, and verifies its HTTP endpoint. It leaves database contents and the current external runtime settings unchanged; keep settings backward-compatible with the previous code. Database restore is a separate project-specific operation.
+`nexssp rollback` switches code to the previous release, restarts the selected runtime, and checks health. It does not restore a database or application data. A red readiness check does not itself block a separately confirmed backup or code rollback, but the adapter still validates the target when the action runs. Database restore is a separate, deliberate, project-specific operation.
 
-OpenObserve is optional and is not installed by OPS. Install/configure it as an explicit infrastructure step, then store its OTLP endpoint in the private target profile and its auth header in the target-profile keyring. OPS supplies endpoint, header, service name, and a short exporter timeout as environment settings only when configured. Application exporter initialization and export must themselves be best-effort and bounded so telemetry cannot block startup or API availability; the OPS manifest cannot enforce application-library behavior.
+OpenObserve is optional and is not installed by OPS. When configured, OPS supplies endpoint, auth header, service name, and a short exporter timeout. Application initialization and export must themselves be bounded and best-effort so telemetry cannot block startup or availability.
+
+## NFlow VPS example: scaffold only
+
+`examples/vps/nflow/_nexss.yml` and `examples/vps/nflow/ui/_nexss.yml` are scaffolds, not deployable or production-ready NFlow configuration. The current `nflow_backend` checkout has no root `_nexss.yml` and no project-owned production deploy or backup workflow files. Its Taskfile provides local UI checks/build, NFlow checks, migrations, and commands to start the HTTP and NATS services; those are not a production release or serving path.
+
+Before treating NFlow as deployable, add and validate a real project manifest, a project-specific API release/build path, an explicit UI build and static-serving/reverse-proxy path, a dependency-aware readiness check, and a verified project backup hook. `/health/live` is a liveness endpoint, not a readiness check. The example's `postgres_backup` declaration and sample target profile do not establish that a project backup has been run or verified. Do not deploy these scaffold manifests to production.
+
+The scaffold records the Turnstile contract for later implementation: API `AUTH_TURNSTILE_ENABLED` defaults to `true`; the UI maps that shared toggle to `PUBLIC_TURNSTILE_ENABLED` (true/on by default); `PUBLIC_TURNSTILE_SITE_KEY` is required only while enabled. The API's `AUTH_TURNSTILE_SECRET_KEY` and `AUTH_TURNSTILE_HOSTNAME` are also conditional on enablement. API/UI release separation, Bun build commands, migration hooks, Redis ACL settings, and `/health/live` in these examples are illustrative pending project-specific validation. Before any future deployment, verify Redis TLS on the real target and apply the separate Auth change as well.
+
+## KSeF and Boost deployment boundaries
+
+KSeF and Boost declare the built-in launcher-only `ops.native_menu` mode and omit `ops.adapter` and `ops.deployment`; this keeps their manifests out of the VPS adapter protocol. `nexssp project` dispatches this supported hook before adapter selection and runs the existing interactive menu from the project directory. From the KSeF repository root, run `nexssp project --project .\nexss_invoicerx`; from the Boost repository root, run `nexssp project`. The launcher streams the terminal and adds no deploy, environment, backup, secret, or rollback logic. KSeF remains governed by its native CloudPanel procedure in `deploy/CLOUDPANEL_DEPLOY.md`, including release activation and verified PostgreSQL 18 snapshots. Boost remains governed by its native `DEPLOYMENT.md` and Bun commands, including environment update/undo and code rollback. Generic `nexssp deploy`, `nexssp backup`, and other lifecycle commands are not action-by-action aliases for those menus. OPS does not deploy either production project in this workflow. Boost's PostgreSQL backup process still requires live verification.
 
 ## Example target profile shape
 
-These fake `.invalid` values illustrate the file shape only. Replace them in the private target profile; do not commit the file:
+These fake `.invalid` values show the file shape only. Replace them in the private target profile; never commit the file:
 
 ```yaml
 version: 1
@@ -84,11 +118,15 @@ profiles:
         environment_file_mode: "0640"
         environment_file_group: www-data
         health_base_url: https://php-app.example.invalid
-      nflow-backend-demo:
-        root: /srv/apps/nflow-backend-demo
-        service: nflow-backend-demo.service
-        environment_file: /etc/ops/nflow-backend-demo.env
-        health_base_url: https://nflow-app.example.invalid
+      nflow-backend-api:
+        root: /srv/apps/nflow-backend-api
+        backup_root: /srv/backups/nflow-backend-api
+        service: nflow-backend-api.service
+        environment_file: /etc/ops/nflow-backend-api.env
+        health_base_url: https://auth.example.invalid
+      nflow-backend-ui:
+        root: /srv/apps/nflow-backend-ui
+        health_base_url: https://auth.example.invalid
     redis:
       host: redis.example.invalid
       port: 6380 # illustrative only; enter the observed port
@@ -100,4 +138,4 @@ profiles:
       auth_secret_ref: OTEL_AUTH
 ```
 
-The actual port, usernames, paths, service units, hostnames, and auth references belong only in the user's private profile and keyring. Before using a PHP group-readable environment file, confirm that the selected group is the specific application runtime group and that the profile's remote deploy account can apply it.
+Hostnames, actual ports, usernames, paths, service units, and secret references belong only in the private profile and keyring. Before using a group-readable environment file, confirm that the group is the specific application runtime group and that the deploy account can apply it.

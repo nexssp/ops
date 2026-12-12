@@ -92,8 +92,13 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 		return err
 	}
 	changes := make([]secretChange, 0, len(values)+1)
+	preserveRedisPassword := false
+	redisPasswordChange := -1
 	rollback := func() {
 		for index := len(changes) - 1; index >= 0; index-- {
+			if preserveRedisPassword && index == redisPasswordChange {
+				continue
+			}
 			change := changes[index]
 			if change.found {
 				_ = change.store.Set(context.Background(), change.key, change.value)
@@ -149,6 +154,10 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 			rollback()
 			return fmt.Errorf("target profile is missing Redis provisioning configuration")
 		}
+		if redis.RequireTLS && !profile.Redis.TLS {
+			rollback()
+			return fmt.Errorf("this project requires Redis TLS in the private target profile")
+		}
 		if targetSecrets == nil {
 			rollback()
 			return fmt.Errorf("target keyring is unavailable")
@@ -158,7 +167,8 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 			rollback()
 			return AdapterError{Code: "apply_partial"}
 		}
-		if !found {
+		generatedPassword := !found
+		if generatedPassword {
 			password, err = newProjectPassword()
 			if err != nil {
 				rollback()
@@ -168,6 +178,7 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 				rollback()
 				return AdapterError{Code: "apply_partial"}
 			}
+			redisPasswordChange = len(changes) - 1
 		}
 		adminPassword, found, err := targetSecrets.Get(ctx, redis.AdminSecretSetting)
 		if err != nil || !found {
@@ -175,8 +186,12 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 			return fmt.Errorf("Redis administrator secret is not configured in the target keyring")
 		}
 		driver := adapter.releaseDriver()
+		preserveRedisPassword = generatedPassword
 		if err := driver.provisionRedisACL(ctx, profile, *redis, adminPassword, password); err != nil {
 			rollback()
+			if generatedPassword {
+				return AdapterError{Code: "redis_acl_partial"}
+			}
 			return AdapterError{Code: "apply_partial"}
 		}
 	}
@@ -202,31 +217,32 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 	if profileErr == nil {
 		targetSecrets, _ = adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
 	}
+	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
 	for _, setting := range project.Manifest.OPS.Setup.Settings {
 		store := projectSecrets
 		if isTargetSecretSettingForProfile(project.Manifest, profile, setting.ID) {
 			store = targetSecrets
 		}
-		check := Check{ID: setting.ID, Required: setting.Required}
-		if store == nil {
+		required, requirementErr := settingRequiredFromStore(ctx, projectSecrets, setting, settings)
+		check := Check{ID: setting.ID, Required: required}
+		value, found, valueErr := readSettingValue(ctx, store, setting)
+		switch {
+		case requirementErr != nil:
+			check.Status = CheckInvalid
+			check.Required = true
+			check.Message = "requiredness setting could not be read"
+		case valueErr != nil:
+			check.Status = CheckInvalid
+			check.Message = "native keyring could not be read"
+		case !found:
 			check.Status = CheckMissing
-			check.Message = "native keyring value is unavailable"
-		} else {
-			value, found, err := store.Get(ctx, setting.ID)
-			switch {
-			case err != nil:
-				check.Status = CheckInvalid
-				check.Message = "native keyring could not be read"
-			case !found:
-				check.Status = CheckMissing
-				check.Message = "value is not configured"
-			case ValidateValue(setting, value) != nil:
-				check.Status = CheckInvalid
-				check.Message = "configured value does not match the declared type"
-			default:
-				check.Status = CheckReady
-				check.Message = "configured"
-			}
+			check.Message = "value is not configured"
+		case ValidateValue(setting, value) != nil:
+			check.Status = CheckInvalid
+			check.Message = "configured value does not match the declared type"
+		default:
+			check.Status = CheckReady
+			check.Message = "configured"
 		}
 		checks = append(checks, check)
 	}
@@ -259,13 +275,18 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 	if profileErr == nil && needsEnvironmentFile && binding.EnvironmentFile == "" {
 		checks = append(checks, Check{ID: "runtime_environment", Status: CheckMissing, Message: "configure an external environment-file binding in the private target profile", Required: true})
 	}
+	if profileErr == nil && deployment.PostgresBackup != nil && binding.BackupRoot == "" {
+		checks = append(checks, Check{ID: "backup_root", Status: CheckMissing, Message: "configure a private PostgreSQL backup root in the target profile", Required: true})
+	}
 	if profileErr == nil && binding.HealthBaseURL == "" {
 		checks = append(checks, Check{ID: "runtime_health", Status: CheckMissing, Message: "configure the health-check base URL in the private target profile", Required: true})
 	}
 	if deployment.RedisACL != nil {
 		status, message := CheckMissing, "Redis ACL has not been provisioned for this project"
 		if profileErr == nil && profile.Redis != nil {
-			if _, found, err := projectSecrets.Get(ctx, deployment.RedisACL.PasswordKey); err == nil && found {
+			if deployment.RedisACL.RequireTLS && !profile.Redis.TLS {
+				status, message = CheckInvalid, "this project requires Redis TLS in the private target profile"
+			} else if _, found, err := projectSecrets.Get(ctx, deployment.RedisACL.PasswordKey); err == nil && found {
 				status, message = CheckReady, "project-specific Redis ACL credential is present"
 			}
 		}
@@ -303,7 +324,39 @@ func (adapter SharedVPSAdapter) Deploy(ctx context.Context, project ProjectConte
 	if err != nil {
 		return err
 	}
-	return adapter.releaseDriver().Deploy(ctx, project, profile, binding, values)
+	buildValues, err := adapter.buildEnvironmentValues(ctx, project, projectSecrets)
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().Deploy(ctx, project, profile, binding, values, buildValues)
+}
+
+func (adapter SharedVPSAdapter) buildEnvironmentValues(ctx context.Context, project ProjectContext, projectSecrets SecretStore) (map[string]string, error) {
+	deployment := project.Manifest.OPS.Deployment
+	values := cloneStringMap(deployment.BuildEnvironmentValues)
+	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
+	for _, binding := range deployment.BuildEnvironment {
+		setting := settings[binding.Setting]
+		required, err := settingRequiredFromStore(ctx, projectSecrets, setting, settings)
+		if err != nil {
+			return nil, fmt.Errorf("build setting %q requiredness could not be read", binding.Setting)
+		}
+		if setting.RequiredWhen != nil && !required {
+			continue
+		}
+		value, found, err := readSettingValue(ctx, projectSecrets, setting)
+		if err != nil {
+			return nil, fmt.Errorf("build setting %q could not be read", binding.Setting)
+		}
+		if !found {
+			if required {
+				return nil, fmt.Errorf("required build setting %q is unavailable", binding.Setting)
+			}
+			continue
+		}
+		values[binding.Name] = value
+	}
+	return values, nil
 }
 
 func (adapter SharedVPSAdapter) Backup(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
@@ -328,6 +381,30 @@ func (adapter SharedVPSAdapter) Rollback(ctx context.Context, project ProjectCon
 		return err
 	}
 	return adapter.releaseDriver().Rollback(ctx, project, profile, binding, values)
+}
+
+// UpdateEnvironment writes only the external runtime environment file, restarts
+// the configured runtime, and verifies health. It does not build or switch code.
+func (adapter SharedVPSAdapter) UpdateEnvironment(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
+	_, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().UpdateEnvironment(ctx, project, profile, binding, values)
+}
+
+// UndoEnvironment restores the one-step environment snapshot and leaves the
+// active code release unchanged.
+func (adapter SharedVPSAdapter) UndoEnvironment(ctx context.Context, project ProjectContext, _ SecretStore) error {
+	_, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().UndoEnvironment(ctx, project, profile, binding)
 }
 
 func (adapter SharedVPSAdapter) target(project ProjectContext) (TargetProfilesFile, VPSProfile, VPSProjectTarget, error) {
@@ -399,19 +476,40 @@ func hasSecretSetting(manifest Manifest, id string) bool {
 }
 
 func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project ProjectContext, projectSecrets SecretStore, profile VPSProfile) (map[string]string, error) {
-	values := make(map[string]string, len(project.Manifest.OPS.Deployment.Environment)+4)
+	values := make(map[string]string, len(project.Manifest.OPS.Deployment.Environment)+len(project.Manifest.OPS.Deployment.EnvironmentValues)+4)
+	for name, value := range project.Manifest.OPS.Deployment.EnvironmentValues {
+		values[name] = value
+	}
+	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
 	for _, binding := range project.Manifest.OPS.Deployment.Environment {
+		setting := settings[binding.Setting]
+		required, requirementErr := settingRequiredFromStore(ctx, projectSecrets, setting, settings)
+		if requirementErr != nil {
+			return nil, fmt.Errorf("runtime setting %q requiredness could not be read", binding.Setting)
+		}
+		if setting.RequiredWhen != nil && !required {
+			continue
+		}
 		store := projectSecrets
 		if isTargetSecretSettingForProfile(project.Manifest, profile, binding.Setting) {
 			var err error
 			store, err = adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
 			if err != nil {
+				if !setting.Required {
+					continue
+				}
 				return nil, err
 			}
 		}
-		value, found, err := store.Get(ctx, binding.Setting)
-		if err != nil || !found {
+		value, found, err := readSettingValue(ctx, store, setting)
+		if err != nil {
+			return nil, fmt.Errorf("runtime setting %q could not be read", binding.Setting)
+		}
+		if !found && required {
 			return nil, fmt.Errorf("required runtime setting %q is unavailable", binding.Setting)
+		}
+		if !found {
+			continue
 		}
 		values[binding.Name] = value
 	}
@@ -420,6 +518,9 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 		password, found, err := projectSecrets.Get(ctx, redis.PasswordKey)
 		if err != nil || !found || profile.Redis == nil {
 			return nil, fmt.Errorf("project-specific Redis ACL credential is not ready")
+		}
+		if redis.RequireTLS && !profile.Redis.TLS {
+			return nil, fmt.Errorf("this project requires Redis TLS in the private target profile")
 		}
 		values[redis.ConnectionEnv] = redisConnectionURL(*profile.Redis, redis.Username, password)
 	}

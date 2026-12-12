@@ -61,6 +61,27 @@ func TestServeAdapterBlocksDeployWhenRequiredSettingMissing(t *testing.T) {
 	}
 }
 
+func TestServeAdapterAllowsRecoveryActionsWhenRequiredSettingIsMissing(t *testing.T) {
+	for _, action := range []AdapterAction{AdapterBackup, AdapterRollback} {
+		t.Run(string(action), func(t *testing.T) {
+			project := testProjectContext(t, validManifest())
+			adapter := &lifecycleTestAdapter{testAdapter: &testAdapter{}}
+			factory := func(ProjectContext) (SecretStore, error) { return newMemorySecretStore(), nil }
+			response := serveRequest(t, context.Background(), adapter, factory, AdapterRequest{
+				Version: AdapterProtocolVersion,
+				Action:  action,
+				Project: project,
+			})
+			if response.ErrorCode != "" {
+				t.Fatalf("recovery response error_code = %q", response.ErrorCode)
+			}
+			if action == AdapterBackup && adapter.backupCalls != 1 || action == AdapterRollback && adapter.rollbackCalls != 1 {
+				t.Fatalf("backup calls = %d, rollback calls = %d", adapter.backupCalls, adapter.rollbackCalls)
+			}
+		})
+	}
+}
+
 func TestServeAdapterMapsRawErrorsToSafeCodes(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	adapter := &testAdapter{configureErr: errors.New("failed while handling private-secret-value")}
@@ -142,6 +163,22 @@ type testAdapter struct {
 	configureErr   error
 	configureCalls int
 	deployCalls    int
+}
+
+type lifecycleTestAdapter struct {
+	*testAdapter
+	backupCalls   int
+	rollbackCalls int
+}
+
+func (adapter *lifecycleTestAdapter) Backup(context.Context, ProjectContext, SecretStore) error {
+	adapter.backupCalls++
+	return nil
+}
+
+func (adapter *lifecycleTestAdapter) Rollback(context.Context, ProjectContext, SecretStore) error {
+	adapter.rollbackCalls++
+	return nil
 }
 
 func (adapter *testAdapter) ID() string {

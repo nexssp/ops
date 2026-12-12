@@ -151,6 +151,9 @@ func validateSecretKey(key string) error {
 var projectSlugPattern = regexp.MustCompile(`[^a-z0-9-]+`)
 
 func keyringServiceName(project ProjectContext) string {
+	if namespace := project.Manifest.Project.SecretNamespace; namespace != "" {
+		return fmt.Sprintf("nexssp/%s/shared/%s", project.Manifest.OPS.Adapter, namespace)
+	}
 	cleanDir := filepath.Clean(project.Dir)
 	digest := sha256.Sum256([]byte(cleanDir))
 	slug := strings.ToLower(strings.TrimSpace(project.Manifest.Project.Name))

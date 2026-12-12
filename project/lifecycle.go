@@ -13,13 +13,13 @@ func RunBackup(ctx context.Context, project ProjectContext, client AdapterClient
 	if err := validateRunInputs(project, client, ui); err != nil {
 		return err
 	}
-	checks, err := fetchReadiness(ctx, project, client)
-	if err != nil {
-		return err
+	if project.Manifest.OPS.Deployment != nil && !hasConfiguredBackup(project.Manifest.OPS.Deployment) {
+		return fmt.Errorf("no data backup is configured for this deployment")
 	}
-	showChecks(ui, project.Manifest, checks)
-	if hasBlockingChecks(checks) {
-		return ErrReadinessBlocked
+	if checks, err := fetchReadiness(ctx, project, client); err != nil {
+		ui.Warn("Readiness could not be verified; the backup adapter will validate its own target.")
+	} else {
+		showChecks(ui, project.Manifest, checks)
 	}
 	confirmed, err := ui.Confirm("Run this project's configured backup hook now?")
 	if errors.Is(err, io.EOF) || !confirmed && err == nil {
@@ -41,13 +41,10 @@ func RunRollback(ctx context.Context, project ProjectContext, client AdapterClie
 	if err := validateRunInputs(project, client, ui); err != nil {
 		return err
 	}
-	checks, err := fetchReadiness(ctx, project, client)
-	if err != nil {
-		return err
-	}
-	showChecks(ui, project.Manifest, checks)
-	if hasBlockingChecks(checks) {
-		return ErrReadinessBlocked
+	if checks, err := fetchReadiness(ctx, project, client); err != nil {
+		ui.Warn("Readiness could not be verified; the rollback adapter will validate its own target.")
+	} else {
+		showChecks(ui, project.Manifest, checks)
 	}
 	confirmed, err := ui.Confirm("Roll back the code release to the previous version? This does not restore a database or application data.")
 	if errors.Is(err, io.EOF) || !confirmed && err == nil {
@@ -63,6 +60,61 @@ func RunRollback(ctx context.Context, project ProjectContext, client AdapterClie
 	return nil
 }
 
+// RunEnvironmentUpdate applies the configured environment to the external
+// runtime file, then restarts and health-checks the existing runtime only.
+func RunEnvironmentUpdate(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) error {
+	if err := validateRunInputs(project, client, ui); err != nil {
+		return err
+	}
+	if project.Manifest.OPS.Deployment != nil && !hasRuntimeEnvironment(project.Manifest.OPS.Deployment) {
+		return fmt.Errorf("this deployment has no external systemd runtime environment; static build settings require a new release")
+	}
+	checks, err := fetchReadiness(ctx, project, client)
+	if err != nil {
+		return err
+	}
+	showChecks(ui, project.Manifest, checks)
+	if hasBlockingChecks(checks) {
+		ui.Warn("Environment was not changed because required settings are not ready.")
+		return ErrReadinessBlocked
+	}
+	confirmed, err := ui.Confirm("Apply the configured values to the external runtime environment file and restart the existing runtime? This will not build or switch code.")
+	if errors.Is(err, io.EOF) || !confirmed && err == nil {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read environment update confirmation: %w", err)
+	}
+	if _, err := client.Call(ctx, AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterEnvironmentUpdate, Project: project}); err != nil {
+		return fmt.Errorf("environment update failed: %w", err)
+	}
+	ui.Success("Runtime environment updated and health-checked; code was not changed.")
+	return nil
+}
+
+// RunEnvironmentUndo restores the one-step runtime environment snapshot without
+// changing the active code release.
+func RunEnvironmentUndo(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) error {
+	if err := validateRunInputs(project, client, ui); err != nil {
+		return err
+	}
+	if project.Manifest.OPS.Deployment != nil && !hasRuntimeEnvironment(project.Manifest.OPS.Deployment) {
+		return fmt.Errorf("this deployment has no external systemd runtime environment to undo")
+	}
+	confirmed, err := ui.Confirm("Restore the previous external runtime environment file and restart the existing runtime? This will not change code.")
+	if errors.Is(err, io.EOF) || !confirmed && err == nil {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read environment undo confirmation: %w", err)
+	}
+	if _, err := client.Call(ctx, AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterEnvironmentUndo, Project: project}); err != nil {
+		return fmt.Errorf("environment undo failed: %w", err)
+	}
+	ui.Success("Previous runtime environment restored and health-checked; code was not changed.")
+	return nil
+}
+
 // RunProjectMenu provides the same guided lifecycle entry point for all
 // manifest-driven projects. Each operation retains its readiness and
 // confirmation gates.
@@ -75,17 +127,29 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 	}
 	isVPS := project.Manifest.OPS.Adapter == "vps"
 	for {
-		options := make([]string, 0, 6)
+		options := make([]string, 0, 10)
+		actions := make([]string, 0, 9)
 		if isVPS {
 			options = append(options, "Configure private VPS target profile")
+			actions = append(actions, "target")
 		}
-		options = append(options,
-			"Set up project secrets and settings",
-			"Deploy a new code release",
-			"Run configured backup hook",
-			"Roll back the previous code release (data unchanged)",
-			"Exit",
-		)
+		if project.Manifest.OPS.Development != nil {
+			options = append(options, "Prepare local development environment", "Start local development")
+			actions = append(actions, "dev:setup", "dev:start")
+		}
+		deployment := project.Manifest.OPS.Deployment
+		if hasRuntimeEnvironment(deployment) {
+			options = append(options, "Update runtime environment only", "Undo the previous runtime environment change")
+			actions = append(actions, "env:update", "env:undo")
+		}
+		options = append(options, "Set up project secrets and settings", "Deploy a new code release")
+		actions = append(actions, "setup", "deploy")
+		if deployment == nil || hasConfiguredBackup(deployment) {
+			options = append(options, "Run configured backup")
+			actions = append(actions, "backup")
+		}
+		options = append(options, "Roll back the previous code release (data unchanged)", "Exit")
+		actions = append(actions, "rollback", "exit")
 		choice, err := ui.Select("Project lifecycle — "+project.Manifest.Project.Name, options)
 		if errors.Is(err, io.EOF) || choice == 0 && err == nil {
 			return nil
@@ -96,26 +160,32 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 		if choice < 1 || choice > len(options) {
 			return fmt.Errorf("lifecycle menu returned an invalid choice")
 		}
-		if isVPS && choice == 1 {
+		action := actions[choice-1]
+		if action == "target" {
 			if operationErr := RunTargetSetup(ctx, project, "", ui); operationErr != nil {
 				ui.Error(operationErr.Error())
 			}
 			continue
 		}
-		if isVPS {
-			choice--
-		}
 		var operationErr error
-		switch choice {
-		case 1:
+		switch action {
+		case "dev:setup":
+			operationErr = RunDevelopment(ctx, project, "setup", ui)
+		case "dev:start":
+			operationErr = RunDevelopment(ctx, project, "start", ui)
+		case "setup":
 			operationErr = RunSetup(ctx, project, client, ui)
-		case 2:
+		case "deploy":
 			operationErr = RunDeploy(ctx, project, client, ui)
-		case 3:
+		case "backup":
 			operationErr = RunBackup(ctx, project, client, ui)
-		case 4:
+		case "rollback":
 			operationErr = RunRollback(ctx, project, client, ui)
-		case 5:
+		case "env:update":
+			operationErr = RunEnvironmentUpdate(ctx, project, client, ui)
+		case "env:undo":
+			operationErr = RunEnvironmentUndo(ctx, project, client, ui)
+		case "exit":
 			return nil
 		default:
 			return fmt.Errorf("lifecycle menu returned an invalid choice")

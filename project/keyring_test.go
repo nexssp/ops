@@ -95,6 +95,33 @@ func TestKeyringServiceIsProjectScoped(t *testing.T) {
 	}
 }
 
+func TestExplicitSecretNamespaceSharesComponentsAcrossDirectories(t *testing.T) {
+	manifest := validManifest()
+	manifest.Project.SecretNamespace = "nflow_backend_demo"
+	first := ProjectContext{Dir: t.TempDir(), Manifest: manifest}
+	secondManifest := manifest
+	secondManifest.Project.Name = "nflow-ui"
+	second := ProjectContext{Dir: t.TempDir(), Manifest: secondManifest}
+	if keyringServiceName(first) != keyringServiceName(second) {
+		t.Fatal("component manifests with the same explicit secret namespace must share a keyring service")
+	}
+	backend := newFakeKeyring()
+	firstStore, err := newNativeSecretStoreWithBackend(first, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondStore, err := newNativeSecretStoreWithBackend(second, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := firstStore.Set(context.Background(), "AUTH_TURNSTILE_ENABLED", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if value, found, err := secondStore.Get(context.Background(), "AUTH_TURNSTILE_ENABLED"); err != nil || !found || value != "false" {
+		t.Fatalf("shared toggle = (%q, %t, %v), want false from the API component", value, found, err)
+	}
+}
+
 type fakeKeyring struct {
 	values map[string]string
 	getErr error

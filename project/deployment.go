@@ -35,17 +35,28 @@ var (
 // usernames, remote paths, and credentials are deliberately resolved from a
 // private target profile outside the project repository.
 type DeploymentSpec struct {
-	Version       int                  `yaml:"version" json:"version"`
-	Driver        string               `yaml:"driver" json:"driver"`
-	Profile       string               `yaml:"profile" json:"profile"`
-	Artifact      ArtifactSpec         `yaml:"artifact" json:"artifact"`
-	Build         []CommandSpec        `yaml:"build,omitempty" json:"build,omitempty"`
-	Runtime       RuntimeSpec          `yaml:"runtime" json:"runtime"`
-	Environment   []EnvironmentBinding `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Health        HealthCheckSpec      `yaml:"health" json:"health"`
-	Hooks         LifecycleHooks       `yaml:"hooks" json:"hooks"`
-	Observability OpenObserveSpec      `yaml:"observability" json:"observability"`
-	RedisACL      *RedisACLSpec        `yaml:"redis_acl,omitempty" json:"redis_acl,omitempty"`
+	Version                int                       `yaml:"version" json:"version"`
+	Driver                 string                    `yaml:"driver" json:"driver"`
+	Profile                string                    `yaml:"profile" json:"profile"`
+	Artifact               ArtifactSpec              `yaml:"artifact" json:"artifact"`
+	Build                  []CommandSpec             `yaml:"build,omitempty" json:"build,omitempty"`
+	BuildEnvironmentValues map[string]string         `yaml:"build_environment_values,omitempty" json:"build_environment_values,omitempty"`
+	BuildEnvironment       []BuildEnvironmentBinding `yaml:"build_environment,omitempty" json:"build_environment,omitempty"`
+	Runtime                RuntimeSpec               `yaml:"runtime" json:"runtime"`
+	Environment            []EnvironmentBinding      `yaml:"environment,omitempty" json:"environment,omitempty"`
+	EnvironmentValues      map[string]string         `yaml:"environment_values,omitempty" json:"environment_values,omitempty"`
+	PostgresBackup         *PostgresBackupSpec       `yaml:"postgres_backup,omitempty" json:"postgres_backup,omitempty"`
+	Health                 HealthCheckSpec           `yaml:"health" json:"health"`
+	Hooks                  LifecycleHooks            `yaml:"hooks" json:"hooks"`
+	Observability          OpenObserveSpec           `yaml:"observability" json:"observability"`
+	RedisACL               *RedisACLSpec             `yaml:"redis_acl,omitempty" json:"redis_acl,omitempty"`
+}
+
+// PostgresBackupSpec opts into the built-in verified custom-format backup.
+// The database URL is resolved from the runtime environment, never the manifest.
+type PostgresBackupSpec struct {
+	DatabaseEnv string `yaml:"database_env" json:"database_env"`
+	ServerMajor int    `yaml:"server_major,omitempty" json:"server_major,omitempty"`
 }
 
 // ArtifactSpec selects a project-relative directory to package for a release.
@@ -71,6 +82,13 @@ type RuntimeSpec struct {
 // environment file. Secret values are fetched from the native keyring and never
 // serialized into the manifest or logged by OPS.
 type EnvironmentBinding struct {
+	Name    string `yaml:"name" json:"name"`
+	Setting string `yaml:"setting" json:"setting"`
+}
+
+// BuildEnvironmentBinding passes one non-secret project setting to local build
+// commands, for example a public static-UI site key.
+type BuildEnvironmentBinding struct {
 	Name    string `yaml:"name" json:"name"`
 	Setting string `yaml:"setting" json:"setting"`
 }
@@ -107,6 +125,7 @@ type RedisACLSpec struct {
 	Username           string   `yaml:"username" json:"username"`
 	KeyPattern         string   `yaml:"key_pattern" json:"key_pattern"`
 	AllowCommands      []string `yaml:"allow_commands" json:"allow_commands"`
+	RequireTLS         bool     `yaml:"require_tls,omitempty" json:"require_tls,omitempty"`
 	AdminSecretSetting string   `yaml:"admin_secret_setting" json:"admin_secret_setting"`
 	PasswordKey        string   `yaml:"password_key" json:"password_key"`
 	ConnectionEnv      string   `yaml:"connection_env" json:"connection_env"`
@@ -142,6 +161,7 @@ type VPSSSHConfig struct {
 // bindings. These values belong only in the private target profile.
 type VPSProjectTarget struct {
 	Root                 string `yaml:"root"`
+	BackupRoot           string `yaml:"backup_root,omitempty"`
 	Service              string `yaml:"service,omitempty"`
 	EnvironmentFile      string `yaml:"environment_file,omitempty"`
 	EnvironmentFileMode  string `yaml:"environment_file_mode,omitempty"`
@@ -208,6 +228,16 @@ func LoadTargetProfiles(filePath string) (TargetProfilesFile, error) {
 		return TargetProfilesFile{}, fmt.Errorf("open target profile file")
 	}
 	defer file.Close()
+	openedInfo, err := file.Stat()
+	if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
+		return TargetProfilesFile{}, fmt.Errorf("target profile file changed while opening; retry the operation")
+	}
+	if runtime.GOOS != "windows" && openedInfo.Mode().Perm()&0o077 != 0 {
+		return TargetProfilesFile{}, fmt.Errorf("target profile file permissions must be 0600 or stricter")
+	}
+	if openedInfo.Size() > maxTargetProfilesSize {
+		return TargetProfilesFile{}, fmt.Errorf("target profile file exceeds the %d-byte size limit", maxTargetProfilesSize)
+	}
 	data, err := io.ReadAll(io.LimitReader(file, maxTargetProfilesSize+1))
 	if err != nil {
 		return TargetProfilesFile{}, fmt.Errorf("read target profile file")
@@ -270,6 +300,32 @@ func ValidateDeployment(manifest Manifest) error {
 	if err := validateCommands(deployment.Build, "ops.deployment.build"); err != nil {
 		return err
 	}
+	for name, value := range deployment.BuildEnvironmentValues {
+		if !environmentNamePattern.MatchString(name) || hasControlCharacters(value) {
+			return fmt.Errorf("build_environment_values must contain valid variable names and single-line values")
+		}
+	}
+	settings := make(map[string]Setting, len(manifest.OPS.Setup.Settings))
+	for _, setting := range manifest.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	buildBindings := make(map[string]struct{}, len(deployment.BuildEnvironment))
+	for _, binding := range deployment.BuildEnvironment {
+		if !environmentNamePattern.MatchString(binding.Name) {
+			return fmt.Errorf("invalid build environment variable name %q", binding.Name)
+		}
+		if _, exists := buildBindings[binding.Name]; exists {
+			return fmt.Errorf("duplicate build environment variable binding %q", binding.Name)
+		}
+		if _, exists := deployment.BuildEnvironmentValues[binding.Name]; exists {
+			return fmt.Errorf("build environment variable %q is declared as both a setup binding and a tracked value", binding.Name)
+		}
+		setting, exists := settings[binding.Setting]
+		if !exists || setting.Secret {
+			return fmt.Errorf("build environment binding %q must reference a declared non-secret setup setting", binding.Name)
+		}
+		buildBindings[binding.Name] = struct{}{}
+	}
 	if deployment.Runtime.Kind != "systemd" && deployment.Runtime.Kind != "static" {
 		return fmt.Errorf("ops.deployment.runtime.kind must be systemd or static")
 	}
@@ -293,11 +349,8 @@ func ValidateDeployment(manifest Manifest) error {
 	if len(deployment.Environment) > 256 {
 		return fmt.Errorf("ops.deployment.environment exceeds the 256-binding limit")
 	}
-	settings := make(map[string]Setting, len(manifest.OPS.Setup.Settings))
-	for _, setting := range manifest.OPS.Setup.Settings {
-		settings[setting.ID] = setting
-	}
 	bindings := make(map[string]struct{}, len(deployment.Environment))
+	bindingSettings := make(map[string]Setting, len(deployment.Environment))
 	for _, binding := range deployment.Environment {
 		if !environmentNamePattern.MatchString(binding.Name) {
 			return fmt.Errorf("invalid environment variable name %q", binding.Name)
@@ -306,24 +359,55 @@ func ValidateDeployment(manifest Manifest) error {
 			return fmt.Errorf("duplicate environment variable binding %q", binding.Name)
 		}
 		bindings[binding.Name] = struct{}{}
-		if _, exists := settings[binding.Setting]; !exists {
+		setting, exists := settings[binding.Setting]
+		if !exists {
 			return fmt.Errorf("environment binding %q references unknown setup setting %q", binding.Name, binding.Setting)
+		}
+		bindingSettings[binding.Name] = setting
+	}
+	for name, value := range deployment.EnvironmentValues {
+		if !environmentNamePattern.MatchString(name) || hasControlCharacters(value) {
+			return fmt.Errorf("environment_values must contain valid variable names and single-line values")
+		}
+		if _, exists := bindings[name]; exists {
+			return fmt.Errorf("environment variable %q is declared as both a secret binding and a tracked value", name)
+		}
+		if deployment.RedisACL != nil && name == deployment.RedisACL.ConnectionEnv {
+			return fmt.Errorf("environment_values must not override the generated Redis connection variable")
 		}
 	}
 	if err := validateCommands(deployment.Hooks.BeforeActivate, "ops.deployment.hooks.before_activate"); err != nil {
 		return err
 	}
-	if deployment.Hooks.Backup == nil {
-		return fmt.Errorf("ops.deployment.hooks.backup is required; database backup is project-specific")
+	if deployment.PostgresBackup != nil && deployment.Hooks.Backup != nil {
+		return fmt.Errorf("configure only one of ops.deployment.postgres_backup and ops.deployment.hooks.backup")
 	}
-	if err := validateCommands([]CommandSpec{*deployment.Hooks.Backup}, "ops.deployment.hooks.backup"); err != nil {
-		return err
+	if deployment.PostgresBackup != nil {
+		backup := deployment.PostgresBackup
+		if !environmentNamePattern.MatchString(backup.DatabaseEnv) {
+			return fmt.Errorf("ops.deployment.postgres_backup.database_env must be a valid environment variable name")
+		}
+		setting, exists := bindingSettings[backup.DatabaseEnv]
+		if !exists || !setting.Required || !setting.Secret {
+			return fmt.Errorf("postgres_backup.database_env must map to a required secret environment setting")
+		}
+		if backup.ServerMajor != 0 && (backup.ServerMajor < 9 || backup.ServerMajor > 99) {
+			return fmt.Errorf("postgres_backup.server_major must be omitted or between 9 and 99")
+		}
 	}
-	if deployment.Observability.Provider != "openobserve" {
-		return fmt.Errorf("ops.deployment.observability.provider must be openobserve")
+	if deployment.Hooks.Backup != nil {
+		if err := validateCommands([]CommandSpec{*deployment.Hooks.Backup}, "ops.deployment.hooks.backup"); err != nil {
+			return err
+		}
 	}
-	if !deployment.Observability.BestEffort {
+	if deployment.Observability.Provider != "" && deployment.Observability.Provider != "none" && deployment.Observability.Provider != "openobserve" {
+		return fmt.Errorf("ops.deployment.observability.provider must be openobserve or none")
+	}
+	if deployment.Observability.Provider == "openobserve" && !deployment.Observability.BestEffort {
 		return fmt.Errorf("OpenObserve export must be best-effort")
+	}
+	if deployment.Observability.Provider != "openobserve" && (deployment.Observability.AuthSecretSetting != "" || deployment.Observability.ServiceName != "") {
+		return fmt.Errorf("OpenObserve settings require provider: openobserve")
 	}
 	if deployment.Observability.AuthSecretSetting != "" {
 		setting, exists := settings[deployment.Observability.AuthSecretSetting]
@@ -350,7 +434,7 @@ func ValidateDeployment(manifest Manifest) error {
 			if !redisCommandPattern.MatchString(command) {
 				return fmt.Errorf("Redis ACL commands must be explicit positive command rules such as +get; categories and wildcards are not accepted")
 			}
-			if strings.Contains("|+acl|+bgrewriteaof|+bgsave|+config|+debug|+eval|+eval_ro|+evalsha|+evalsha_ro|+fcall|+fcall_ro|+flushall|+flushdb|+function|+keys|+migrate|+module|+monitor|+psync|+replicaof|+restore|+save|+script|+shutdown|+slaveof|+swapdb|+sync|", "|"+command+"|") {
+			if strings.Contains("|+acl|+bgrewriteaof|+bgsave|+config|+debug|+eval_ro|+evalsha_ro|+fcall|+fcall_ro|+flushall|+flushdb|+function|+keys|+migrate|+module|+monitor|+psync|+replicaof|+restore|+save|+script|+shutdown|+slaveof|+swapdb|+sync|", "|"+command+"|") {
 				return fmt.Errorf("Redis ACL command %q is not allowed for an application user", command)
 			}
 			if _, exists := seenCommands[command]; exists {
@@ -373,6 +457,15 @@ func ValidateDeployment(manifest Manifest) error {
 		}
 	}
 	return nil
+}
+
+func hasConfiguredBackup(deployment *DeploymentSpec) bool {
+	return deployment != nil && (deployment.PostgresBackup != nil || deployment.Hooks.Backup != nil)
+}
+
+func hasRuntimeEnvironment(deployment *DeploymentSpec) bool {
+	return deployment != nil && deployment.Runtime.Kind == "systemd" &&
+		(len(deployment.Environment) > 0 || len(deployment.EnvironmentValues) > 0 || deployment.RedisACL != nil || deployment.Runtime.EnvironmentFileLink != "" || deployment.Observability.Provider == "openobserve")
 }
 
 // ValidateTargetProfiles checks the private target-profile schema without
@@ -451,6 +544,14 @@ func (config VPSSSHConfig) Validate() error {
 func (binding VPSProjectTarget) Validate() error {
 	if err := validateRemoteAbsolutePath(binding.Root); err != nil {
 		return fmt.Errorf("release root must be an absolute remote path")
+	}
+	if binding.BackupRoot != "" {
+		if err := validateRemoteAbsolutePath(binding.BackupRoot); err != nil {
+			return fmt.Errorf("backup_root must be an absolute remote path")
+		}
+		if binding.BackupRoot == binding.Root || strings.HasPrefix(binding.BackupRoot, binding.Root+"/") || strings.HasPrefix(binding.Root, binding.BackupRoot+"/") {
+			return fmt.Errorf("backup_root must be outside the release root")
+		}
 	}
 	if binding.Service != "" && !systemdServicePattern.MatchString(binding.Service) {
 		return fmt.Errorf("service must be a valid systemd unit name")

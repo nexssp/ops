@@ -113,6 +113,67 @@ func TestRunDeployCallsAdapterWhenRequiredChecksAreReady(t *testing.T) {
 	}
 }
 
+func TestRunBackupAndRollbackAreNotBlockedByDeploymentReadiness(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(context.Context, ProjectContext, AdapterClient, SetupUI) error
+		want AdapterAction
+	}{
+		{name: "backup", run: RunBackup, want: AdapterBackup},
+		{name: "code rollback", run: RunRollback, want: AdapterRollback},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := testProjectContext(t, validManifest())
+			client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
+			ui := &fakeSetupUI{confirms: []bool{true}}
+			if err := test.run(context.Background(), project, client, ui); err != nil {
+				t.Fatalf("lifecycle action error = %v", err)
+			}
+			if got := actions(client.calls); len(got) != 2 || got[0] != AdapterReadiness || got[1] != test.want {
+				t.Fatalf("adapter action sequence = %v, want readiness then %s", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRunEnvironmentUpdateAndUndoUseSeparateConfirmedActions(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{
+		{ID: "DATABASE_URL", Status: CheckReady, Required: true},
+		{ID: "REDIS_ADMIN", Status: CheckReady, Required: true},
+	}}}
+	ui := &fakeSetupUI{confirms: []bool{true, true}}
+	if err := RunEnvironmentUpdate(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunEnvironmentUpdate() error = %v", err)
+	}
+	if err := RunEnvironmentUndo(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunEnvironmentUndo() error = %v", err)
+	}
+	if got := actions(client.calls); len(got) != 3 || got[0] != AdapterReadiness || got[1] != AdapterEnvironmentUpdate || got[2] != AdapterEnvironmentUndo {
+		t.Fatalf("adapter action sequence = %v, want readiness, environment update, environment undo", got)
+	}
+	messages := strings.Join(ui.messages, "\n")
+	if !strings.Contains(messages, "will not build or switch code") || !strings.Contains(messages, "code was not changed") {
+		t.Fatalf("environment operation confirmations do not distinguish code changes: %s", messages)
+	}
+}
+
+func TestRunEnvironmentUpdateStopsWhenRequiredReadinessIsMissing(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{
+		{ID: "DATABASE_URL", Status: CheckMissing, Required: true},
+		{ID: "REDIS_ADMIN", Status: CheckReady, Required: true},
+	}}}
+	ui := &fakeSetupUI{confirms: []bool{true}}
+	err := RunEnvironmentUpdate(context.Background(), project, client, ui)
+	if !errors.Is(err, ErrReadinessBlocked) {
+		t.Fatalf("RunEnvironmentUpdate() error = %v, want ErrReadinessBlocked", err)
+	}
+	if got := actions(client.calls); len(got) != 1 || got[0] != AdapterReadiness {
+		t.Fatalf("adapter action sequence = %v, want readiness only", got)
+	}
+}
+
 func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{
@@ -186,7 +247,8 @@ func (ui *fakeSetupUI) Prompt(_ Setting) (string, error) {
 	return value, nil
 }
 
-func (ui *fakeSetupUI) Confirm(_ string) (bool, error) {
+func (ui *fakeSetupUI) Confirm(message string) (bool, error) {
+	ui.messages = append(ui.messages, message)
 	if len(ui.confirms) == 0 {
 		return false, io.EOF
 	}

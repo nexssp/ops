@@ -1,6 +1,8 @@
 project:
-  name: nflow-backend-demo
+  name: nflow-backend-api
+  secret_namespace: nflow_backend_demo
 
+# Scaffold only—not a deployable NFlow configuration; see docs/vps-deployment.md.
 ops:
   version: 1
   adapter: vps
@@ -9,26 +11,109 @@ ops:
       - id: database
         name: PostgreSQL documentation
         url: https://www.postgresql.org/docs/
+      - id: redis
+        name: Redis ACL documentation
+        url: https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/
+      - id: turnstile
+        name: Cloudflare Turnstile dashboard
+        url: https://dash.cloudflare.com/?to=/:account/turnstile
     settings:
       - id: DATABASE_URL
         label: PostgreSQL connection string
-        description: Connection string for the existing project database.
+        description: Existing PostgreSQL database connection. OPS makes a verified custom-format snapshot before code changes; it never restores the database automatically.
         type: string
         required: true
         secret: true
         provider: database
       - id: REDIS_ADMIN
         label: Redis provisioning credential
-        description: Target administrator credential used only to provision this project's ACL account.
+        description: Target administrator credential used only to provision the project's restricted Redis ACL account.
         type: string
         required: true
         secret: true
-      - id: OTEL_AUTH
-        label: OpenObserve auth header
-        description: Optional shared collector authorization header.
+        provider: redis
+      - id: AUTH_PUBLIC_ORIGIN
+        label: Public UI and API origin
+        description: Exact HTTPS origin serving both the UI and the Auth API.
+        type: url
+        required: true
+      - id: AUTH_TURNSTILE_ENABLED
+        label: Turnstile protection
+        description: API runtime variable AUTH_TURNSTILE_ENABLED; defaults to true and also controls the UI's PUBLIC_TURNSTILE_ENABLED build variable. Set false only when intentionally disabling the challenge.
+        type: boolean
+        required: false
+        default: "true"
+      - id: AUTH_TURNSTILE_SECRET_KEY
+        label: Turnstile server secret key
+        description: Required only while Turnstile protection is enabled.
         type: string
         required: false
         secret: true
+        provider: turnstile
+        required_when:
+          setting: AUTH_TURNSTILE_ENABLED
+          equals: "true"
+      - id: AUTH_TURNSTILE_HOSTNAME
+        label: Turnstile hostname
+        description: Hostname authorized for the server-side Turnstile verification; required only while enabled.
+        type: string
+        required: false
+        provider: turnstile
+        required_when:
+          setting: AUTH_TURNSTILE_ENABLED
+          equals: "true"
+      - id: AUTH_MFA_PEPPER
+        label: MFA pepper
+        description: At least 32 random bytes, stable across replicas and restarts.
+        type: string
+        required: true
+        secret: true
+      - id: AUTH_RATE_LIMIT_HMAC_KEY
+        label: Rate-limit HMAC key
+        description: At least 32 random bytes, stable across replicas and restarts.
+        type: string
+        required: true
+        secret: true
+      - id: AUTH_SMTP_HOST
+        label: SMTP host
+        type: string
+        required: true
+      - id: AUTH_SMTP_PORT
+        label: SMTP port
+        type: integer
+        required: true
+      - id: AUTH_SMTP_USERNAME
+        label: SMTP username
+        type: string
+        required: true
+        secret: true
+      - id: AUTH_SMTP_PASSWORD
+        label: SMTP password
+        type: string
+        required: true
+        secret: true
+      - id: AUTH_SMTP_FROM
+        label: SMTP sender address
+        type: email
+        required: true
+      - id: AUTH_SMTP_TLS_MODE
+        label: SMTP TLS mode
+        description: Use starttls or implicit.
+        type: string
+        required: true
+      - id: OTEL_AUTH
+        label: OpenObserve auth header
+        description: Optional collector authorization header stored in the target-profile keyring.
+        type: string
+        required: false
+        secret: true
+
+  development:
+    setup:
+      - run: ["bun", "install", "--frozen-lockfile"]
+        dir: ui
+    start:
+      run: ["nflow", "run", "http_server.nflow"]
 
   deployment:
     version: 1
@@ -38,12 +123,50 @@ ops:
       path: release
     build:
       - run: ["mkdir", "-p", "release"]
-      - run: ["rsync", "-a", "--delete", "--exclude=.git", "--exclude=.env", "--exclude=.env.*", "--exclude=release", "./", "release/"]
+      - run: ["rsync", "-a", "--delete", "--exclude=.git", "--exclude=.env", "--exclude=.env.*", "--exclude=release", "--exclude=ui", "./", "release/"]
     runtime:
       kind: systemd
+      environment_file_link: .env
     environment:
       - name: DATABASE_URL
         setting: DATABASE_URL
+      - name: AUTH_PUBLIC_ORIGIN
+        setting: AUTH_PUBLIC_ORIGIN
+      - name: AUTH_TURNSTILE_ENABLED
+        setting: AUTH_TURNSTILE_ENABLED
+      - name: AUTH_TURNSTILE_SECRET_KEY
+        setting: AUTH_TURNSTILE_SECRET_KEY
+      - name: AUTH_TURNSTILE_HOSTNAME
+        setting: AUTH_TURNSTILE_HOSTNAME
+      - name: AUTH_MFA_PEPPER
+        setting: AUTH_MFA_PEPPER
+      - name: AUTH_RATE_LIMIT_HMAC_KEY
+        setting: AUTH_RATE_LIMIT_HMAC_KEY
+      - name: AUTH_SMTP_HOST
+        setting: AUTH_SMTP_HOST
+      - name: AUTH_SMTP_PORT
+        setting: AUTH_SMTP_PORT
+      - name: AUTH_SMTP_USERNAME
+        setting: AUTH_SMTP_USERNAME
+      - name: AUTH_SMTP_PASSWORD
+        setting: AUTH_SMTP_PASSWORD
+      - name: AUTH_SMTP_FROM
+        setting: AUTH_SMTP_FROM
+      - name: AUTH_SMTP_TLS_MODE
+        setting: AUTH_SMTP_TLS_MODE
+    environment_values:
+      AUTH_EMAIL_VERIFICATION_MODE: required
+      AUTH_REGISTRATION_ENABLED: "false"
+      AUTH_TERMS_REQUIRED: "true"
+      AUTH_ALLOW_INSECURE_COOKIES: "false"
+      AUTH_SESSION_ABSOLUTE_LIFETIME: 720h
+      AUTH_SESSION_IDLE_LIFETIME: 12h
+      AUTH_RATE_LIMIT_RPS: "1"
+      AUTH_RATE_LIMIT_BURST: "5"
+      AUTH_TARGET_LIMIT_RPS: "0.1"
+      AUTH_TARGET_LIMIT_BURST: "3"
+    postgres_backup:
+      database_env: DATABASE_URL
     health:
       kind: liveness
       path: /health/live
@@ -51,18 +174,16 @@ ops:
     hooks:
       before_activate:
         - run: ["nflow", "run", "migrate.nflow"]
-          dir: .
-      backup:
-        run: ["./ops/backup.sh"]
     observability:
       provider: openobserve
       auth_secret_setting: OTEL_AUTH
-      service_name: nflow-backend-demo
+      service_name: nflow-backend-api
       best_effort: true
     redis_acl:
-      username: nflow-backend-demo
-      key_pattern: "~nflow-backend-demo:*"
-      allow_commands: ["+get", "+set", "+del", "+expire", "+ttl"]
+      username: nflow_backend_demo
+      key_pattern: "~nflow_backend_auth_ip:rl:*"
+      allow_commands: ["+ping", "+eval", "+evalsha", "+hmget", "+hmset", "+expire"]
+      require_tls: true
       admin_secret_setting: REDIS_ADMIN
-      password_key: REDIS_PASSWORD
-      connection_env: REDIS_URL
+      password_key: AUTH_REDIS_PASSWORD
+      connection_env: AUTH_REDIS_URL

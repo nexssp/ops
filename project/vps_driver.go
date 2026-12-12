@@ -41,6 +41,40 @@ done
 exec "$@"
 `
 
+const remotePostgresBackupScript = `set -eu
+umask 077
+: "${NEXSS_OPS_DATABASE_URL:?}"
+: "${NEXSS_OPS_BACKUP_DIR:?}"
+: "${NEXSS_OPS_BACKUP_NAME:?}"
+: "${NEXSS_OPS_SERVER_MAJOR:?}"
+case "$NEXSS_OPS_BACKUP_NAME" in *[!A-Za-z0-9._-]*|'') exit 2 ;; esac
+case "$NEXSS_OPS_BACKUP_DIR" in /*) ;; *) exit 2 ;; esac
+mkdir -p -- "$NEXSS_OPS_BACKUP_DIR"
+[ -d "$NEXSS_OPS_BACKUP_DIR" ] && [ ! -L "$NEXSS_OPS_BACKUP_DIR" ]
+chmod 0700 -- "$NEXSS_OPS_BACKUP_DIR"
+server_version_num=$(PGDATABASE="$NEXSS_OPS_DATABASE_URL" psql --no-psqlrc --tuples-only --no-align --set=ON_ERROR_STOP=1 --command='SHOW server_version_num')
+case "$server_version_num" in ''|*[!0-9]*) exit 2 ;; esac
+server_major=$((server_version_num / 10000))
+client_version=$(pg_dump --version)
+client_major=${client_version##* }
+client_major=${client_major%%.*}
+case "$client_major" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$client_major" -ge "$server_major" ]
+if [ "$NEXSS_OPS_SERVER_MAJOR" -gt 0 ]; then
+  [ "$server_major" -eq "$NEXSS_OPS_SERVER_MAJOR" ]
+fi
+temporary=$(mktemp -d "$NEXSS_OPS_BACKUP_DIR/.nexss-ops-XXXXXXXX")
+trap 'rm -rf -- "$temporary"' EXIT
+PGDATABASE="$NEXSS_OPS_DATABASE_URL" pg_dump --format=custom --no-owner --no-privileges --file="$temporary/database.dump"
+pg_restore --list "$temporary/database.dump" >/dev/null
+(cd -- "$temporary" && sha256sum database.dump > SHA256SUMS)
+printf 'postgres_server_major=%s\n' "$server_major" > "$temporary/metadata.txt"
+chmod 0600 -- "$temporary/database.dump" "$temporary/SHA256SUMS" "$temporary/metadata.txt"
+if [ -e "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME" ] || [ -L "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME" ]; then exit 2; fi
+mv -T -- "$temporary" "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME"
+trap - EXIT
+`
+
 var safeReleaseIDPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$`)
 
 // VPSReleaseDriver activates immutable code releases over strict-host-key SSH.
@@ -53,16 +87,22 @@ type VPSReleaseDriver struct {
 	HealthAttempts int
 }
 
-func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string) error {
+func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values, buildValues map[string]string) error {
 	deployment := project.Manifest.OPS.Deployment
 	if deployment == nil {
 		return fmt.Errorf("deployment manifest is missing")
 	}
-	if err := driver.runBuild(ctx, project, deployment.Build); err != nil {
+	if err := driver.runBuild(ctx, project, deployment.Build, buildValues); err != nil {
 		return err
 	}
 	if deployment.Runtime.EnvironmentFileLink != "" && binding.EnvironmentFile == "" {
 		return fmt.Errorf("target profile must configure an external environment_file for the declared runtime link")
+	}
+	if deployment.Runtime.EnvironmentFileLink != "" && len(values) == 0 {
+		program := "set -eu; if [ -L " + shellQuote(binding.EnvironmentFile) + " ] || [ ! -f " + shellQuote(binding.EnvironmentFile) + " ]; then exit 2; fi"
+		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
+			return fmt.Errorf("declared external environment file must already exist when no runtime values are configured")
+		}
 	}
 	artifact, err := packageArtifact(project.Dir, deployment.Artifact)
 	if err != nil {
@@ -77,16 +117,17 @@ func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectConte
 	releasePath := path.Join(root, "releases", releaseID)
 	currentPath := path.Join(root, "current")
 	previousPath := path.Join(root, "previous")
-	environmentBackup := binding.EnvironmentFile + ".ops-previous-" + releaseID
+	environmentBackup := ""
 	if binding.EnvironmentFile == "" && len(values) > 0 {
 		return fmt.Errorf("target profile must configure an external environment_file for declared runtime values")
 	}
-	if binding.EnvironmentFile != "" {
+	if len(values) > 0 {
 		environment, err := environmentFile(values)
 		if err != nil {
 			return err
 		}
 		defer clear(environment)
+		environmentBackup = binding.EnvironmentFile + ".ops-previous-" + releaseID
 		if err := driver.installEnvironment(ctx, profile.SSH, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, environment); err != nil {
 			return AdapterError{Code: "recovery_failed"}
 		}
@@ -109,6 +150,27 @@ func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectConte
 			return fmt.Errorf("link external environment file into release")
 		}
 	}
+	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
+	if err != nil {
+		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+			return cleanupErr
+		}
+		return fmt.Errorf("inspect current code release")
+	}
+	if oldCurrent != "" && !pathWithinReleaseRoot(root, oldCurrent) {
+		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+			return cleanupErr
+		}
+		return fmt.Errorf("current release pointer is outside the configured releases directory")
+	}
+	if hasConfiguredBackup(deployment) {
+		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "deploy", releaseID, releasePath); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+				return cleanupErr
+			}
+			return fmt.Errorf("pre-deploy backup failed; code and environment were not activated")
+		}
+	}
 
 	for _, hook := range deployment.Hooks.BeforeActivate {
 		workdir := path.Join(releasePath, filepath.ToSlash(hook.Dir))
@@ -123,19 +185,6 @@ func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectConte
 		}
 	}
 
-	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
-	if err != nil {
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
-		}
-		return fmt.Errorf("inspect current code release")
-	}
-	if oldCurrent != "" && !pathWithinReleaseRoot(root, oldCurrent) {
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
-		}
-		return fmt.Errorf("current release pointer is outside the configured releases directory")
-	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, releasePath); err != nil {
 		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, oldCurrent, environmentBackup, true)
 		if pointerRestored {
@@ -174,15 +223,15 @@ func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectConte
 	}
 	if oldCurrent != "" {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, oldCurrent); err != nil {
-			if binding.EnvironmentFile != "" {
+			if environmentBackup != "" {
 				if cleanupErr := driver.removeRemote(ctx, profile.SSH, environmentBackup); cleanupErr != nil {
 					return AdapterError{Code: "cleanup_failed"}
 				}
 			}
-			return fmt.Errorf("deployment is active, but recording the previous code release failed")
+			return AdapterError{Code: "active_release_pointer_warning"}
 		}
 	}
-	if binding.EnvironmentFile != "" {
+	if environmentBackup != "" {
 		if cleanupErr := driver.removeRemote(ctx, profile.SSH, environmentBackup); cleanupErr != nil {
 			return AdapterError{Code: "cleanup_failed"}
 		}
@@ -191,16 +240,174 @@ func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectConte
 }
 
 func (driver *VPSReleaseDriver) Backup(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string) error {
+	if project.Manifest.OPS.Deployment == nil {
+		return fmt.Errorf("deployment manifest is missing")
+	}
+	backupID, err := driver.newReleaseID()
+	if err != nil {
+		return fmt.Errorf("create backup identifier")
+	}
+	return driver.runConfiguredBackup(ctx, project, profile, binding, values, "manual", backupID, path.Join(binding.Root, "current"))
+}
+
+// UpdateEnvironment changes the external runtime file only; it does not build,
+// upload, or switch a code release and does not run a database backup.
+func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string) error {
 	deployment := project.Manifest.OPS.Deployment
-	if deployment == nil || deployment.Hooks.Backup == nil {
+	if deployment == nil || binding.EnvironmentFile == "" {
+		return fmt.Errorf("an external runtime environment file is not configured")
+	}
+	if len(values) == 0 {
+		return fmt.Errorf("no runtime environment values are configured; the existing file was left unchanged")
+	}
+	contents, err := environmentFile(values)
+	if err != nil {
+		return err
+	}
+	defer clear(contents)
+	id, err := driver.newReleaseID()
+	if err != nil {
+		return fmt.Errorf("create environment update identifier")
+	}
+	previous := binding.EnvironmentFile + ".ops-previous"
+	temporary := binding.EnvironmentFile + ".ops-update-" + id
+	backupTemporary := binding.EnvironmentFile + ".ops-previous-new-" + id
+	if err := driver.installEnvironmentUpdate(ctx, profile.SSH, binding.EnvironmentFile, previous, temporary, backupTemporary, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, contents); err != nil {
+		return fmt.Errorf("install external runtime environment update")
+	}
+	if err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err == nil {
+		err = driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL)
+	}
+	if err != nil {
+		if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, previous); restoreErr != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+		if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+		if restoreErr := driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+		return fmt.Errorf("environment update failed health verification; previous environment was restored")
+	}
+	return nil
+}
+
+// UndoEnvironment restores the last environment-only change and consumes the
+// one-step undo point only after runtime health succeeds. Code is untouched.
+func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget) error {
+	deployment := project.Manifest.OPS.Deployment
+	if deployment == nil || binding.EnvironmentFile == "" {
+		return fmt.Errorf("an external runtime environment file is not configured")
+	}
+	id, err := driver.newReleaseID()
+	if err != nil {
+		return fmt.Errorf("create environment undo identifier")
+	}
+	previous := binding.EnvironmentFile + ".ops-previous"
+	currentBackup := binding.EnvironmentFile + ".ops-undo-current-" + id
+	restoredTemporary := binding.EnvironmentFile + ".ops-undo-new-" + id
+	if err := driver.stageEnvironmentUndo(ctx, profile.SSH, binding.EnvironmentFile, previous, currentBackup, restoredTemporary); err != nil {
+		return fmt.Errorf("previous environment snapshot is unavailable or unsafe")
+	}
+	if err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err == nil {
+		err = driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL)
+	}
+	if err != nil {
+		if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, currentBackup); restoreErr != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+		if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+		if restoreErr := driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+		if cleanupErr := driver.removeRemote(ctx, profile.SSH, currentBackup); cleanupErr != nil {
+			return AdapterError{Code: "cleanup_failed"}
+		}
+		return fmt.Errorf("environment undo failed health verification; current environment was restored")
+	}
+	if err := driver.removeRemote(ctx, profile.SSH, previous); err != nil {
+		return AdapterError{Code: "cleanup_failed"}
+	}
+	if err := driver.removeRemote(ctx, profile.SSH, currentBackup); err != nil {
+		return AdapterError{Code: "cleanup_failed"}
+	}
+	return nil
+}
+
+func (driver *VPSReleaseDriver) installEnvironmentUpdate(ctx context.Context, sshConfig VPSSSHConfig, targetPath, previousPath, temporaryPath, backupTemporaryPath, mode, group string, contents []byte) error {
+	if len(contents) == 0 {
+		return fmt.Errorf("runtime environment file must contain at least one value")
+	}
+	if mode == "" {
+		mode = "0600"
+	}
+	program := "set -eu; umask 077; mkdir -p -- " + shellQuote(path.Dir(targetPath)) + "; " +
+		"if [ -L " + shellQuote(targetPath) + " ] || [ ! -f " + shellQuote(targetPath) + " ]; then exit 2; fi; " +
+		"if [ -L " + shellQuote(previousPath) + " ] || { [ -e " + shellQuote(previousPath) + " ] && [ ! -f " + shellQuote(previousPath) + " ]; }; then exit 2; fi; " +
+		"if [ -e " + shellQuote(temporaryPath) + " ] || [ -L " + shellQuote(temporaryPath) + " ] || [ -e " + shellQuote(backupTemporaryPath) + " ] || [ -L " + shellQuote(backupTemporaryPath) + " ]; then exit 2; fi; " +
+		"trap " + shellQuote("rm -f -- "+shellQuote(temporaryPath)+" "+shellQuote(backupTemporaryPath)) + " 0; " +
+		"cat > " + shellQuote(temporaryPath) + "; chmod " + mode + " " + shellQuote(temporaryPath) + "; "
+	if group != "" {
+		program += "chgrp -- " + shellQuote(group) + " " + shellQuote(temporaryPath) + "; "
+	}
+	program += "cp -p -- " + shellQuote(targetPath) + " " + shellQuote(backupTemporaryPath) + "; " +
+		"mv -f -- " + shellQuote(backupTemporaryPath) + " " + shellQuote(previousPath) + "; " +
+		"mv -f -- " + shellQuote(temporaryPath) + " " + shellQuote(targetPath)
+	return driver.runRemoteScript(ctx, sshConfig, program, nil, contents)
+}
+
+func (driver *VPSReleaseDriver) stageEnvironmentUndo(ctx context.Context, sshConfig VPSSSHConfig, targetPath, previousPath, currentBackupPath, restoredTemporaryPath string) error {
+	program := "set -eu; umask 077; " +
+		"if [ -L " + shellQuote(targetPath) + " ] || [ ! -f " + shellQuote(targetPath) + " ]; then exit 2; fi; " +
+		"if [ -L " + shellQuote(previousPath) + " ] || [ ! -f " + shellQuote(previousPath) + " ]; then exit 2; fi; " +
+		"if [ -e " + shellQuote(currentBackupPath) + " ] || [ -L " + shellQuote(currentBackupPath) + " ] || [ -e " + shellQuote(restoredTemporaryPath) + " ] || [ -L " + shellQuote(restoredTemporaryPath) + " ]; then exit 2; fi; " +
+		"trap " + shellQuote("rm -f -- "+shellQuote(currentBackupPath)+" "+shellQuote(restoredTemporaryPath)) + " 0; " +
+		"cp -p -- " + shellQuote(targetPath) + " " + shellQuote(currentBackupPath) + "; " +
+		"cp -p -- " + shellQuote(previousPath) + " " + shellQuote(restoredTemporaryPath) + "; " +
+		"mv -f -- " + shellQuote(restoredTemporaryPath) + " " + shellQuote(targetPath) + "; trap - 0"
+	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
+}
+
+func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string, action, identifier, workingDirectory string) error {
+	deployment := project.Manifest.OPS.Deployment
+	if deployment == nil {
+		return fmt.Errorf("deployment manifest is missing")
+	}
+	if policy := deployment.PostgresBackup; policy != nil {
+		databaseURL := values[policy.DatabaseEnv]
+		if databaseURL == "" || binding.BackupRoot == "" {
+			return fmt.Errorf("PostgreSQL backup settings are incomplete")
+		}
+		backupName := "pre-" + action + "-" + identifier
+		environment := map[string]string{
+			"NEXSS_OPS_DATABASE_URL": databaseURL,
+			"NEXSS_OPS_BACKUP_DIR":   binding.BackupRoot,
+			"NEXSS_OPS_BACKUP_NAME":  backupName,
+			"NEXSS_OPS_SERVER_MAJOR": fmt.Sprint(policy.ServerMajor),
+		}
+		if err := driver.runRemoteScript(ctx, profile.SSH, remotePostgresBackupScript, environment, nil); err != nil {
+			return fmt.Errorf("verified PostgreSQL backup failed")
+		}
+		return nil
+	}
+	if deployment.Hooks.Backup == nil {
 		return fmt.Errorf("project backup hook is not configured")
 	}
-	current := path.Join(binding.Root, "current")
-	workdir := path.Join(current, filepath.ToSlash(deployment.Hooks.Backup.Dir))
-	if deployment.Hooks.Backup.Dir == "" {
-		workdir = current
+	if !path.IsAbs(workingDirectory) {
+		return fmt.Errorf("backup working directory is invalid")
 	}
-	if err := driver.runRemoteCommand(ctx, profile.SSH, deployment.Hooks.Backup.Run, workdir, values, nil); err != nil {
+	workdir := workingDirectory
+	if deployment.Hooks.Backup.Dir != "" {
+		workdir = path.Join(workingDirectory, filepath.ToSlash(deployment.Hooks.Backup.Dir))
+	}
+	environment := cloneStringMap(values)
+	if binding.BackupRoot != "" {
+		environment["NEXSS_OPS_BACKUP_DIR"] = binding.BackupRoot
+	}
+	if err := driver.runRemoteCommand(ctx, profile.SSH, deployment.Hooks.Backup.Run, workdir, environment, nil); err != nil {
 		return fmt.Errorf("project backup hook failed")
 	}
 	return nil
@@ -228,6 +435,15 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	if current != "" && !pathWithinReleaseRoot(root, current) {
 		return fmt.Errorf("current release pointer is outside the configured releases directory")
 	}
+	if hasConfiguredBackup(deployment) {
+		backupID, err := driver.newReleaseID()
+		if err != nil {
+			return fmt.Errorf("create rollback backup identifier")
+		}
+		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "rollback", backupID, currentPath); err != nil {
+			return fmt.Errorf("pre-rollback backup failed; code was not changed")
+		}
+	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, previous); err != nil {
 		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, current, "", false); recoveryErr != nil {
 			return recoveryErr
@@ -248,13 +464,14 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	}
 	if current != "" {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, current); err != nil {
-			return fmt.Errorf("code rollback is active, but recording the previous release failed")
+			return AdapterError{Code: "active_release_pointer_warning"}
 		}
 	}
 	return nil
 }
 
-func (driver *VPSReleaseDriver) runBuild(ctx context.Context, project ProjectContext, commands []CommandSpec) error {
+func (driver *VPSReleaseDriver) runBuild(ctx context.Context, project ProjectContext, commands []CommandSpec, environmentValues map[string]string) error {
+	environment := buildEnvironment(environmentValues)
 	for _, specification := range commands {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -270,11 +487,37 @@ func (driver *VPSReleaseDriver) runBuild(ctx context.Context, project ProjectCon
 		}
 		command.Stdout = io.Discard
 		command.Stderr = io.Discard
+		command.Env = environment
 		if err := command.Run(); err != nil {
 			return fmt.Errorf("local build command failed")
 		}
 	}
 	return nil
+}
+
+func buildEnvironment(values map[string]string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sortStrings(keys)
+	result := make([]string, 0, len(os.Environ())+len(values))
+	for _, entry := range os.Environ() {
+		name, _, found := strings.Cut(entry, "=")
+		if !found {
+			continue
+		}
+		if _, overridden := values[name]; !overridden {
+			result = append(result, entry)
+		}
+	}
+	for _, key := range keys {
+		result = append(result, key+"="+values[key])
+	}
+	return result
 }
 
 func safeProjectDirectory(projectDir, relative string) (string, error) {
@@ -355,17 +598,38 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		if err != nil {
 			return err
 		}
+		pathInfo, err := os.Lstat(filePath)
+		if err != nil || !os.SameFile(info, pathInfo) {
+			return fmt.Errorf("artifact entry changed during packaging")
+		}
+		info = pathInfo
 		if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
 			return fmt.Errorf("artifact contains an unsupported file type")
 		}
+		var file *os.File
+		var openedInfo os.FileInfo
 		if !info.IsDir() {
+			file, err = os.Open(filePath)
+			if err != nil {
+				return err
+			}
+			openedInfo, err = file.Stat()
+			if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) || openedInfo.Size() != info.Size() {
+				_ = file.Close()
+				return fmt.Errorf("artifact file changed while opening")
+			}
+			info = openedInfo
 			includedBytes += info.Size()
 			if includedBytes > maxDeploymentArtifactBytes {
+				_ = file.Close()
 				return fmt.Errorf("artifact exceeds the deployment size limit")
 			}
 		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
+			if file != nil {
+				_ = file.Close()
+			}
 			return err
 		}
 		header.Name = relative
@@ -375,19 +639,22 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		header.AccessTime, header.ChangeTime = time.Time{}, time.Time{}
 		header.Mode &= 0o777
 		if err := writer.WriteHeader(header); err != nil {
+			if file != nil {
+				_ = file.Close()
+			}
 			return err
 		}
 		if info.IsDir() {
 			return nil
 		}
-		file, err := os.Open(filePath)
-		if err != nil {
-			return err
-		}
 		_, copyErr := io.CopyN(writer, file, info.Size())
+		afterInfo, statErr := file.Stat()
 		closeErr := file.Close()
 		if copyErr != nil {
 			return copyErr
+		}
+		if statErr != nil || afterInfo.Size() != openedInfo.Size() || !afterInfo.ModTime().Equal(openedInfo.ModTime()) {
+			return fmt.Errorf("artifact file changed while packaging")
 		}
 		if closeErr != nil {
 			return closeErr
@@ -446,25 +713,31 @@ func environmentFile(values map[string]string) ([]byte, error) {
 }
 
 func (driver *VPSReleaseDriver) installEnvironment(ctx context.Context, sshConfig VPSSSHConfig, targetPath, backupPath, mode, group string, contents []byte) error {
+	if len(contents) == 0 {
+		return fmt.Errorf("runtime environment file must contain at least one value")
+	}
 	if mode == "" {
 		mode = "0600"
 	}
 	parent := path.Dir(targetPath)
 	temporary := targetPath + ".ops-new-" + path.Base(backupPath)
+	backupTemporary := backupPath + ".ops-new-" + path.Base(backupPath)
 	program := "set -eu; umask 077; mkdir -p -- " + shellQuote(parent) + "; " +
-		"if [ -L " + shellQuote(targetPath) + " ]; then exit 2; fi; " +
-		"if [ -f " + shellQuote(targetPath) + " ]; then cp -p -- " + shellQuote(targetPath) + " " + shellQuote(backupPath) + "; else rm -f -- " + shellQuote(backupPath) + "; fi; " +
-		"trap " + shellQuote("rm -f -- "+shellQuote(temporary)) + " 0; " +
+		"if [ -L " + shellQuote(targetPath) + " ] || { [ -e " + shellQuote(targetPath) + " ] && [ ! -f " + shellQuote(targetPath) + "]; }; then exit 2; fi; " +
+		"if [ -L " + shellQuote(backupPath) + " ] || { [ -e " + shellQuote(backupPath) + " ] && [ ! -f " + shellQuote(backupPath) + "]; }; then exit 2; fi; " +
+		"if [ -e " + shellQuote(temporary) + " ] || [ -L " + shellQuote(temporary) + " ] || [ -e " + shellQuote(backupTemporary) + " ] || [ -L " + shellQuote(backupTemporary) + " ]; then exit 2; fi; " +
+		"trap " + shellQuote("rm -f -- "+shellQuote(temporary)+" "+shellQuote(backupTemporary)) + " 0; " +
 		"cat > " + shellQuote(temporary) + "; chmod " + mode + " " + shellQuote(temporary) + "; "
 	if group != "" {
 		program += "chgrp -- " + shellQuote(group) + " " + shellQuote(temporary) + "; "
 	}
-	program += "mv -f -- " + shellQuote(temporary) + " " + shellQuote(targetPath)
+	program += "if [ -f " + shellQuote(targetPath) + " ]; then cp -p -- " + shellQuote(targetPath) + " " + shellQuote(backupTemporary) + "; mv -f -- " + shellQuote(backupTemporary) + " " + shellQuote(backupPath) + "; else rm -f -- " + shellQuote(backupPath) + "; fi; " +
+		"mv -f -- " + shellQuote(temporary) + " " + shellQuote(targetPath)
 	return driver.runRemoteScript(ctx, sshConfig, program, nil, contents)
 }
 
 func (driver *VPSReleaseDriver) restoreEnvironment(ctx context.Context, sshConfig VPSSSHConfig, targetPath, backupPath string) error {
-	program := "set -eu; if [ -f " + shellQuote(backupPath) + " ]; then mv -f -- " + shellQuote(backupPath) + " " + shellQuote(targetPath) + "; else rm -f -- " + shellQuote(targetPath) + "; fi"
+	program := "set -eu; if [ -L " + shellQuote(backupPath) + " ] || { [ -e " + shellQuote(backupPath) + " ] && [ ! -f " + shellQuote(backupPath) + " ]; }; then exit 2; fi; if [ -f " + shellQuote(backupPath) + " ]; then mv -f -- " + shellQuote(backupPath) + " " + shellQuote(targetPath) + "; else rm -f -- " + shellQuote(targetPath) + "; fi"
 	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
 }
 
@@ -588,7 +861,7 @@ func (driver *VPSReleaseDriver) abortUnactivated(ctx context.Context, sshConfig 
 	if err := driver.removeRemote(ctx, sshConfig, releasePath); err != nil {
 		failed = true
 	}
-	if binding.EnvironmentFile != "" {
+	if environmentBackup != "" {
 		if err := driver.restoreEnvironment(ctx, sshConfig, binding.EnvironmentFile, environmentBackup); err != nil {
 			failed = true
 		}
@@ -601,7 +874,7 @@ func (driver *VPSReleaseDriver) abortUnactivated(ctx context.Context, sshConfig 
 
 func (driver *VPSReleaseDriver) recoverRuntime(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, binding VPSProjectTarget, currentPath, oldCurrent, environmentBackup string, restoreEnvironment bool) (bool, error) {
 	failed := false
-	if restoreEnvironment && binding.EnvironmentFile != "" {
+	if restoreEnvironment && environmentBackup != "" {
 		if err := driver.restoreEnvironment(ctx, sshConfig, binding.EnvironmentFile, environmentBackup); err != nil {
 			failed = true
 		}
@@ -670,12 +943,14 @@ func (driver *VPSReleaseDriver) waitHealth(ctx context.Context, health HealthChe
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+		requestContext, cancel := context.WithTimeout(ctx, time.Duration(health.TimeoutSeconds)*time.Second)
+		request, err := http.NewRequestWithContext(requestContext, http.MethodGet, parsed.String(), nil)
 		if err == nil {
 			response, requestErr := client.Do(request)
 			if requestErr == nil {
 				_ = response.Body.Close()
 				if response.StatusCode >= 200 && response.StatusCode < 300 {
+					cancel()
 					return nil
 				}
 				lastErr = fmt.Errorf("health endpoint returned HTTP %d", response.StatusCode)
@@ -685,6 +960,7 @@ func (driver *VPSReleaseDriver) waitHealth(ctx context.Context, health HealthChe
 		} else {
 			lastErr = err
 		}
+		cancel()
 		if attempt+1 < attempts {
 			timer := time.NewTimer(interval)
 			select {
@@ -706,6 +982,9 @@ func (driver *VPSReleaseDriver) provisionRedisACL(ctx context.Context, profile V
 		return fmt.Errorf("Redis provisioning target is not configured")
 	}
 	target := *profile.Redis
+	if spec.RequireTLS && !target.TLS {
+		return fmt.Errorf("this project requires Redis TLS in the private target profile")
+	}
 	command := []string{"redis-cli", "-h", target.Host, "-p", fmt.Sprint(target.Port), "--user", target.AdminUser, "--no-auth-warning"}
 	if target.TLS {
 		command = append(command, "--tls")
@@ -745,4 +1024,12 @@ func sortStrings(values []string) {
 			values[j], values[j-1] = values[j-1], values[j]
 		}
 	}
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	clone := make(map[string]string, len(values)+1)
+	for key, value := range values {
+		clone[key] = value
+	}
+	return clone
 }

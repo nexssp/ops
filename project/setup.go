@@ -68,7 +68,7 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		statusByID := checkStatusMap(checks)
 		for _, setting := range settings {
 			qualifier := "optional"
-			if setting.Required {
+			if settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks)) {
 				qualifier = "required"
 			}
 			status := statusByID[setting.ID]
@@ -99,7 +99,9 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 			return fmt.Errorf("setup UI returned an invalid choice")
 		}
 		if choice <= len(settings) {
-			if err := editSetting(ctx, ui, settings[choice-1], values, checks); err != nil {
+			setting := settings[choice-1]
+			required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
+			if err := editSetting(ctx, ui, setting, required, values, checks); err != nil {
 				return err
 			}
 			continue
@@ -140,9 +142,9 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 	}
 }
 
-func editSetting(ctx context.Context, ui SetupUI, setting Setting, values SetupValues, checks []Check) error {
+func editSetting(ctx context.Context, ui SetupUI, setting Setting, required bool, values SetupValues, checks []Check) error {
 	status := checkStatusMap(checks)[setting.ID]
-	canKeep := !setting.Required || status == CheckReady
+	canKeep := !required || status == CheckReady
 	options := make([]string, 0, 3)
 	operations := make([]SetupAction, 0, 3)
 	if canKeep {
@@ -151,7 +153,7 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, values SetupV
 	}
 	options = append(options, "Enter or replace value")
 	operations = append(operations, SetupSet)
-	if !setting.Required {
+	if !required {
 		options = append(options, "Clear this optional value")
 		operations = append(operations, SetupClear)
 	}

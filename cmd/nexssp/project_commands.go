@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +66,27 @@ func handleProjectRollback(args []string) error {
 	return runProjectCommand("rollback", args)
 }
 
+func handleProjectEnv(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("env: action must be update or undo")
+	}
+	action := args[0]
+	if action != "update" && action != "undo" {
+		return fmt.Errorf("env: action must be update or undo")
+	}
+	return runProjectCommand("env:"+action, args[1:])
+}
+
+func handleProjectDev(args []string) error {
+	action := "start"
+	if len(args) > 0 && (args[0] == "setup" || args[0] == "start") {
+		action, args = args[0], args[1:]
+	} else if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("dev: action must be setup or start")
+	}
+	return runProjectCommand("dev:"+action, args)
+}
+
 func handleProjectMenu(args []string) error {
 	return runProjectCommand("project", args)
 }
@@ -101,6 +123,12 @@ func runProjectCommand(command string, args []string) error {
 
 	ui := project.NewTerminalUI(os.Stdin, os.Stdout)
 	ctx := context.Background()
+	if handled, err := runNativeMenuCommand(ctx, command, projectContext, ui.Interactive(), os.Stdin, os.Stdout, os.Stderr); handled {
+		return err
+	}
+	if strings.HasPrefix(command, "dev:") {
+		return project.RunDevelopment(ctx, projectContext, strings.TrimPrefix(command, "dev:"), ui)
+	}
 	var client project.AdapterClient = project.CommandAdapterClient{}
 	targetProfilesPath := ""
 	if projectContext.Manifest.OPS.Adapter == "vps" {
@@ -120,12 +148,34 @@ func runProjectCommand(command string, args []string) error {
 		return project.RunBackup(ctx, projectContext, client, ui)
 	case "rollback":
 		return project.RunRollback(ctx, projectContext, client, ui)
+	case "env:update":
+		return project.RunEnvironmentUpdate(ctx, projectContext, client, ui)
+	case "env:undo":
+		return project.RunEnvironmentUndo(ctx, projectContext, client, ui)
 	case "project":
 		return project.RunProjectMenu(ctx, projectContext, client, ui)
 	case "target":
 		return project.RunTargetSetup(ctx, projectContext, targetProfilesPath, ui)
 	default:
 		return fmt.Errorf("unsupported project command %q", command)
+	}
+}
+
+func runNativeMenuCommand(ctx context.Context, command string, projectContext project.ProjectContext, interactive bool, stdin io.Reader, stdout, stderr io.Writer) (bool, error) {
+	if projectContext.Manifest.OPS.NativeMenu == nil {
+		return false, nil
+	}
+	if command == "project" {
+		if !interactive {
+			return true, fmt.Errorf("native project operations menu requires an interactive terminal")
+		}
+		return true, project.RunNativeMenu(ctx, projectContext, stdin, stdout, stderr)
+	}
+	switch command {
+	case "setup", "deploy", "backup", "rollback", "env:update", "env:undo", "target":
+		return true, fmt.Errorf("this project keeps lifecycle actions in its native workflow; run nexssp project --project %q", projectContext.Dir)
+	default:
+		return false, nil
 	}
 }
 
@@ -138,6 +188,12 @@ Collect project settings, validate them, and show readiness before applying.
 With no --project, _nexss.yml is read from the current folder only.
 Values are applied only after explicit confirmation.
 `)
+	case "dev:start", "dev:setup":
+		fmt.Print(`Usage: nexssp dev [setup|start] [--project <folder>]
+
+Run the project's local development setup commands or start command.
+With no action, 'start' is used. This does not contact a deployment target.
+`)
 	case "deploy":
 		fmt.Print(`Usage: nexssp deploy [--project <folder>]
 
@@ -147,8 +203,8 @@ With no --project, _nexss.yml is read from the current folder only.
 	case "backup":
 		fmt.Print(`Usage: nexssp backup [--project <folder>]
 
-Run the project's explicitly configured backup hook.
-Database backup and data restore behavior are project-specific.
+Run the configured backup: a verified PostgreSQL snapshot or project hook.
+Backup does not imply database restore.
 `)
 	case "rollback":
 		fmt.Print(`Usage: nexssp rollback [--project <folder>]
@@ -156,10 +212,25 @@ Database backup and data restore behavior are project-specific.
 Switch to the previous code release and verify its configured HTTP endpoint.
 This does not restore a database or application data.
 `)
+	case "env:update":
+		fmt.Print(`Usage: nexssp env update [--project <folder>]
+
+Apply configured settings to the external runtime environment file and restart
+the existing systemd runtime after confirmation and verify health. Does not
+build or switch code; static build settings require a new release.
+`)
+	case "env:undo":
+		fmt.Print(`Usage: nexssp env undo [--project <folder>]
+
+Restore the one-step previous runtime environment file after confirmation,
+restart the existing systemd runtime, and verify health. Does not change code.
+`)
 	case "project":
 		fmt.Print(`Usage: nexssp project [--project <folder>]
 
-Open the guided setup, deploy, backup, and code rollback menu.
+Open the guided setup, local development, deploy, backup, environment update/
+undo, and code rollback menu when those actions apply to the manifest. If the
+manifest declares ops.native_menu, launch that project-owned workflow instead.
 `)
 	case "target":
 		fmt.Print(`Usage: nexssp target [--project <folder>]

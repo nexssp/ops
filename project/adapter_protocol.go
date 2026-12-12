@@ -21,11 +21,13 @@ const (
 type AdapterAction string
 
 const (
-	AdapterReadiness AdapterAction = "readiness"
-	AdapterConfigure AdapterAction = "configure"
-	AdapterDeploy    AdapterAction = "deploy"
-	AdapterBackup    AdapterAction = "backup"
-	AdapterRollback  AdapterAction = "rollback"
+	AdapterReadiness         AdapterAction = "readiness"
+	AdapterConfigure         AdapterAction = "configure"
+	AdapterDeploy            AdapterAction = "deploy"
+	AdapterBackup            AdapterAction = "backup"
+	AdapterRollback          AdapterAction = "rollback"
+	AdapterEnvironmentUpdate AdapterAction = "environment_update"
+	AdapterEnvironmentUndo   AdapterAction = "environment_undo"
 )
 
 // AdapterRequest is the single JSON message sent to an adapter process.
@@ -177,14 +179,6 @@ func ServeAdapter(ctx context.Context, adapter Adapter, newSecretStore SecretSto
 			err = adapter.Deploy(ctx, request.Project, secrets)
 		}
 	case AdapterBackup, AdapterRollback:
-		var checks []Check
-		checks, err = adapter.Readiness(ctx, request.Project, secrets)
-		if err == nil {
-			err = ValidateChecks(request.Project.Manifest, checks)
-		}
-		if err == nil && hasBlockingChecks(checks) {
-			err = AdapterError{Code: "readiness_blocked"}
-		}
 		lifecycle, ok := adapter.(LifecycleAdapter)
 		if err == nil && !ok {
 			err = AdapterError{Code: "unsupported_action"}
@@ -195,6 +189,30 @@ func ServeAdapter(ctx context.Context, adapter Adapter, newSecretStore SecretSto
 			} else {
 				err = lifecycle.Rollback(ctx, request.Project, secrets)
 			}
+		}
+	case AdapterEnvironmentUpdate:
+		var checks []Check
+		checks, err = adapter.Readiness(ctx, request.Project, secrets)
+		if err == nil {
+			err = ValidateChecks(request.Project.Manifest, checks)
+		}
+		if err == nil && hasBlockingChecks(checks) {
+			err = AdapterError{Code: "readiness_blocked"}
+		}
+		if err == nil {
+			environment, supported := adapter.(EnvironmentAdapter)
+			if !supported {
+				err = AdapterError{Code: "unsupported_action"}
+			} else {
+				err = environment.UpdateEnvironment(ctx, request.Project, secrets)
+			}
+		}
+	case AdapterEnvironmentUndo:
+		environment, supported := adapter.(EnvironmentAdapter)
+		if !supported {
+			err = AdapterError{Code: "unsupported_action"}
+		} else {
+			err = environment.UndoEnvironment(ctx, request.Project, secrets)
 		}
 	default:
 		err = AdapterError{Code: "unsupported_action"}
@@ -217,7 +235,7 @@ func validateAdapterRequest(request AdapterRequest) error {
 		return fmt.Errorf("invalid adapter id")
 	}
 	switch request.Action {
-	case AdapterReadiness, AdapterDeploy, AdapterBackup, AdapterRollback:
+	case AdapterReadiness, AdapterDeploy, AdapterBackup, AdapterRollback, AdapterEnvironmentUpdate, AdapterEnvironmentUndo:
 		if len(request.Values) != 0 {
 			return fmt.Errorf("values are not allowed for %s", request.Action)
 		}

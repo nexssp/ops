@@ -57,6 +57,48 @@ ops:
 	}
 }
 
+func TestLoadReadsAndValidatesNativeMenu(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: native-sample
+ops:
+  version: 1
+  native_menu:
+    run: ["powershell.exe", "-NoProfile", "-File", "ops.ps1"]
+`)
+
+	manifest, err := Load(projectDir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if manifest.OPS.NativeMenu == nil || len(manifest.OPS.NativeMenu.Run) != 4 || manifest.OPS.NativeMenu.Run[3] != "ops.ps1" {
+		t.Fatalf("native menu = %+v, want configured PowerShell argument array", manifest.OPS.NativeMenu)
+	}
+
+	manifest.OPS.NativeMenu.Run = nil
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "between 1 and 64 arguments") {
+		t.Fatalf("Validate() error = %v, want empty native menu command rejected", err)
+	}
+	manifest.OPS.NativeMenu.Run = []string{"powershell.exe", "line1\nline2"}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "control characters") {
+		t.Fatalf("Validate() error = %v, want control characters rejected", err)
+	}
+
+	manifest.OPS.NativeMenu.Run = []string{"powershell.exe", "-File", "ops.ps1"}
+	manifest.OPS.Adapter = "native-menu"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "omit ops.adapter") {
+		t.Fatalf("Validate() error = %v, want native launcher rejected as adapter", err)
+	}
+}
+
+func TestValidateRequiresAdapterWhenNativeMenuIsAbsent(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Adapter = ""
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "ops.adapter is required") {
+		t.Fatalf("Validate() error = %v, want adapter required for adapter-backed projects", err)
+	}
+}
+
 func TestLoadRejectsUnknownOPSFieldsButKeepsOtherSections(t *testing.T) {
 	projectDir := t.TempDir()
 	manifestYAML := `project:
@@ -230,6 +272,59 @@ func TestValidateChecksRejectsInvalidStatusesAndMissingRequiredSettings(t *testi
 	}
 	if err := ValidateChecks(manifest, []Check{{ID: "DATABASE_URL", Status: CheckReady}}); err == nil || !strings.Contains(err.Error(), "required readiness check") {
 		t.Fatalf("ValidateChecks() error = %v, want required flag error", err)
+	}
+}
+
+func TestValidateSupportsNonSecretDefaultsAndConditionalRequirements(t *testing.T) {
+	manifest := validManifest()
+	manifest.Project.SecretNamespace = "nflow_backend_demo"
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "TURNSTILE_ENABLED", Label: "Turnstile enabled", Type: SettingBoolean, Default: "true"},
+		Setting{ID: "TURNSTILE_SECRET", Label: "Turnstile secret", Type: SettingString, Secret: true, RequiredWhen: &SettingCondition{Setting: "TURNSTILE_ENABLED", Equals: "true"}},
+	)
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want conditional setup metadata accepted", err)
+	}
+
+	manifest.OPS.Setup.Settings[2].Default = "not-allowed"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "must not declare a default") {
+		t.Fatalf("Validate() error = %v, want secret default rejection", err)
+	}
+
+	manifest = validManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "TURNSTILE_ENABLED", Label: "Turnstile enabled", Type: SettingBoolean, Default: "true"},
+		Setting{ID: "TURNSTILE_SECRET", Label: "Turnstile secret", Type: SettingString, RequiredWhen: &SettingCondition{Setting: "MISSING", Equals: "true"}},
+	)
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "reference a different declared setting") {
+		t.Fatalf("Validate() error = %v, want unknown conditional setting rejection", err)
+	}
+}
+
+func TestValidateSetupValuesUsesConditionalRequirednessAndProposedToggle(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "TURNSTILE_ENABLED", Label: "Turnstile enabled", Type: SettingBoolean, Default: "true"},
+		Setting{ID: "TURNSTILE_SECRET", Label: "Turnstile secret", Type: SettingString, Secret: true, RequiredWhen: &SettingCondition{Setting: "TURNSTILE_ENABLED", Equals: "true"}},
+	)
+	checks := []Check{
+		{ID: "DATABASE_URL", Status: CheckReady, Required: true},
+		{ID: "TURNSTILE_ENABLED", Status: CheckReady},
+		{ID: "TURNSTILE_SECRET", Status: CheckMissing, Required: true},
+	}
+	off := SetupValues{
+		"TURNSTILE_ENABLED": {Action: SetupSet, Value: "false"},
+		"TURNSTILE_SECRET":  {Action: SetupClear},
+	}
+	if err := ValidateSetupValues(manifest, off, checks); err != nil {
+		t.Fatalf("ValidateSetupValues(disabled) error = %v, want disabled challenge to permit clearing its key", err)
+	}
+	on := SetupValues{"TURNSTILE_ENABLED": {Action: SetupSet, Value: "true"}}
+	if err := ValidateSetupValues(manifest, on, checks); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("ValidateSetupValues(enabled) error = %v, want missing conditional secret to block keep", err)
+	}
+	if err := ValidateChecks(manifest, checks[:2]); err == nil || !strings.Contains(err.Error(), "conditional setting") {
+		t.Fatalf("ValidateChecks() error = %v, want readiness check required for conditional setting", err)
 	}
 }
 

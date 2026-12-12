@@ -30,6 +30,12 @@ ops:
         required: false
         secret: true
 
+  development:
+    setup:
+      - run: ["go", "mod", "download"]
+    start:
+      run: ["go", "run", "./cmd/server"]
+
   deployment:
     version: 1
     driver: vps

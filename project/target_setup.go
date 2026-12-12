@@ -37,6 +37,9 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	if err != nil {
 		return fmt.Errorf("resolve private target profile path")
 	}
+	if err := ensureTargetProfilesPathOutsideProject(profilesPath, project.Dir); err != nil {
+		return err
+	}
 
 	config := TargetProfilesFile{Version: TargetProfilesVersion, Profiles: make(map[string]VPSProfile)}
 	if _, err := os.Lstat(profilesPath); err == nil {
@@ -96,6 +99,11 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 			return targetPromptError(err)
 		}
 	}
+	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
+		if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute path for verified PostgreSQL dumps, outside the release root.", true, ""); err != nil {
+			return targetPromptError(err)
+		}
+	}
 	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" && binding.Service == "" {
 		if binding.Service, err = promptTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation.", true, ""); err != nil {
 			return targetPromptError(err)
@@ -142,7 +150,11 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		if redis.AdminUser, err = promptTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision this project's ACL user.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
-		tlsText, err := promptTargetValue(ui, "Use Redis TLS", "Enter true or false.", false, "false")
+		tlsDefault := "false"
+		if deployment.RedisACL.RequireTLS {
+			tlsDefault = "true"
+		}
+		tlsText, err := promptTargetValue(ui, "Use Redis TLS", "Enter true or false.", false, tlsDefault)
 		if err != nil {
 			return targetPromptError(err)
 		}
@@ -210,6 +222,57 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	}
 	ui.Success("Private VPS target profile saved with mode 0600.")
 	return nil
+}
+
+func ensureTargetProfilesPathOutsideProject(profilesPath, projectDir string) error {
+	projectRoot, err := filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		return fmt.Errorf("resolve project directory for private target profile safety")
+	}
+	resolvedPath, err := resolveFuturePath(profilesPath)
+	if err != nil {
+		return fmt.Errorf("resolve private target profile destination")
+	}
+	relative, err := filepath.Rel(projectRoot, resolvedPath)
+	if err != nil {
+		return fmt.Errorf("compare private target profile destination with project directory")
+	}
+	if relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
+		return fmt.Errorf("private target profile must be stored outside the project repository")
+	}
+	return nil
+}
+
+func resolveFuturePath(filePath string) (string, error) {
+	absolute, err := filepath.Abs(filePath)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		return resolved, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	missing := []string{filepath.Base(absolute)}
+	ancestor := filepath.Dir(absolute)
+	for {
+		resolved, err := filepath.EvalSymlinks(ancestor)
+		if err == nil {
+			for index := len(missing) - 1; index >= 0; index-- {
+				resolved = filepath.Join(resolved, missing[index])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", err
+		}
+		missing = append(missing, filepath.Base(ancestor))
+		ancestor = parent
+	}
 }
 
 func promptTargetValue(ui SetupUI, label, description string, required bool, defaultValue string) (string, error) {

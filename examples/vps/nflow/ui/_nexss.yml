@@ -1,0 +1,62 @@
+project:
+  name: nflow-backend-ui
+  secret_namespace: nflow_backend_demo
+
+# Scaffold only—not deploy-ready until a real UI build and static-serving path exists.
+ops:
+  version: 1
+  adapter: vps
+  setup:
+    providers:
+      - id: turnstile
+        name: Cloudflare Turnstile dashboard
+        url: https://dash.cloudflare.com/?to=/:account/turnstile
+    settings:
+      - id: AUTH_TURNSTILE_ENABLED
+        label: Turnstile protection
+        description: Shared with the API manifest and defaults to true; controls API AUTH_TURNSTILE_ENABLED and maps to this UI build's PUBLIC_TURNSTILE_ENABLED (true/on by default).
+        type: boolean
+        required: false
+        default: "true"
+      - id: PUBLIC_TURNSTILE_SITE_KEY
+        label: Turnstile site key
+        description: Public key embedded in the static UI build; required only while Turnstile protection is enabled.
+        type: string
+        required: false
+        provider: turnstile
+        required_when:
+          setting: AUTH_TURNSTILE_ENABLED
+          equals: "true"
+
+  development:
+    setup:
+      - run: ["bun", "install", "--frozen-lockfile"]
+    start:
+      run: ["bun", "run", "dev"]
+
+  deployment:
+    version: 1
+    driver: vps
+    profile: production
+    artifact:
+      path: dist
+    build:
+      - run: ["bun", "install", "--frozen-lockfile"]
+      - run: ["bun", "run", "build"]
+    # The shared AUTH_TURNSTILE_ENABLED setting defaults to true and is passed
+    # to the UI under its exact PUBLIC_TURNSTILE_ENABLED build-time name.
+    build_environment:
+      - name: PUBLIC_TURNSTILE_ENABLED
+        setting: AUTH_TURNSTILE_ENABLED
+      - name: PUBLIC_TURNSTILE_SITE_KEY
+        setting: PUBLIC_TURNSTILE_SITE_KEY
+    runtime:
+      kind: static
+    health:
+      kind: liveness
+      path: /
+      timeout_seconds: 5
+    hooks: {}
+    observability:
+      provider: none
+      best_effort: true
