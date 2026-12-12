@@ -53,7 +53,13 @@ nexssp ui:studio
 
 # Open the standalone local Studio for a Flow program
 nexssp studio ./app.nflow
+
+# Configure a project or run its readiness-gated deploy adapter
+nexssp setup --project ./path/to/project
+nexssp deploy --project ./path/to/project
 ```
+
+The [project setup and adapter contract](docs/project-setup.md) documents the v1 `_nexss.yml` setup metadata, generic terminal flow, native secret-store boundary, and adapter executable protocol. OPS supplies the shared commands and contract; projects install their own adapter executable.
 
 `nexssp backend` builds its route table from action contracts: it mounts only Go actions and NFlow pipelines that explicitly declare HTTP routes. Use `--exclude-action <name>` or `--exclude-pipeline <name>` to leave a route out. OPS does not invent routes or action implementations; application code supplies the registered actions and their Flow bundles to the generated server.
 

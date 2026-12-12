@@ -39,6 +39,16 @@ func main() {
 		handleFlowStudio(subArgs)
 	case "flow", "run:flow":
 		handleFlow(subArgs)
+	case "setup":
+		if err := handleProjectSetup(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "setup: %v\n", err)
+			os.Exit(1)
+		}
+	case "deploy":
+		if err := handleProjectDeploy(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "deploy: %v\n", err)
+			os.Exit(1)
+		}
 	case "help", "--help", "-h":
 		printHelp()
 	default:
@@ -491,6 +501,8 @@ func printHelp() {
                                   Run static AST analysis & contract diagnostics
 	nexssp studio [file.nflow]      Open a local Svelte Studio for a Flow file
 	nexssp ui:studio [--force]      Emit the app-embedded Studio SPA route
+	nexssp setup [--project <folder>] Collect project settings and validate readiness
+	nexssp deploy [--project <folder>] Gate deployment on readiness and run its adapter
 	nexssp help                     Show this help
 
 	Scan flags (backend / sdk / actions / analyze):

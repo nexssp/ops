@@ -1,0 +1,209 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestRunSetupExitNeverApplies(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
+		t.Fatalf("adapter calls = %+v, want readiness only", client.calls)
+	}
+}
+
+func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{
+		{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}},
+		{{ID: "DATABASE_URL", Status: CheckReady, Required: true}},
+	}}
+	ui := &fakeSetupUI{selects: []int{1, 1, 2}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
+
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if len(client.calls) != 3 || client.calls[0].Action != AdapterReadiness || client.calls[1].Action != AdapterConfigure || client.calls[2].Action != AdapterReadiness {
+		t.Fatalf("adapter action sequence = %v", actions(client.calls))
+	}
+	if got := client.calls[1].Values["DATABASE_URL"]; got.Action != SetupSet || got.Value != "opaque-secret-value" {
+		t.Fatalf("configured value = %+v", got)
+	}
+	if strings.Contains(strings.Join(ui.messages, "\n"), "opaque-secret-value") {
+		t.Fatal("setup UI displayed a secret value")
+	}
+}
+
+func TestRunSetupDeclinedConfirmationDoesNotApply(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
+	ui := &fakeSetupUI{selects: []int{1, 1, 2, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
+
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
+		t.Fatalf("adapter calls = %+v, want readiness only", client.calls)
+	}
+}
+
+func TestRunSetupClearsOptionalValueExplicitly(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Settings = []Setting{{ID: "DATA_DIR", Label: "Data directory", Type: SettingString}}
+	project := testProjectContext(t, manifest)
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{}, {}}}
+	ui := &fakeSetupUI{selects: []int{1, 3, 2}, confirms: []bool{true}, interactive: true}
+
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if len(client.calls) != 3 || client.calls[1].Action != AdapterConfigure {
+		t.Fatalf("adapter action sequence = %v", actions(client.calls))
+	}
+	if got := client.calls[1].Values["DATA_DIR"].Action; got != SetupClear {
+		t.Fatalf("optional setting action = %q, want clear", got)
+	}
+}
+
+func TestRunSetupRequiresInteractiveTerminalBeforeCallingAdapter(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{}
+	ui := &fakeSetupUI{interactive: false}
+	if err := RunSetup(context.Background(), project, client, ui); err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("RunSetup() error = %v, want interactive terminal error", err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("adapter calls = %+v, want none", client.calls)
+	}
+}
+
+func TestRunDeployBlocksUntilRequiredChecksAreReady(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
+	ui := &fakeSetupUI{interactive: false}
+
+	err := RunDeploy(context.Background(), project, client, ui)
+	if !errors.Is(err, ErrReadinessBlocked) {
+		t.Fatalf("RunDeploy() error = %v, want ErrReadinessBlocked", err)
+	}
+	if got := actions(client.calls); len(got) != 1 || got[0] != AdapterReadiness {
+		t.Fatalf("adapter action sequence = %v, want readiness only", got)
+	}
+}
+
+func TestRunDeployCallsAdapterWhenRequiredChecksAreReady(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	ui := &fakeSetupUI{interactive: false}
+
+	if err := RunDeploy(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunDeploy() error = %v", err)
+	}
+	if got := actions(client.calls); len(got) != 2 || got[0] != AdapterReadiness || got[1] != AdapterDeploy {
+		t.Fatalf("adapter action sequence = %v", got)
+	}
+}
+
+func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{
+		readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}},
+		callErrors:     map[AdapterAction]error{AdapterConfigure: AdapterError{Code: "apply_partial"}},
+	}
+	ui := &fakeSetupUI{selects: []int{1, 1, 2}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
+
+	err := RunSetup(context.Background(), project, client, ui)
+	if err == nil || !strings.Contains(err.Error(), "recovery guidance") {
+		t.Fatalf("RunSetup() error = %v, want partial-apply recovery guidance", err)
+	}
+	if strings.Contains(err.Error()+strings.Join(ui.messages, "\n"), "secret-do-not-print") {
+		t.Fatal("partial apply error or UI output leaked a value")
+	}
+}
+
+type fakeAdapterClient struct {
+	calls          []AdapterRequest
+	readinessQueue [][]Check
+	callErrors     map[AdapterAction]error
+}
+
+func (client *fakeAdapterClient) Call(_ context.Context, request AdapterRequest) (AdapterResponse, error) {
+	copyRequest := request
+	copyRequest.Values = cloneSetupValues(request.Values)
+	client.calls = append(client.calls, copyRequest)
+	if err := client.callErrors[request.Action]; err != nil {
+		return AdapterResponse{}, err
+	}
+	if request.Action == AdapterReadiness {
+		if len(client.readinessQueue) == 0 {
+			return AdapterResponse{}, errors.New("test readiness queue exhausted")
+		}
+		checks := client.readinessQueue[0]
+		client.readinessQueue = client.readinessQueue[1:]
+		return AdapterResponse{Version: AdapterProtocolVersion, Checks: checks}, nil
+	}
+	return AdapterResponse{Version: AdapterProtocolVersion}, nil
+}
+
+type fakeSetupUI struct {
+	interactive bool
+	selects     []int
+	prompts     []string
+	confirms    []bool
+	messages    []string
+}
+
+func (ui *fakeSetupUI) Interactive() bool      { return ui.interactive }
+func (ui *fakeSetupUI) Info(message string)    { ui.messages = append(ui.messages, message) }
+func (ui *fakeSetupUI) Success(message string) { ui.messages = append(ui.messages, message) }
+func (ui *fakeSetupUI) Warn(message string)    { ui.messages = append(ui.messages, message) }
+func (ui *fakeSetupUI) Error(message string)   { ui.messages = append(ui.messages, message) }
+
+func (ui *fakeSetupUI) Select(_ string, _ []string) (int, error) {
+	if len(ui.selects) == 0 {
+		return 0, io.EOF
+	}
+	choice := ui.selects[0]
+	ui.selects = ui.selects[1:]
+	return choice, nil
+}
+
+func (ui *fakeSetupUI) Prompt(_ Setting) (string, error) {
+	if len(ui.prompts) == 0 {
+		return "", io.EOF
+	}
+	value := ui.prompts[0]
+	ui.prompts = ui.prompts[1:]
+	return value, nil
+}
+
+func (ui *fakeSetupUI) Confirm(_ string) (bool, error) {
+	if len(ui.confirms) == 0 {
+		return false, io.EOF
+	}
+	confirmed := ui.confirms[0]
+	ui.confirms = ui.confirms[1:]
+	return confirmed, nil
+}
+
+func testProjectContext(t *testing.T, manifest Manifest) ProjectContext {
+	t.Helper()
+	return ProjectContext{Dir: t.TempDir(), Manifest: manifest}
+}
+
+func actions(requests []AdapterRequest) []AdapterAction {
+	result := make([]AdapterAction, len(requests))
+	for index, request := range requests {
+		result[index] = request.Action
+	}
+	return result
+}
