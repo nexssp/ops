@@ -126,9 +126,11 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 		return fmt.Errorf("project lifecycle menu requires an interactive terminal")
 	}
 	isVPS := project.Manifest.OPS.Adapter == "vps"
+	actionClient := CommandProjectMenuActionClient{}
 	for {
-		options := make([]string, 0, 10)
-		actions := make([]string, 0, 9)
+		options := make([]string, 0, 12)
+		actions := make([]string, 0, 12)
+		inlineProjectActions := make(map[string]ProjectMenuAction)
 		if isVPS {
 			options = append(options, "Configure private VPS target profile", "Trust VPS SSH host key after fingerprint comparison")
 			actions = append(actions, "target", "target:trust-host-key")
@@ -156,6 +158,40 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 			options = append(options, "List code releases", "Clean up old inactive releases")
 			actions = append(actions, "releases:list", "releases:cleanup")
 		}
+		if spec := project.Manifest.OPS.MenuActions; spec != nil {
+			if defaultProjectMenuActionSubmenu(spec) {
+				options = append(options, "Project-specific actions")
+				actions = append(actions, "project:actions")
+			} else {
+				target, targetErr := resolveProjectMenuActionTarget(client, project)
+				if targetErr != nil {
+					ui.Warn("Project-specific actions need a configured private target profile: " + targetErr.Error())
+				} else {
+					response, listErr := actionClient.Call(ctx, ProjectMenuActionRequest{
+						Version: ProjectMenuActionProtocolVersion, Provider: spec.Provider,
+						Operation: "list", Project: projectMenuActionProject(project), Target: target,
+					})
+					if listErr != nil {
+						ui.Warn(listErr.Error())
+					} else {
+						if validationErr := validateProjectMenuActionResponseEnvelope(spec.Provider, "list", response); validationErr != nil {
+							ui.Warn(validationErr.Error())
+							response.Actions = nil
+							response.Message = ""
+						}
+						if response.Message != "" {
+							ui.Info(response.Message)
+						}
+						for index, projectAction := range response.Actions {
+							key := fmt.Sprintf("project:inline:%d", index)
+							options = append(options, "Project: "+projectAction.Title)
+							actions = append(actions, key)
+							inlineProjectActions[key] = projectAction
+						}
+					}
+				}
+			}
+		}
 		options = append(options, "Select an installed retained code release to roll back to (data unchanged)", "Exit")
 		actions = append(actions, "rollback", "exit")
 		choice, err := ui.Select("Project lifecycle — "+project.Manifest.Project.Name, options)
@@ -169,6 +205,28 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 			return fmt.Errorf("lifecycle menu returned an invalid choice")
 		}
 		action := actions[choice-1]
+		if projectAction, ok := inlineProjectActions[action]; ok {
+			target, targetErr := resolveProjectMenuActionTarget(client, project)
+			if targetErr != nil {
+				ui.Error(targetErr.Error())
+				continue
+			}
+			if operationErr := runProjectMenuAction(ctx, project, target, projectAction, actionClient, ui); operationErr != nil {
+				ui.Error(operationErr.Error())
+			}
+			continue
+		}
+		if action == "project:actions" {
+			target, targetErr := resolveProjectMenuActionTarget(client, project)
+			if targetErr != nil {
+				ui.Error("Project-specific actions need a configured private target profile: " + targetErr.Error())
+				continue
+			}
+			if operationErr := RunProjectMenuActionSubmenu(ctx, project, target, actionClient, ui); operationErr != nil {
+				ui.Error(operationErr.Error())
+			}
+			continue
+		}
 		if action == "target" {
 			if operationErr := RunTargetSetup(ctx, project, "", ui); operationErr != nil {
 				ui.Error(operationErr.Error())

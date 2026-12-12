@@ -88,6 +88,20 @@ func (client VPSAdapterClient) sharedAdapter() SharedVPSAdapter {
 	}
 }
 
+// ResolveProjectMenuActionTarget returns the selected target's non-secret SSH
+// routing and project paths for a declared action provider.
+func (client VPSAdapterClient) ResolveProjectMenuActionTarget(project ProjectContext) (*ProjectMenuActionTarget, error) {
+	config, profile, binding, err := client.sharedAdapter().target(project)
+	if err != nil {
+		return nil, err
+	}
+	return &ProjectMenuActionTarget{
+		Profile: selectedTargetProfileName(project, config),
+		SSH:     profile.SSH,
+		Project: binding,
+	}, nil
+}
+
 // BuildRelease creates an artifact locally and does not read or contact a VPS target.
 func (client VPSAdapterClient) BuildRelease(ctx context.Context, project ProjectContext) (string, error) {
 	var secrets SecretStore

@@ -161,24 +161,24 @@ type VPSProfile struct {
 // VPSSSHConfig holds non-secret connection references. Private keys remain in
 // the user's SSH agent or at IdentityFile; host key checking is always strict.
 type VPSSSHConfig struct {
-	Host           string `yaml:"host"`
-	User           string `yaml:"user"`
-	Port           int    `yaml:"port"`
-	IdentityFile   string `yaml:"identity_file,omitempty"`
-	KnownHostsFile string `yaml:"known_hosts_file,omitempty"`
+	Host           string `yaml:"host" json:"host"`
+	User           string `yaml:"user" json:"user"`
+	Port           int    `yaml:"port" json:"port"`
+	IdentityFile   string `yaml:"identity_file,omitempty" json:"identity_file,omitempty"`
+	KnownHostsFile string `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty"`
 }
 
 // VPSProjectTarget contains this project's remote filesystem and runtime
 // bindings. These values belong only in the private target profile.
 type VPSProjectTarget struct {
-	Root                 string `yaml:"root"`
-	BackupRoot           string `yaml:"backup_root,omitempty"`
-	LocalBackupDirectory string `yaml:"local_backup_directory,omitempty"`
-	Service              string `yaml:"service,omitempty"`
-	EnvironmentFile      string `yaml:"environment_file,omitempty"`
-	EnvironmentFileMode  string `yaml:"environment_file_mode,omitempty"`
-	EnvironmentFileGroup string `yaml:"environment_file_group,omitempty"`
-	HealthBaseURL        string `yaml:"health_base_url,omitempty"`
+	Root                 string `yaml:"root" json:"root"`
+	BackupRoot           string `yaml:"backup_root,omitempty" json:"backup_root,omitempty"`
+	LocalBackupDirectory string `yaml:"local_backup_directory,omitempty" json:"local_backup_directory,omitempty"`
+	Service              string `yaml:"service,omitempty" json:"service,omitempty"`
+	EnvironmentFile      string `yaml:"environment_file,omitempty" json:"environment_file,omitempty"`
+	EnvironmentFileMode  string `yaml:"environment_file_mode,omitempty" json:"environment_file_mode,omitempty"`
+	EnvironmentFileGroup string `yaml:"environment_file_group,omitempty" json:"environment_file_group,omitempty"`
+	HealthBaseURL        string `yaml:"health_base_url,omitempty" json:"health_base_url,omitempty"`
 }
 
 // VPSRedisTarget describes the Redis endpoint and the administrator identity

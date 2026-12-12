@@ -51,8 +51,43 @@ For a project that already has a safe interactive operations workflow, `ops.nati
 ops:
   version: 1
   native_menu:
-    run: ["powershell.exe", "-NoProfile", "-File", "ops-menu.ps1"]
+    run: ["./project-menu"]
 ```
+
+For a project that uses the shared lifecycle but needs a few project-owned
+operations, use `ops.menu_actions` instead of replacing the menu:
+
+```yaml
+ops:
+  version: 1
+  adapter: vps
+  menu_actions:
+    provider: invoicerx
+    submenu: true # optional; defaults to true
+```
+
+OPS adds a `Project-specific actions` submenu while preserving the common
+setup, deploy, release, backup, environment, and rollback actions. With
+`submenu: false`, provider actions are listed inline. `ops.menu_actions.provider`
+is a lowercase ID independent of `ops.adapter`; OPS resolves it only to the
+fixed executable `nexssp-project-actions-<provider>` on `PATH`. A manifest cannot
+provide an executable path, shell command, or arguments. `ops.native_menu` is a
+full replacement and cannot be combined with `ops.menu_actions`.
+
+The provider receives one bounded JSON request on stdin and returns one bounded
+JSON response on stdout. The version-1 request contains only the absolute project
+directory, project/adapter/provider identifiers, operation, action ID and
+validated parameters. For the built-in VPS adapter it may also receive the
+selected profile's non-secret SSH routing and project paths. It never receives
+the full manifest, stored setting values, private key contents, or project/target
+secret-store values. The process receives a filtered environment containing
+standard runtime/SSH-agent variables rather than arbitrary environment secrets.
+Providers can return up to 128 validated actions, each with a stable ID, title,
+optional description, and up to 32 typed parameters. A mutating action must
+include a confirmation message; OPS displays and requires that confirmation
+before dispatch. Providers should return stable error codes, not sensitive error
+text. This interface is for project-owned actions, not a substitute for OPS's
+shared lifecycle or provider catalog.
 
 Supported field types are `string`, `url`, `email`, `integer`, and `boolean`. The manifest contains metadata only, never setting values. A `secret: true` setting is entered without terminal echo and stored in the host's native credential facility. Other settings are stored in a separate, human-readable JSON file under the user's OPS configuration directory. A non-secret `default` can supply a validated initial value. `required_when` can make an otherwise optional setting required when a declared non-secret boolean setting has a specified value. Optional settings support three distinct actions: keep the current value, set a new value, or explicitly clear it. `0` consistently means back or exit. Catalog entries and their generated settings are configuration metadata: the project's adapter must implement any actual login, payment, email, security, or AI runtime integration.
 
@@ -75,7 +110,7 @@ nexssp backup
 nexssp rollback
 ```
 
-Without `--project`, OPS reads `_nexss.yml` from the current folder only; it does not search parent folders. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. If the manifest declares launcher-only `ops.native_menu`, `nexssp project` launches that workflow; individual generic lifecycle commands are not mapped to native actions.
+Without `--project`, OPS reads `_nexss.yml` from the current folder only; it does not search parent folders. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssp project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
 
 `deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssp deploy` action. For a VPS project with an external systemd environment, `nexssp env update` writes the configured runtime environment, restarts the existing service, and verifies health without building or switching code. `nexssp env undo` restores the one-step previous environment and likewise leaves code unchanged. Static build-time settings need a new release. Both commands accept `--help`.
 
@@ -85,7 +120,7 @@ Backup and code rollback are separate confirmed recovery actions; OPS shows read
 
 ## Adapter executable
 
-OPS includes a built-in shared VPS adapter for `ops.adapter: vps`. See [Shared VPS deployment](vps-deployment.md) for target setup, deploy, environment-only update/undo, verified PostgreSQL backup, code rollback, and Go/PHP/NFlow examples. KSeF and Boost use the built-in launcher-only `ops.native_menu` mode; their native CloudPanel and Bun procedures remain the sources of truth. For other adapter IDs such as `sample-service`, install an adapter executable named `nexssp-adapter-sample-service` on `PATH`. The CLI derives this fixed executable name from the validated adapter ID; it does not run a shell, accept a manifest-provided command path for an adapter, or auto-install custom adapters. A custom adapter is a separately installed program the user or project owner has chosen to make available.
+OPS includes a built-in shared VPS adapter for `ops.adapter: vps`. See [Shared VPS deployment](vps-deployment.md) for target setup, deploy, environment-only update/undo, verified PostgreSQL backup, code rollback, and Go/PHP/NFlow examples. A project may compose optional project actions using `ops.menu_actions` without replacing those shared behaviors. For other adapter IDs such as `sample-service`, install an adapter executable named `nexssp-adapter-sample-service` on `PATH`. The CLI derives this fixed executable name from the validated adapter ID; it does not run a shell, accept a manifest-provided command path for an adapter, or auto-install custom adapters. A custom adapter is a separately installed program the user or project owner has chosen to make available.
 
 The executable reads one bounded JSON request from stdin and writes one JSON response to stdout. It can implement the `project.Adapter` interface and call `project.ServeAdapter`; that helper validates the protocol, gates configure/deploy on readiness, and maps raw errors to stable error codes rather than serializing error text. Adapter stderr is suppressed by the shared CLI. A minimal entry point is:
 

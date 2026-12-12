@@ -54,12 +54,13 @@ type ProjectMetadata struct {
 
 // OPSMetadata opts a workspace into the versioned setup and adapter contract.
 type OPSMetadata struct {
-	Version     int              `yaml:"version" json:"version"`
-	Adapter     string           `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Setup       SetupSpec        `yaml:"setup" json:"setup"`
-	Development *DevelopmentSpec `yaml:"development,omitempty" json:"development,omitempty"`
-	NativeMenu  *NativeMenuSpec  `yaml:"native_menu,omitempty" json:"native_menu,omitempty"`
-	Deployment  *DeploymentSpec  `yaml:"deployment,omitempty" json:"deployment,omitempty"`
+	Version     int                     `yaml:"version" json:"version"`
+	Adapter     string                  `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Setup       SetupSpec               `yaml:"setup" json:"setup"`
+	Development *DevelopmentSpec        `yaml:"development,omitempty" json:"development,omitempty"`
+	NativeMenu  *NativeMenuSpec         `yaml:"native_menu,omitempty" json:"native_menu,omitempty"`
+	MenuActions *ProjectMenuActionsSpec `yaml:"menu_actions,omitempty" json:"menu_actions,omitempty"`
+	Deployment  *DeploymentSpec         `yaml:"deployment,omitempty" json:"deployment,omitempty"`
 }
 
 // NativeMenuSpec declares an existing project-owned interactive workflow.
@@ -413,6 +414,9 @@ func Validate(manifest Manifest) error {
 		return fmt.Errorf("omit ops.adapter when ops.native_menu is configured; the native menu is a launcher, not an adapter")
 	}
 	if err := ValidateNativeMenu(manifest); err != nil {
+		return err
+	}
+	if err := ValidateProjectMenuActions(manifest); err != nil {
 		return err
 	}
 	if len(manifest.OPS.Setup.Providers) > maxProviders {

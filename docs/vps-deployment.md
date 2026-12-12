@@ -96,7 +96,7 @@ The scaffold records the Turnstile contract for later implementation: API `AUTH_
 
 ## KSeF and Boost deployment boundaries
 
-Projects using `ops.native_menu` continue to dispatch their existing interactive menu through `nexssp project`; that launcher does not add deployment, environment, backup, secret, or rollback behavior. Projects that declare `ops.adapter: vps` use the shared manifest-driven lifecycle described above. These are separate opt-in paths; generic lifecycle commands do not act as aliases for an arbitrary project menu.
+Projects that declare `ops.adapter: vps` use the shared manifest-driven lifecycle described above. An optional `ops.menu_actions` provider adds project-owned operations to that menu without changing shared defaults; OPS validates the provider ID, resolves a fixed executable, bounds its JSON protocol, and requires confirmation for declared mutations. `ops.native_menu` remains a full replacement for projects that intentionally own the entire workflow and cannot be combined with `ops.menu_actions`. Generic lifecycle commands never act as aliases for an arbitrary native menu.
 
 ## Example target profile shape
 
