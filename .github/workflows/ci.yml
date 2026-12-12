@@ -44,3 +44,17 @@ jobs:
           fi
       - name: Build and test
         run: task ci
+
+  windows-dpapi:
+    name: Windows DPAPI CurrentUser tests
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run DPAPI CurrentUser tests
+        run: go test ./project -run 'TestWindows(SystemKeyringUsesDPAPICurrentUserStore|DPAPICurrentUserProtectRoundTripAndRejectTampering)$' -count=1

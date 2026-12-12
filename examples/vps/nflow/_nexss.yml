@@ -7,24 +7,18 @@ ops:
   version: 1
   adapter: vps
   setup:
-    providers:
-      - id: database
-        name: PostgreSQL documentation
-        url: https://www.postgresql.org/docs/
-      - id: redis
-        name: Redis ACL documentation
-        url: https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/
-      - id: turnstile
-        name: Cloudflare Turnstile dashboard
-        url: https://dash.cloudflare.com/?to=/:account/turnstile
+    catalog:
+      cache:
+        - redis
+      database:
+        - postgresql
+      email:
+        - smtp
+      observability:
+        - openobserve
+      security:
+        - turnstile
     settings:
-      - id: DATABASE_URL
-        label: PostgreSQL connection string
-        description: Existing PostgreSQL database connection. OPS makes a verified custom-format snapshot before code changes; it never restores the database automatically.
-        type: string
-        required: true
-        secret: true
-        provider: database
       - id: REDIS_ADMIN
         label: Redis provisioning credential
         description: Target administrator credential used only to provision the project's restricted Redis ACL account.
@@ -43,16 +37,6 @@ ops:
         type: boolean
         required: false
         default: "true"
-      - id: AUTH_TURNSTILE_SECRET_KEY
-        label: Turnstile server secret key
-        description: Required only while Turnstile protection is enabled.
-        type: string
-        required: false
-        secret: true
-        provider: turnstile
-        required_when:
-          setting: AUTH_TURNSTILE_ENABLED
-          equals: "true"
       - id: AUTH_TURNSTILE_HOSTNAME
         label: Turnstile hostname
         description: Hostname authorized for the server-side Turnstile verification; required only while enabled.
@@ -74,39 +58,18 @@ ops:
         type: string
         required: true
         secret: true
-      - id: AUTH_SMTP_HOST
-        label: SMTP host
-        type: string
-        required: true
-      - id: AUTH_SMTP_PORT
-        label: SMTP port
-        type: integer
-        required: true
-      - id: AUTH_SMTP_USERNAME
-        label: SMTP username
-        type: string
-        required: true
-        secret: true
-      - id: AUTH_SMTP_PASSWORD
-        label: SMTP password
-        type: string
-        required: true
-        secret: true
       - id: AUTH_SMTP_FROM
         label: SMTP sender address
         type: email
         required: true
+        provider: smtp
+
       - id: AUTH_SMTP_TLS_MODE
         label: SMTP TLS mode
         description: Use starttls or implicit.
         type: string
         required: true
-      - id: OTEL_AUTH
-        label: OpenObserve auth header
-        description: Optional collector authorization header stored in the target-profile keyring.
-        type: string
-        required: false
-        secret: true
+        provider: smtp
 
   development:
     setup:
@@ -128,14 +91,12 @@ ops:
       kind: systemd
       environment_file_link: .env
     environment:
-      - name: DATABASE_URL
-        setting: DATABASE_URL
       - name: AUTH_PUBLIC_ORIGIN
         setting: AUTH_PUBLIC_ORIGIN
       - name: AUTH_TURNSTILE_ENABLED
         setting: AUTH_TURNSTILE_ENABLED
       - name: AUTH_TURNSTILE_SECRET_KEY
-        setting: AUTH_TURNSTILE_SECRET_KEY
+        setting: TURNSTILE_SECRET_KEY
       - name: AUTH_TURNSTILE_HOSTNAME
         setting: AUTH_TURNSTILE_HOSTNAME
       - name: AUTH_MFA_PEPPER
@@ -143,13 +104,13 @@ ops:
       - name: AUTH_RATE_LIMIT_HMAC_KEY
         setting: AUTH_RATE_LIMIT_HMAC_KEY
       - name: AUTH_SMTP_HOST
-        setting: AUTH_SMTP_HOST
+        setting: SMTP_HOST
       - name: AUTH_SMTP_PORT
-        setting: AUTH_SMTP_PORT
+        setting: SMTP_PORT
       - name: AUTH_SMTP_USERNAME
-        setting: AUTH_SMTP_USERNAME
+        setting: SMTP_USER
       - name: AUTH_SMTP_PASSWORD
-        setting: AUTH_SMTP_PASSWORD
+        setting: SMTP_PASS
       - name: AUTH_SMTP_FROM
         setting: AUTH_SMTP_FROM
       - name: AUTH_SMTP_TLS_MODE

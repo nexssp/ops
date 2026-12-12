@@ -24,6 +24,7 @@ import (
 const (
 	maxDeploymentArtifactBytes = 256 << 20
 	maxDeploymentArtifactFiles = 100000
+	defaultSSHCommandTimeout   = 30 * time.Minute
 )
 
 const remoteEnvironmentBootstrap = `set -eu
@@ -75,168 +76,28 @@ mv -T -- "$temporary" "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME"
 trap - EXIT
 `
 
-var safeReleaseIDPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$`)
+var safeReleaseIDPattern = regexp.MustCompile(`^(?:[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}|[0-9a-f]{40,64})$`)
 
 // VPSReleaseDriver activates immutable code releases over strict-host-key SSH.
 // Remote paths and service names come only from a validated private profile.
 type VPSReleaseDriver struct {
-	SSHPath        string
-	HTTPClient     *http.Client
-	Now            func() time.Time
-	PollInterval   time.Duration
-	HealthAttempts int
+	SSHPath           string
+	SSHCommandTimeout time.Duration // <= 0 uses defaultSSHCommandTimeout
+	HTTPClient        *http.Client
+	Now               func() time.Time
+	PollInterval      time.Duration
+	HealthAttempts    int
 }
 
 func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values, buildValues map[string]string) error {
-	deployment := project.Manifest.OPS.Deployment
-	if deployment == nil {
-		return fmt.Errorf("deployment manifest is missing")
-	}
-	if err := driver.runBuild(ctx, project, deployment.Build, buildValues); err != nil {
-		return err
-	}
-	if deployment.Runtime.EnvironmentFileLink != "" && binding.EnvironmentFile == "" {
-		return fmt.Errorf("target profile must configure an external environment_file for the declared runtime link")
-	}
-	if deployment.Runtime.EnvironmentFileLink != "" && len(values) == 0 {
-		program := "set -eu; if [ -L " + shellQuote(binding.EnvironmentFile) + " ] || [ ! -f " + shellQuote(binding.EnvironmentFile) + " ]; then exit 2; fi"
-		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
-			return fmt.Errorf("declared external environment file must already exist when no runtime values are configured")
-		}
-	}
-	artifact, err := packageArtifact(project.Dir, deployment.Artifact)
+	releaseID, err := driver.Build(ctx, project, buildValues)
 	if err != nil {
 		return err
 	}
-	defer clear(artifact)
-	releaseID, err := driver.newReleaseID()
-	if err != nil {
-		return fmt.Errorf("create release identifier")
+	if err := driver.Upload(ctx, project, profile, binding, releaseID); err != nil {
+		return err
 	}
-	root := binding.Root
-	releasePath := path.Join(root, "releases", releaseID)
-	currentPath := path.Join(root, "current")
-	previousPath := path.Join(root, "previous")
-	environmentBackup := ""
-	if binding.EnvironmentFile == "" && len(values) > 0 {
-		return fmt.Errorf("target profile must configure an external environment_file for declared runtime values")
-	}
-	if len(values) > 0 {
-		environment, err := environmentFile(values)
-		if err != nil {
-			return err
-		}
-		defer clear(environment)
-		environmentBackup = binding.EnvironmentFile + ".ops-previous-" + releaseID
-		if err := driver.installEnvironment(ctx, profile.SSH, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, environment); err != nil {
-			return AdapterError{Code: "recovery_failed"}
-		}
-	}
-
-	archiveCommand := "set -eu; umask 077; mkdir -p -- " + shellQuote(releasePath) + "; tar -xzf - -C " + shellQuote(releasePath)
-	if err := driver.runRemoteScript(ctx, profile.SSH, archiveCommand, nil, artifact); err != nil {
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
-		}
-		return fmt.Errorf("upload release artifact to target")
-	}
-	if deployment.Runtime.EnvironmentFileLink != "" {
-		linkPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.EnvironmentFileLink))
-		program := "set -eu; test ! -e " + shellQuote(linkPath) + " && test ! -L " + shellQuote(linkPath) + "; mkdir -p -- " + shellQuote(path.Dir(linkPath)) + "; ln -s -- " + shellQuote(binding.EnvironmentFile) + " " + shellQuote(linkPath)
-		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
-			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
-			}
-			return fmt.Errorf("link external environment file into release")
-		}
-	}
-	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
-	if err != nil {
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
-		}
-		return fmt.Errorf("inspect current code release")
-	}
-	if oldCurrent != "" && !pathWithinReleaseRoot(root, oldCurrent) {
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
-		}
-		return fmt.Errorf("current release pointer is outside the configured releases directory")
-	}
-	if hasConfiguredBackup(deployment) {
-		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "deploy", releaseID, releasePath); err != nil {
-			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
-			}
-			return fmt.Errorf("pre-deploy backup failed; code and environment were not activated")
-		}
-	}
-
-	for _, hook := range deployment.Hooks.BeforeActivate {
-		workdir := path.Join(releasePath, filepath.ToSlash(hook.Dir))
-		if hook.Dir == "" {
-			workdir = releasePath
-		}
-		if err := driver.runRemoteCommand(ctx, profile.SSH, hook.Run, workdir, values, nil); err != nil {
-			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
-			}
-			return fmt.Errorf("deployment pre-activation hook failed")
-		}
-	}
-
-	if err := driver.setCurrent(ctx, profile.SSH, currentPath, releasePath); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("activate code release")
-	}
-	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("restart project service after activation")
-	}
-	if err := driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("project health check did not pass after activation")
-	}
-	if oldCurrent != "" {
-		if err := driver.setCurrent(ctx, profile.SSH, previousPath, oldCurrent); err != nil {
-			if environmentBackup != "" {
-				if cleanupErr := driver.removeRemote(ctx, profile.SSH, environmentBackup); cleanupErr != nil {
-					return AdapterError{Code: "cleanup_failed"}
-				}
-			}
-			return AdapterError{Code: "active_release_pointer_warning"}
-		}
-	}
-	if environmentBackup != "" {
-		if cleanupErr := driver.removeRemote(ctx, profile.SSH, environmentBackup); cleanupErr != nil {
-			return AdapterError{Code: "cleanup_failed"}
-		}
-	}
-	return nil
+	return driver.Activate(ctx, project, profile, binding, values, releaseID)
 }
 
 func (driver *VPSReleaseDriver) Backup(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string) error {
@@ -257,6 +118,11 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 	if deployment == nil || binding.EnvironmentFile == "" {
 		return fmt.Errorf("an external runtime environment file is not configured")
 	}
+	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
+		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+			return fmt.Errorf("site-user systemd manager or service is unavailable")
+		}
+	}
 	if len(values) == 0 {
 		return fmt.Errorf("no runtime environment values are configured; the existing file was left unchanged")
 	}
@@ -276,7 +142,7 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 		return fmt.Errorf("install external runtime environment update")
 	}
 	if err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err == nil {
-		err = driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL)
+		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
 		if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, previous); restoreErr != nil {
@@ -285,7 +151,7 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 		if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
 			return AdapterError{Code: "recovery_failed"}
 		}
-		if restoreErr := driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
+		if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
 			return AdapterError{Code: "recovery_failed"}
 		}
 		return fmt.Errorf("environment update failed health verification; previous environment was restored")
@@ -300,6 +166,11 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 	if deployment == nil || binding.EnvironmentFile == "" {
 		return fmt.Errorf("an external runtime environment file is not configured")
 	}
+	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
+		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+			return fmt.Errorf("site-user systemd manager or service is unavailable")
+		}
+	}
 	id, err := driver.newReleaseID()
 	if err != nil {
 		return fmt.Errorf("create environment undo identifier")
@@ -311,7 +182,7 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 		return fmt.Errorf("previous environment snapshot is unavailable or unsafe")
 	}
 	if err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err == nil {
-		err = driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL)
+		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
 		if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, currentBackup); restoreErr != nil {
@@ -320,7 +191,7 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 		if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
 			return AdapterError{Code: "recovery_failed"}
 		}
-		if restoreErr := driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
+		if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
 			return AdapterError{Code: "recovery_failed"}
 		}
 		if cleanupErr := driver.removeRemote(ctx, profile.SSH, currentBackup); cleanupErr != nil {
@@ -418,6 +289,11 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	if deployment == nil {
 		return fmt.Errorf("deployment manifest is missing")
 	}
+	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
+		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+			return fmt.Errorf("site-user systemd manager or service is unavailable")
+		}
+	}
 	root := binding.Root
 	currentPath := path.Join(root, "current")
 	previousPath := path.Join(root, "previous")
@@ -445,19 +321,19 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 		}
 	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, previous); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, current, "", false); recoveryErr != nil {
+		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, "", false); recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("activate previous code release")
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, current, "", false); recoveryErr != nil {
+		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, "", false); recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("restart project service after code rollback")
 	}
-	if err := driver.waitHealth(ctx, deployment.Health, binding.HealthBaseURL); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, binding, currentPath, current, "", false); recoveryErr != nil {
+	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
+		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, "", false); recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("project health check did not pass after code rollback")
@@ -567,6 +443,11 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 	included := 0
 	entries := 0
 	var includedBytes int64
+	executableFiles := make(map[string]struct{}, len(spec.ExecutableFiles))
+	executableFilesSeen := make(map[string]struct{}, len(spec.ExecutableFiles))
+	for _, executable := range spec.ExecutableFiles {
+		executableFiles[filepath.ToSlash(executable)] = struct{}{}
+	}
 	err = filepath.WalkDir(root, func(filePath string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -638,6 +519,13 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		header.ModTime = time.Time{}
 		header.AccessTime, header.ChangeTime = time.Time{}, time.Time{}
 		header.Mode &= 0o777
+		if _, executable := executableFiles[relative]; executable {
+			if info.IsDir() {
+				return fmt.Errorf("declared executable artifact path is a directory")
+			}
+			header.Mode = 0o755
+			executableFilesSeen[relative] = struct{}{}
+		}
 		if err := writer.WriteHeader(header); err != nil {
 			if file != nil {
 				_ = file.Close()
@@ -662,6 +550,14 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		included++
 		return nil
 	})
+	if err == nil && len(executableFilesSeen) != len(executableFiles) {
+		for executable := range executableFiles {
+			if _, exists := executableFilesSeen[executable]; !exists {
+				err = fmt.Errorf("declared executable artifact path %q was not included", executable)
+				break
+			}
+		}
+	}
 	if err == nil && included == 0 {
 		err = fmt.Errorf("artifact directory contains no regular files")
 	}
@@ -768,6 +664,7 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 		"-T", "-p", fmt.Sprint(sshConfig.Port),
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
+		"-o", "GlobalKnownHostsFile=none",
 		"-o", "ConnectTimeout=15",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=2",
@@ -775,9 +672,11 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	if sshConfig.IdentityFile != "" {
 		arguments = append(arguments, "-i", sshConfig.IdentityFile, "-o", "IdentitiesOnly=yes")
 	}
-	if sshConfig.KnownHostsFile != "" {
-		arguments = append(arguments, "-o", "UserKnownHostsFile="+sshConfig.KnownHostsFile)
+	knownHostsFile, err := effectiveKnownHostsPath(sshConfig)
+	if err != nil {
+		return nil, err
 	}
+	arguments = append(arguments, "-o", "UserKnownHostsFile="+knownHostsFile)
 	host := sshConfig.Host
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"
@@ -785,7 +684,13 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	destination := sshConfig.User + "@" + host
 	remoteCommand := "sh -c " + shellQuote(remoteEnvironmentBootstrap) + " sh sh -c " + shellQuote(program)
 	arguments = append(arguments, destination, remoteCommand)
-	command := exec.CommandContext(ctx, sshPath, arguments...)
+	timeout := driver.SSHCommandTimeout
+	if timeout <= 0 {
+		timeout = defaultSSHCommandTimeout
+	}
+	commandContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	command := exec.CommandContext(commandContext, sshPath, arguments...)
 	input, err := encodeRemoteEnvironment(environment, trailingInput)
 	if err != nil {
 		return nil, err
@@ -800,8 +705,8 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	}
 	command.Stderr = io.Discard
 	if err := command.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if commandContext.Err() != nil {
+			return nil, commandContext.Err()
 		}
 		return nil, fmt.Errorf("strict-host SSH command failed")
 	}
@@ -872,7 +777,7 @@ func (driver *VPSReleaseDriver) abortUnactivated(ctx context.Context, sshConfig 
 	return nil
 }
 
-func (driver *VPSReleaseDriver) recoverRuntime(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, binding VPSProjectTarget, currentPath, oldCurrent, environmentBackup string, restoreEnvironment bool) (bool, error) {
+func (driver *VPSReleaseDriver) recoverRuntime(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, health HealthCheckSpec, binding VPSProjectTarget, currentPath, oldCurrent, environmentBackup string, restoreEnvironment bool) (bool, error) {
 	failed := false
 	if restoreEnvironment && environmentBackup != "" {
 		if err := driver.restoreEnvironment(ctx, sshConfig, binding.EnvironmentFile, environmentBackup); err != nil {
@@ -885,6 +790,10 @@ func (driver *VPSReleaseDriver) recoverRuntime(ctx context.Context, sshConfig VP
 	}
 	if err := driver.restartRuntime(ctx, sshConfig, runtime, binding.Service); err != nil {
 		failed = true
+	} else if health.Path != "" {
+		if err := driver.waitRuntimeHealth(ctx, sshConfig, health, binding.HealthBaseURL); err != nil {
+			failed = true
+		}
 	}
 	if failed {
 		return pointerRestored, AdapterError{Code: "recovery_failed"}
@@ -899,11 +808,23 @@ func (driver *VPSReleaseDriver) removeRemote(ctx context.Context, sshConfig VPSS
 	return driver.runRemoteScript(ctx, sshConfig, "rm -rf -- "+shellQuote(target), nil, nil)
 }
 
-func (driver *VPSReleaseDriver) restartService(ctx context.Context, sshConfig VPSSSHConfig, service string) error {
+func (driver *VPSReleaseDriver) checkUserService(ctx context.Context, sshConfig VPSSSHConfig, service string) error {
 	if service == "" {
 		return fmt.Errorf("systemd service binding is missing")
 	}
-	return driver.runRemoteScript(ctx, sshConfig, "sudo -n systemctl restart -- "+shellQuote(service), nil, nil)
+	program := "set -eu; state=$(systemctl --user show --property=LoadState --value -- " + shellQuote(service) + "); [ \"$state\" = loaded ]"
+	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
+}
+
+func (driver *VPSReleaseDriver) restartService(ctx context.Context, sshConfig VPSSSHConfig, service, scope string) error {
+	if service == "" {
+		return fmt.Errorf("systemd service binding is missing")
+	}
+	command := "sudo -n systemctl restart -- " + shellQuote(service)
+	if scope == "user" {
+		command = "systemctl --user restart -- " + shellQuote(service)
+	}
+	return driver.runRemoteScript(ctx, sshConfig, command, nil, nil)
 }
 
 func (driver *VPSReleaseDriver) restartRuntime(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, service string) error {
@@ -913,7 +834,44 @@ func (driver *VPSReleaseDriver) restartRuntime(ctx context.Context, sshConfig VP
 	if runtime.Kind != "systemd" {
 		return fmt.Errorf("unsupported runtime type")
 	}
-	return driver.restartService(ctx, sshConfig, service)
+	return driver.restartService(ctx, sshConfig, service, runtime.SystemdScope)
+}
+
+func (driver *VPSReleaseDriver) waitRuntimeHealth(ctx context.Context, sshConfig VPSSSHConfig, health HealthCheckSpec, baseURL string) error {
+	if health.RunFrom != "target" {
+		return driver.waitHealth(ctx, health, baseURL)
+	}
+	if baseURL == "" {
+		return fmt.Errorf("health endpoint is not configured in the private target profile")
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		return fmt.Errorf("invalid health base URL")
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + health.Path
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	endpoint := parsed.String()
+	attempts := driver.HealthAttempts
+	if attempts <= 0 {
+		attempts = 20
+	}
+	interval := driver.PollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	intervalSeconds := int(interval / time.Second)
+	if intervalSeconds < 1 {
+		intervalSeconds = 1
+	}
+	program := "set -eu; attempt=0; while [ \"$attempt\" -lt " + fmt.Sprint(attempts) + " ]; do " +
+		"status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time " + fmt.Sprint(health.TimeoutSeconds) + " " + shellQuote(endpoint) + ") || status=000; " +
+		"case \"$status\" in 2??) exit 0 ;; esac; " +
+		"attempt=$((attempt + 1)); if [ \"$attempt\" -lt " + fmt.Sprint(attempts) + " ]; then sleep " + fmt.Sprint(intervalSeconds) + "; fi; done; exit 1"
+	if err := driver.runRemoteScript(ctx, sshConfig, program, nil, nil); err != nil {
+		return fmt.Errorf("target-side health probe did not pass")
+	}
+	return nil
 }
 
 func (driver *VPSReleaseDriver) waitHealth(ctx context.Context, health HealthCheckSpec, baseURL string) error {

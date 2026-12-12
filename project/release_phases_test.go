@@ -1,0 +1,262 @@
+package project
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReleasePhaseScriptsAreValidShellAndKeepPrivateStaging(t *testing.T) {
+	checksum := sha256.Sum256([]byte("archive"))
+	digest := hex.EncodeToString(checksum[:])
+	scripts := map[string]string{
+		"prepare":  prepareUploadedReleaseScript("/srv/apps/demo", "20261212T180000Z-abcdefgh", digest),
+		"state":    uploadStateScript("/srv/apps/demo", "/srv/apps/demo/incoming/id", "/srv/apps/demo/incoming/id/release.tar.gz", "/srv/apps/demo/incoming/id/release.tar.gz.partial", "/srv/apps/demo/incoming/id/release.tar.gz.sha256", digest),
+		"prefix":   uploadPrefixScript("/srv/apps/demo/incoming/id/release.tar.gz.partial", 3, digest),
+		"chunk":    uploadChunkScript("/srv/apps/demo/incoming/id", "/srv/apps/demo/incoming/id/release.tar.gz.partial", 0, 7),
+		"finalize": finalizeUploadScript("/srv/apps/demo/incoming/id/release.tar.gz", "/srv/apps/demo/incoming/id/release.tar.gz.partial", "/srv/apps/demo/incoming/id/release.tar.gz.sha256", 7, digest),
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("POSIX sh is unavailable for generated-script syntax checks")
+	}
+	for name, script := range scripts {
+		t.Run(name, func(t *testing.T) {
+			if strings.Contains(script, "\n+") || strings.Contains(script, "+trap") {
+				t.Fatalf("generated script contains a patch marker: %q", script)
+			}
+			command := exec.Command(sh, "-n")
+			command.Stdin = strings.NewReader(script)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("generated script is invalid shell: %v: %s", err, output)
+			}
+		})
+	}
+	if !strings.Contains(scripts["prepare"], "umask 077") || !strings.Contains(scripts["prepare"], "mktemp -d") || !strings.Contains(scripts["prepare"], "mv -T") {
+		t.Fatal("release preparation must use private staging and atomic promotion")
+	}
+	if !strings.Contains(scripts["state"], "chmod 0700 -- \"$incoming\"") {
+		t.Fatal("existing incoming directories must be restricted to the owner")
+	}
+}
+
+func TestUploadPrefixScriptVerifiesPartialContents(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("POSIX sh is unavailable for generated-script checks")
+	}
+	partialPath := filepath.Join(t.TempDir(), "release.partial")
+	contents := []byte("verified-prefix")
+	if err := os.WriteFile(partialPath, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prefix := contents
+	digest := sha256.Sum256(prefix)
+	run := func(wantDigest string) error {
+		command := exec.Command(sh, "-c", uploadPrefixScript(partialPath, int64(len(prefix)), wantDigest))
+		return command.Run()
+	}
+	if err := run(hex.EncodeToString(digest[:])); err != nil {
+		t.Fatalf("valid partial prefix was rejected: %v", err)
+	}
+	if err := run(strings.Repeat("0", sha256.Size*2)); err == nil {
+		t.Fatal("partial prefix with a different checksum was accepted")
+	}
+}
+
+func TestRemoteBootstrapPreservesTrailingBinaryUploadInput(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("POSIX sh is unavailable for remote bootstrap stream test")
+	}
+	payload := []byte{0x00, 0x01, '\n', 0xff, 'x'}
+	input, err := encodeRemoteEnvironment(nil, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(sh, "-c", remoteEnvironmentBootstrap, "sh", "sh", "-c", "cat")
+	command.Stdin = bytes.NewReader(input)
+	got, err := command.Output()
+	if err != nil {
+		t.Fatalf("remote bootstrap failed to pass the upload stream through: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("remote bootstrap payload = %v, want %v", got, payload)
+	}
+}
+
+func TestPrepareUploadedReleaseScriptBindsExistingAndNewDirectoriesToDigest(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("POSIX sh is unavailable for generated-script checks")
+	}
+	archive := makeReleaseArchiveForTest(t)
+	digestBytes := sha256.Sum256(archive)
+	digest := hex.EncodeToString(digestBytes[:])
+	releaseID := "20261212T180000Z-abcdefgh"
+
+	prepareRoot := func(root string, existing bool) string {
+		t.Helper()
+		incoming := filepath.Join(root, "incoming", releaseID)
+		releases := filepath.Join(root, "releases")
+		if err := os.MkdirAll(incoming, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(releases, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		archivePath := filepath.Join(incoming, "release.tar.gz")
+		if err := os.WriteFile(archivePath, archive, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(archivePath+".sha256", []byte(digest+"  release.tar.gz\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(releases, releaseID)
+		if existing {
+			if err := os.Mkdir(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return target
+	}
+	run := func(root string) error {
+		command := exec.Command(sh, "-c", prepareUploadedReleaseScript(root, releaseID, digest))
+		return command.Run()
+	}
+
+	root := t.TempDir()
+	target := prepareRoot(root, true)
+	if err := run(root); err == nil {
+		t.Fatal("existing release directory without an OPS digest marker was reused")
+	}
+	marker := filepath.Join(target, ".nexss-ops-release.sha256")
+	if err := os.WriteFile(marker, []byte(strings.Repeat("0", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(root); err == nil {
+		t.Fatal("existing release directory with a different digest marker was reused")
+	}
+	if err := os.WriteFile(marker, []byte(digest+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(root); err != nil {
+		t.Fatalf("existing release directory with matching digest was rejected: %v", err)
+	}
+
+	newRoot := t.TempDir()
+	newTarget := prepareRoot(newRoot, false)
+	if err := run(newRoot); err != nil {
+		t.Fatalf("new release directory did not extract: %v", err)
+	}
+	createdMarker, err := os.ReadFile(filepath.Join(newTarget, ".nexss-ops-release.sha256"))
+	if err != nil {
+		t.Fatalf("read created release marker: %v", err)
+	}
+	if string(createdMarker) != digest+"\n" {
+		t.Fatalf("created release marker = %q, want local digest", createdMarker)
+	}
+}
+
+func makeReleaseArchiveForTest(t *testing.T) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	gzipWriter := gzip.NewWriter(&buffer)
+	tarWriter := tar.NewWriter(gzipWriter)
+	payload := []byte("verified application")
+	if err := tarWriter.WriteHeader(&tar.Header{Name: "app", Mode: 0o600, Size: int64(len(payload)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarWriter.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(nil), buffer.Bytes()...)
+}
+
+func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	if err := os.MkdirAll(filepath.Join(project.Dir, "cmd", "app"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project.Dir, "go.mod"), []byte("module example.test/release\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project.Dir, "cmd", "app", "main.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project.Dir, "known_hosts"), []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	deployment := project.Manifest.OPS.Deployment
+	deployment.Runtime = RuntimeSpec{Kind: "static"}
+	deployment.Environment = nil
+	deployment.Hooks = LifecycleHooks{}
+	deployment.Observability = OpenObserveSpec{}
+	deployment.RedisACL = nil
+	deployment.Health.RunFrom = "controller"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	root := filepath.Join(project.Dir, "remote")
+	profile := VPSProfile{
+		SSH:      VPSSSHConfig{Host: "localhost", User: "tester", Port: 22, KnownHostsFile: filepath.Join(project.Dir, "known_hosts")},
+		Projects: map[string]VPSProjectTarget{"project-example": {Root: root, HealthBaseURL: server.URL}},
+	}
+	profile.profileName = "test-profile"
+	binding := profile.Projects["project-example"]
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t), HTTPClient: server.Client(), HealthAttempts: 1, PollInterval: time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	releaseID, err := driver.Build(ctx, project, nil)
+	if err != nil {
+		t.Fatalf("Build() error = %v", err)
+	}
+	if err := driver.Upload(ctx, project, profile, binding, releaseID); err != nil {
+		t.Fatalf("Upload(%q) error = %v", releaseID, err)
+	}
+	if err := driver.Activate(ctx, project, profile, binding, nil, releaseID); err != nil {
+		t.Fatalf("Activate(%q) error = %v", releaseID, err)
+	}
+	current, err := os.Readlink(filepath.Join(root, "current"))
+	if err != nil {
+		t.Fatalf("read current release symlink: %v", err)
+	}
+	if current != filepath.Join(root, "releases", releaseID) {
+		t.Fatalf("current release = %q, want %q", current, filepath.Join(root, "releases", releaseID))
+	}
+	if _, err := os.Stat(filepath.Join(current, "app")); err != nil {
+		t.Fatalf("activated app artifact is missing: %v", err)
+	}
+	marker, err := os.ReadFile(filepath.Join(current, ".nexss-ops-release.sha256"))
+	if err != nil {
+		t.Fatalf("read activated release checksum marker: %v", err)
+	}
+	artifact, err := loadBuiltArtifact(project, releaseID)
+	if err != nil {
+		t.Fatalf("load built artifact for checksum check: %v", err)
+	}
+	digest := sha256.Sum256(artifact)
+	clear(artifact)
+	if string(marker) != hex.EncodeToString(digest[:])+"\n" {
+		t.Fatalf("activated release marker = %q, want local archive SHA-256", marker)
+	}
+}

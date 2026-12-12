@@ -21,13 +21,43 @@ func TestRunSetupExitNeverApplies(t *testing.T) {
 	}
 }
 
+func TestRunSetupShowsProviderTypesAndSettingsStorage(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Catalog["login"] = []string{"google"}
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "PUBLIC_URL", Label: "Service URL", Type: SettingURL, Provider: "google"},
+	)
+	project := testProjectContext(t, manifest)
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	message := strings.Join(ui.messages, "\n")
+	for _, want := range []string{"login / google-oauth / Google", "Ordinary settings file (readable JSON, mode 0600)", "Secret settings are stored separately in the OS credential service"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("setup output missing %q: %s", want, message)
+		}
+	}
+}
+
+func TestSetupSettingLabelIncludesProviderTypeAndCategory(t *testing.T) {
+	setting := Setting{Label: "API key", Provider: "openai_compatible_1"}
+	providers := map[string]Provider{
+		"openai_compatible_1": {ID: "openai_compatible_1", Name: "OpenAI-compatible endpoint (instance 1)", Category: "ai", Type: "openai-compatible"},
+	}
+	if got, want := setupSettingLabel(setting, providers), "ai / openai-compatible / OpenAI-compatible endpoint (instance 1) — API key"; got != want {
+		t.Fatalf("setupSettingLabel() = %q, want %q", got, want)
+	}
+}
+
 func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{
 		{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}},
 		{{ID: "DATABASE_URL", Status: CheckReady, Required: true}},
 	}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 2}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{2, 1, 1, 3}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -46,7 +76,7 @@ func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
 func TestRunSetupDeclinedConfirmationDoesNotApply(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 2, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{2, 1, 1, 3, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -58,10 +88,11 @@ func TestRunSetupDeclinedConfirmationDoesNotApply(t *testing.T) {
 
 func TestRunSetupClearsOptionalValueExplicitly(t *testing.T) {
 	manifest := validManifest()
+	manifest.OPS.Setup.Catalog = nil
 	manifest.OPS.Setup.Settings = []Setting{{ID: "DATA_DIR", Label: "Data directory", Type: SettingString}}
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{}, {}}}
-	ui := &fakeSetupUI{selects: []int{1, 3, 2}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 3, 2}, confirms: []bool{true}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -180,7 +211,7 @@ func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 		readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}},
 		callErrors:     map[AdapterAction]error{AdapterConfigure: AdapterError{Code: "apply_partial"}},
 	}
-	ui := &fakeSetupUI{selects: []int{1, 1, 2}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{2, 1, 1, 3}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
 
 	err := RunSetup(context.Background(), project, client, ui)
 	if err == nil || !strings.Contains(err.Error(), "recovery guidance") {
@@ -188,6 +219,21 @@ func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 	}
 	if strings.Contains(err.Error()+strings.Join(ui.messages, "\n"), "secret-do-not-print") {
 		t.Fatal("partial apply error or UI output leaked a value")
+	}
+}
+
+func TestRunSetupSeparatesOrdinaryAndSecretEditCategories(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{ID: "PUBLIC_URL", Label: "Service URL", Type: SettingURL})
+	project := testProjectContext(t, manifest)
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	output := strings.Join(ui.menus, "\n")
+	if !strings.Contains(output, "Edit ordinary settings (readable local values)") || !strings.Contains(output, "Edit secrets (OS credential service; values hidden)") {
+		t.Fatalf("setup did not announce distinct setting categories: %s", output)
 	}
 }
 
@@ -221,6 +267,7 @@ type fakeSetupUI struct {
 	prompts     []string
 	confirms    []bool
 	messages    []string
+	menus       []string
 }
 
 func (ui *fakeSetupUI) Interactive() bool      { return ui.interactive }
@@ -229,7 +276,8 @@ func (ui *fakeSetupUI) Success(message string) { ui.messages = append(ui.message
 func (ui *fakeSetupUI) Warn(message string)    { ui.messages = append(ui.messages, message) }
 func (ui *fakeSetupUI) Error(message string)   { ui.messages = append(ui.messages, message) }
 
-func (ui *fakeSetupUI) Select(_ string, _ []string) (int, error) {
+func (ui *fakeSetupUI) Select(title string, options []string) (int, error) {
+	ui.menus = append(ui.menus, title+"\n"+strings.Join(options, "\n"))
 	if len(ui.selects) == 0 {
 		return 0, io.EOF
 	}
@@ -259,7 +307,11 @@ func (ui *fakeSetupUI) Confirm(message string) (bool, error) {
 
 func testProjectContext(t *testing.T, manifest Manifest) ProjectContext {
 	t.Helper()
-	return ProjectContext{Dir: t.TempDir(), Manifest: manifest}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	return ProjectContext{Dir: t.TempDir(), Manifest: normalized}
 }
 
 func actions(requests []AdapterRequest) []AdapterAction {

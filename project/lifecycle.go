@@ -130,8 +130,8 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 		options := make([]string, 0, 10)
 		actions := make([]string, 0, 9)
 		if isVPS {
-			options = append(options, "Configure private VPS target profile")
-			actions = append(actions, "target")
+			options = append(options, "Configure private VPS target profile", "Trust VPS SSH host key after fingerprint comparison")
+			actions = append(actions, "target", "target:trust-host-key")
 		}
 		if project.Manifest.OPS.Development != nil {
 			options = append(options, "Prepare local development environment", "Start local development")
@@ -144,11 +144,19 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 		}
 		options = append(options, "Set up project secrets and settings", "Deploy a new code release")
 		actions = append(actions, "setup", "deploy")
+		if _, supportsStagedActivation := client.(StagedReleaseClient); supportsStagedActivation {
+			options = append(options, "Activate a selected staged release")
+			actions = append(actions, "activate:staged")
+		}
 		if deployment == nil || hasConfiguredBackup(deployment) {
 			options = append(options, "Run configured backup")
 			actions = append(actions, "backup")
 		}
-		options = append(options, "Roll back the previous code release (data unchanged)", "Exit")
+		if _, supportsReleaseManagement := client.(ReleaseManagementClient); supportsReleaseManagement {
+			options = append(options, "List code releases", "Clean up old inactive releases")
+			actions = append(actions, "releases:list", "releases:cleanup")
+		}
+		options = append(options, "Select an installed retained code release to roll back to (data unchanged)", "Exit")
 		actions = append(actions, "rollback", "exit")
 		choice, err := ui.Select("Project lifecycle — "+project.Manifest.Project.Name, options)
 		if errors.Is(err, io.EOF) || choice == 0 && err == nil {
@@ -167,6 +175,12 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 			}
 			continue
 		}
+		if action == "target:trust-host-key" {
+			if operationErr := RunProjectHostKeyTrust(ctx, project, "", ui); operationErr != nil {
+				ui.Error(operationErr.Error())
+			}
+			continue
+		}
 		var operationErr error
 		switch action {
 		case "dev:setup":
@@ -177,10 +191,16 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 			operationErr = RunSetup(ctx, project, client, ui)
 		case "deploy":
 			operationErr = RunDeploy(ctx, project, client, ui)
+		case "activate:staged":
+			operationErr = RunActivateStaged(ctx, project, client, ui)
 		case "backup":
 			operationErr = RunBackup(ctx, project, client, ui)
+		case "releases:list":
+			operationErr = RunReleaseList(ctx, project, client, ui)
+		case "releases:cleanup":
+			operationErr = RunReleaseCleanup(ctx, project, client, ui)
 		case "rollback":
-			operationErr = RunRollback(ctx, project, client, ui)
+			operationErr = RunRollbackToRelease(ctx, project, client, ui)
 		case "env:update":
 			operationErr = RunEnvironmentUpdate(ctx, project, client, ui)
 		case "env:undo":

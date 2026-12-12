@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"github.com/zalando/go-keyring"
 )
 
 const keyringProbeKey = "__ops_health_check__"
+
+var errSecretNotFound = errors.New("secret not found")
 
 // keyringBackend allows tests to exercise storage semantics without relying on
 // an interactive OS keyring session.
@@ -22,37 +22,46 @@ type keyringBackend interface {
 	Delete(service, user string) error
 }
 
-type systemKeyring struct{}
-
-func (systemKeyring) Get(service, user string) (string, error) {
-	return keyring.Get(service, user)
-}
-
-func (systemKeyring) Set(service, user, password string) error {
-	return keyring.Set(service, user, password)
-}
-
-func (systemKeyring) Delete(service, user string) error {
-	return keyring.Delete(service, user)
-}
-
-// KeyringSecretStore stores secrets in the host's native credential facility.
-// It deliberately has no file-based or plaintext fallback.
+// KeyringSecretStore stores secrets in the platform's native secret facility:
+// OS keyrings on non-Windows platforms and DPAPI CurrentUser on Windows. It
+// deliberately has no plaintext fallback.
 type KeyringSecretStore struct {
 	service string
 	backend keyringBackend
 }
 
-// NewNativeSecretStore constructs a namespaced store and verifies that the
-// platform keyring is available before collecting or applying setup values.
+// NewNativeSecretStore constructs the project settings boundary: secrets use
+// the platform-native secret store, and ordinary values use a separate readable file.
 func NewNativeSecretStore(project ProjectContext) (SecretStore, error) {
-	return newNativeSecretStoreWithBackend(project, systemKeyring{})
+	path, err := DefaultReadableSettingsPath(project)
+	if err != nil {
+		return nil, err
+	}
+	return newNativeSettingsStoreWithBackend(project, newSystemKeyring(), path)
 }
 
-// NewTargetSecretStore constructs a native keyring namespace shared by projects
-// that use the same private VPS target profile. It has no file-based fallback.
+func newNativeSettingsStoreWithBackend(project ProjectContext, backend keyringBackend, readablePath string) (SecretStore, error) {
+	if err := project.Validate(); err != nil {
+		return nil, err
+	}
+	readable, err := NewReadableSettingsStore(readablePath)
+	if err != nil {
+		return nil, err
+	}
+	var secrets SecretStore
+	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, true) {
+		secrets, err = newNativeSecretStoreWithBackend(project, backend)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return newManifestSettingsStore(project.Manifest.OPS.Setup.Settings, secrets, readable)
+}
+
+// NewTargetSecretStore constructs a native secret namespace shared by projects
+// that use the same private VPS target profile. It has no plaintext fallback.
 func NewTargetSecretStore(profile string) (SecretStore, error) {
-	return newTargetSecretStoreWithBackend(profile, systemKeyring{})
+	return newTargetSecretStoreWithBackend(profile, newSystemKeyring())
 }
 
 func newTargetSecretStoreWithBackend(profile string, backend keyringBackend) (SecretStore, error) {
@@ -64,8 +73,8 @@ func newTargetSecretStoreWithBackend(profile string, backend keyringBackend) (Se
 	if err != nil {
 		return nil, err
 	}
-	if _, err := store.backend.Get(service, keyringProbeKey); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		return nil, fmt.Errorf("native OS keyring is unavailable; unlock it or enable the platform credential service: %w", err)
+	if _, err := store.backend.Get(service, keyringProbeKey); err != nil && !errors.Is(err, errSecretNotFound) {
+		return nil, fmt.Errorf("native secret store is unavailable: %w", err)
 	}
 	return store, nil
 }
@@ -77,10 +86,10 @@ func newNativeSecretStoreWithBackend(project ProjectContext, backend keyringBack
 	service := keyringServiceName(project)
 	store, err := newKeyringSecretStore(service, backend)
 	if err != nil {
-		return nil, fmt.Errorf("native OS keyring is unavailable; unlock it or enable the platform credential service: %w", err)
+		return nil, fmt.Errorf("native secret store is unavailable: %w", err)
 	}
-	if _, err := store.backend.Get(service, keyringProbeKey); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		return nil, fmt.Errorf("native OS keyring is unavailable; unlock it or enable the platform credential service: %w", err)
+	if _, err := store.backend.Get(service, keyringProbeKey); err != nil && !errors.Is(err, errSecretNotFound) {
+		return nil, fmt.Errorf("native secret store is unavailable: %w", err)
 	}
 	return store, nil
 }
@@ -103,7 +112,7 @@ func (store *KeyringSecretStore) Get(ctx context.Context, key string) (string, b
 		return "", false, err
 	}
 	value, err := store.backend.Get(store.service, key)
-	if errors.Is(err, keyring.ErrNotFound) {
+	if errors.Is(err, errSecretNotFound) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -135,7 +144,7 @@ func (store *KeyringSecretStore) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := store.backend.Delete(store.service, key); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+	if err := store.backend.Delete(store.service, key); err != nil && !errors.Is(err, errSecretNotFound) {
 		return fmt.Errorf("delete native secret key %q: %w", key, err)
 	}
 	return nil

@@ -44,6 +44,36 @@ func main() {
 			fmt.Fprintf(os.Stderr, "setup: %v\n", err)
 			os.Exit(1)
 		}
+	case "settings":
+		if err := handleProjectSettings(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "settings: %v\n", err)
+			os.Exit(1)
+		}
+	case "status":
+		if err := handleProjectStatus(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "status: %v\n", err)
+			os.Exit(1)
+		}
+	case "build":
+		if err := handleProjectBuild(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "build: %v\n", err)
+			os.Exit(1)
+		}
+	case "upload":
+		if err := handleProjectUpload(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "upload: %v\n", err)
+			os.Exit(1)
+		}
+	case "activate":
+		if err := handleProjectActivate(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "activate: %v\n", err)
+			os.Exit(1)
+		}
+	case "cleanup":
+		if err := handleProjectCleanup(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "cleanup: %v\n", err)
+			os.Exit(1)
+		}
 	case "deploy":
 		if err := handleProjectDeploy(subArgs); err != nil {
 			fmt.Fprintf(os.Stderr, "deploy: %v\n", err)
@@ -54,9 +84,24 @@ func main() {
 			fmt.Fprintf(os.Stderr, "backup: %v\n", err)
 			os.Exit(1)
 		}
+	case "db":
+		if err := handleProjectDatabase(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "db: %v\n", err)
+			os.Exit(1)
+		}
+	case "providers":
+		if err := handleProjectProviders(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "providers: %v\n", err)
+			os.Exit(1)
+		}
 	case "rollback":
 		if err := handleProjectRollback(subArgs); err != nil {
 			fmt.Fprintf(os.Stderr, "rollback: %v\n", err)
+			os.Exit(1)
+		}
+	case "releases":
+		if err := handleProjectReleases(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "releases: %v\n", err)
 			os.Exit(1)
 		}
 	case "env":
@@ -531,13 +576,27 @@ func printHelp() {
                                   Run static AST analysis & contract diagnostics
 	nexssp studio [file.nflow]      Open a local Svelte Studio for a Flow file
 	nexssp ui:studio [--force]      Emit the app-embedded Studio SPA route
-		nexssp setup [--project <folder>] Collect project settings and validate readiness
-		nexssp dev [setup|start] [--project <folder>] Prepare or start local development
-		nexssp deploy [--project <folder>] Gate deployment on readiness and run its adapter
-	nexssp backup [--project <folder>] Run the project's configured backup hook
-	nexssp rollback [--project <folder>] Roll back code only; application data is unchanged
-		nexssp project [--project <folder>] Open the guided or native project menu
-	nexssp target [--project <folder>] Configure a private VPS target profile
+			nexssp setup [--project <folder>] Collect project settings and validate readiness
+			nexssp settings [--project <folder>] Open project settings and readiness
+			nexssp status [--project <folder>] Show readiness checks without changing state
+				nexssp build [--project <folder>] Build a private local release artifact
+				nexssp upload [<release>] [--project <folder>] Resume upload of a built artifact
+					nexssp activate <release> [--project <folder>] Activate a selected uploaded release
+					nexssp dev [setup|start] [--project <folder>] Prepare or start local development
+					nexssp deploy [--project <folder>] For release-capable adapters: build, upload, then activate
+				nexssp backup create|list|download [--project <folder>] Run/list/download verified PostgreSQL snapshots
+					nexssp env <review|edit|import|apply|undo> [--project <folder>] Apply/undo are supported; others remain project-owned
+					nexssp releases list [--project <folder>] List OPS-managed immutable releases
+					nexssp releases cleanup [--project <folder>] Preview candidates and request confirmation
+			nexssp cleanup --preview [--project <folder>] Preview candidates, then request interactive confirmation
+			nexssp rollback [--project <folder>] Roll back code only; application data is unchanged
+				nexssp db <init|update|provision> [--project <folder>] Project-specific; no shared DB hook yet
+				nexssp providers list [--project <folder>] List the embedded OPS provider catalog or selected providers
+				nexssp providers info <category>/<id> Show provider fields from the same embedded catalog
+				nexssp providers <configure|disable> [--project <folder>] Runtime operations remain project-owned
+			nexssp project [--project <folder>] Open the guided or native project menu
+		nexssp target [--project <folder>] Configure a private VPS target profile
+		nexssp target trust-host-key [--project <folder>] Verify and explicitly trust one SSH host key
 	nexssp help                     Show this help
 
 	Scan flags (backend / sdk / actions / analyze):

@@ -1,0 +1,285 @@
+version: 1
+providers:
+  postgresql:
+    name: PostgreSQL
+    purpose: Connect the application to its PostgreSQL database.
+    docs_url: https://www.postgresql.org/docs/
+    category: database
+    type: postgres
+    fields:
+      - name: DATABASE_URL
+        type: string
+        required: true
+        secret: true
+        conditional_notes: Use a connection string for the application's database; OPS does not provision the database automatically.
+      - name: DB_MAX_CONNS
+        type: integer
+        default: "25"
+      - name: DB_MAX_IDLE_CONNS
+        type: integer
+        default: "5"
+      - name: DB_CONN_MAX_IDLE_TIME
+        type: string
+        default: 5m
+      - name: DB_CONN_MAX_LIFETIME
+        type: string
+        default: 30m
+  redis:
+    name: Redis
+    purpose: Provide an optional cache or target-managed Redis ACL connection.
+    docs_url: https://redis.io/docs/latest/
+    category: cache
+    type: redis
+  google:
+    name: Google
+    purpose: Configure Google OAuth client credentials.
+    docs_url: https://developers.google.com/identity
+    category: login
+    type: google-oauth
+    fields:
+      - name: GOOGLE_CLIENT_ID
+        type: string
+        conditional_notes: Set together with GOOGLE_CLIENT_SECRET to enable Google sign-in.
+      - name: GOOGLE_CLIENT_SECRET
+        type: string
+        secret: true
+        conditional_notes: Set together with GOOGLE_CLIENT_ID to enable Google sign-in.
+  github:
+    name: GitHub
+    purpose: Configure GitHub OAuth client credentials.
+    docs_url: https://docs.github.com/en/apps/oauth-apps
+    category: login
+    type: github-oauth
+    fields:
+      - name: GITHUB_CLIENT_ID
+        type: string
+        conditional_notes: Set together with GITHUB_CLIENT_SECRET to enable GitHub sign-in.
+      - name: GITHUB_CLIENT_SECRET
+        type: string
+        secret: true
+        conditional_notes: Set together with GITHUB_CLIENT_ID to enable GitHub sign-in.
+  facebook:
+    name: Facebook
+    purpose: Configure the Facebook application ID used by OAuth sign-in.
+    docs_url: https://developers.facebook.com/docs/facebook-login/
+    category: login
+    type: facebook-oauth
+    fields:
+      - name: FACEBOOK_CLIENT_ID
+        type: string
+  apple:
+    name: Apple
+    purpose: Configure Sign in with Apple credentials.
+    docs_url: https://developer.apple.com/sign-in-with-apple/
+    category: login
+    type: apple-oauth
+    fields:
+      - name: APPLE_CLIENT_ID
+        type: string
+        conditional_notes: Configure together with the Apple team, key, and private-key values; use HTTPS callback URLs.
+      - name: APPLE_TEAM_ID
+        type: string
+      - name: APPLE_KEY_ID
+        type: string
+      - name: APPLE_PRIVATE_KEY_BASE64
+        type: string
+        secret: true
+  stripe:
+    name: Stripe
+    purpose: Configure Stripe API and webhook credentials.
+    docs_url: https://docs.stripe.com/
+    category: payments
+    type: stripe
+    fields:
+      - name: STRIPE_SECRET_KEY
+        type: string
+        secret: true
+        conditional_notes: Set together with STRIPE_WEBHOOK_SECRET when Stripe payments are enabled.
+      - name: STRIPE_WEBHOOK_SECRET
+        type: string
+        secret: true
+        conditional_notes: Set together with STRIPE_SECRET_KEY when Stripe webhooks are enabled.
+  paypal:
+    name: PayPal
+    purpose: Configure PayPal API and webhook credentials.
+    docs_url: https://developer.paypal.com/docs/
+    category: payments
+    type: paypal
+    fields:
+      - name: PAYPAL_CLIENT_ID
+        type: string
+        conditional_notes: Set together with PAYPAL_CLIENT_SECRET to enable PayPal.
+      - name: PAYPAL_CLIENT_SECRET
+        type: string
+        secret: true
+        conditional_notes: Set together with PAYPAL_CLIENT_ID to enable PayPal.
+      - name: PAYPAL_WEBHOOK_ID
+        type: string
+  ollama-cloud:
+    name: Ollama Cloud
+    purpose: Configure an API key and model for hosted Ollama inference.
+    docs_url: https://docs.ollama.com/cloud
+    category: ai
+    type: ollama-cloud
+    fields:
+      - name: OLLAMA_CLOUD_API_KEY
+        type: string
+        secret: true
+      - name: OLLAMA_CLOUD_MODEL
+        type: string
+  ollama-local:
+    name: Ollama local
+    purpose: Configure the base URL and model for a local Ollama server.
+    docs_url: https://docs.ollama.com/
+    category: ai
+    type: ollama
+    fields:
+      - name: OLLAMA_LOCAL_BASE_URL
+        type: url
+        default: http://localhost:11434
+      - name: OLLAMA_LOCAL_MODEL
+        type: string
+  deepseek:
+    name: DeepSeek
+    purpose: Configure an API key and model for DeepSeek inference.
+    docs_url: https://api-docs.deepseek.com/
+    category: ai
+    type: deepseek
+    fields:
+      - name: DEEPSEEK_API_KEY
+        type: string
+        secret: true
+      - name: DEEPSEEK_MODEL
+        type: string
+  openai-compatible:
+    name: OpenAI-compatible endpoint
+    purpose: Configure one endpoint that implements the OpenAI API format.
+    docs_url: https://platform.openai.com/docs/api-reference
+    category: ai
+    type: openai-compatible
+    allow_multiple_instances: true
+    fields:
+      - name_template: "{{PREFIX}}_BASE_URL"
+        type: url
+      - name_template: "{{PREFIX}}_API_KEY"
+        type: string
+        secret: true
+      - name_template: "{{PREFIX}}_MODEL"
+        type: string
+  gemini:
+    name: Gemini
+    purpose: Configure a Google Gemini API key and model.
+    docs_url: https://ai.google.dev/gemini-api/docs
+    category: ai
+    type: gemini
+    fields:
+      - name: GEMINI_API_KEY
+        type: string
+        secret: true
+      - name: GEMINI_MODEL
+        type: string
+  resend:
+    name: Resend
+    purpose: Configure the Resend API key for application email.
+    docs_url: https://resend.com/docs/api-reference/introduction
+    category: email
+    type: resend
+    fields:
+      - name: RESEND_API_KEY
+        type: string
+        secret: true
+  smtp:
+    name: SMTP
+    purpose: Configure a generic SMTP server for application email.
+    docs_url: https://datatracker.ietf.org/doc/html/rfc5321
+    category: email
+    type: smtp
+    fields:
+      - name: SMTP_HOST
+        type: string
+      - name: SMTP_PORT
+        type: integer
+        default: "587"
+        conditional_notes: Use the port matching the server's TLS mode.
+      - name: SMTP_USER
+        type: string
+        secret: true
+        conditional_notes: Set SMTP_USER and SMTP_PASS together, or leave both blank when the server does not require authentication.
+      - name: SMTP_PASS
+        type: string
+        secret: true
+        conditional_notes: Set SMTP_USER and SMTP_PASS together, or leave both blank when the server does not require authentication.
+  turnstile:
+    name: Cloudflare Turnstile
+    purpose: Configure the public site key and server-side secret for challenge verification.
+    docs_url: https://developers.cloudflare.com/turnstile/
+    category: security
+    type: cloudflare-turnstile
+    fields:
+      - name: TURNSTILE_SITE_KEY
+        type: string
+        required: true
+        conditional_notes: Public key for the hostname configured in the Cloudflare widget.
+      - name: TURNSTILE_SECRET_KEY
+        type: string
+        required: true
+        secret: true
+        conditional_notes: Server-side verification key for the same Cloudflare widget.
+  local-storage:
+    name: Local storage
+    purpose: Store application objects on the local filesystem.
+    docs_url: https://github.com/nexssp
+    category: storage
+    type: local
+    fields:
+      - name: BLOB_STORE_LOCAL_BASE_URL
+        type: string
+        default: /public/blobs
+  s3-compatible:
+    name: S3-compatible storage
+    purpose: Configure Amazon S3 or another compatible object-storage service.
+    docs_url: https://docs.aws.amazon.com/AmazonS3/latest/API/Welcome.html
+    category: storage
+    type: s3-compatible
+    fields:
+      - name: S3_ENDPOINT
+        type: url
+        conditional_notes: Leave blank for AWS S3; use HTTPS for MinIO or another compatible service.
+      - name: S3_REGION
+        type: string
+        default: us-east-1
+      - name: S3_BUCKET
+        type: string
+      - name: S3_ACCESS_KEY
+        type: string
+        secret: true
+      - name: S3_SECRET_KEY
+        type: string
+        secret: true
+      - name: S3_FORCE_PATH_STYLE
+        type: boolean
+        default: "false"
+  nats-jetstream:
+    name: NATS JetStream
+    purpose: Configure a NATS JetStream object-storage bucket.
+    docs_url: https://docs.nats.io/nats-concepts/jetstream
+    category: storage
+    type: nats-jetstream
+    fields:
+      - name: NATS_URL
+        type: string
+        conditional_notes: Hosted production endpoints should use tls:// or wss://.
+      - name: NATS_BUCKET
+        type: string
+        default: nexss-blobs
+  openobserve:
+    name: OpenObserve
+    purpose: Configure optional authorization for OpenObserve telemetry export.
+    docs_url: https://openobserve.ai/docs/
+    category: observability
+    type: otlp
+    fields:
+      - name: OTEL_AUTH
+        type: string
+        secret: true
+        conditional_notes: Optional collector authorization header; endpoint and transport credentials are held in the private target profile.

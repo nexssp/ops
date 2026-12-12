@@ -72,6 +72,67 @@ func (client VPSAdapterClient) Call(ctx context.Context, request AdapterRequest)
 	return response, nil
 }
 
+func (client VPSAdapterClient) projectSecretStore(project ProjectContext) (SecretStore, error) {
+	factory := client.NewProjectSecretStore
+	if factory == nil {
+		factory = NativeSecretStoreFactory
+	}
+	return factory(project)
+}
+
+func (client VPSAdapterClient) sharedAdapter() SharedVPSAdapter {
+	return SharedVPSAdapter{
+		ProfilesPath:         client.ProfilesPath,
+		NewTargetSecretStore: client.NewTargetSecretStore,
+		Driver:               client.Driver,
+	}
+}
+
+// BuildRelease creates an artifact locally and does not read or contact a VPS target.
+func (client VPSAdapterClient) BuildRelease(ctx context.Context, project ProjectContext) (string, error) {
+	var secrets SecretStore
+	if len(project.Manifest.OPS.Deployment.BuildEnvironment) > 0 {
+		var err error
+		secrets, err = client.projectSecretStore(project)
+		if err != nil {
+			return "", err
+		}
+	}
+	adapter := client.sharedAdapter()
+	values, err := adapter.buildEnvironmentValues(ctx, project, secrets)
+	if err != nil {
+		return "", err
+	}
+	return adapter.releaseDriver().Build(ctx, project, values)
+}
+
+// UploadRelease stages a previously built artifact on the selected private target.
+func (client VPSAdapterClient) UploadRelease(ctx context.Context, project ProjectContext, releaseID string) error {
+	_, profile, binding, err := client.sharedAdapter().target(project)
+	if err != nil {
+		return err
+	}
+	return client.sharedAdapter().releaseDriver().Upload(ctx, project, profile, binding, releaseID)
+}
+
+// ActivateRelease activates one named, verified upload without rebuilding it.
+func (client VPSAdapterClient) ActivateRelease(ctx context.Context, project ProjectContext, releaseID string) error {
+	secrets, err := client.projectSecretStore(project)
+	if err != nil {
+		return err
+	}
+	adapter := client.sharedAdapter()
+	config, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return err
+	}
+	values, err := adapter.runtimeValues(ctx, project, secrets, profile, selectedTargetProfileName(project, config))
+	if err != nil {
+		return err
+	}
+	return adapter.releaseDriver().Activate(ctx, project, profile, binding, values, releaseID)
+}
+
 // SharedVPSAdapter implements common setup and lifecycle operations for
 // project manifests that declare ops.adapter: vps.
 type SharedVPSAdapter struct {
@@ -83,11 +144,12 @@ type SharedVPSAdapter struct {
 func (adapter SharedVPSAdapter) ID() string { return "vps" }
 
 func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectContext, values SetupValues, projectSecrets SecretStore) error {
-	_, profile, _, err := adapter.target(project)
+	config, profile, _, err := adapter.target(project)
 	if err != nil {
 		return err
 	}
-	targetSecrets, err := adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
+	profileName := selectedTargetProfileName(project, config)
+	targetSecrets, err := adapter.targetSecretStore(profileName)
 	if err != nil && (project.Manifest.OPS.Deployment.RedisACL != nil || project.Manifest.OPS.Deployment.Observability.AuthSecretSetting != "" || profile.OpenObserve != nil && profile.OpenObserve.AuthSecretRef != "") {
 		return err
 	}
@@ -132,7 +194,7 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 		if isTargetSecretSettingForProfile(project.Manifest, profile, setting.ID) {
 			if targetSecrets == nil {
 				rollback()
-				return fmt.Errorf("target keyring unavailable")
+				return fmt.Errorf("target secret store unavailable")
 			}
 			store = targetSecrets
 		}
@@ -160,7 +222,7 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 		}
 		if targetSecrets == nil {
 			rollback()
-			return fmt.Errorf("target keyring is unavailable")
+			return fmt.Errorf("target secret store is unavailable")
 		}
 		password, found, err := projectSecrets.Get(ctx, redis.PasswordKey)
 		if err != nil {
@@ -183,7 +245,7 @@ func (adapter SharedVPSAdapter) Configure(ctx context.Context, project ProjectCo
 		adminPassword, found, err := targetSecrets.Get(ctx, redis.AdminSecretSetting)
 		if err != nil || !found {
 			rollback()
-			return fmt.Errorf("Redis administrator secret is not configured in the target keyring")
+			return fmt.Errorf("Redis administrator secret is not configured in the target secret store")
 		}
 		driver := adapter.releaseDriver()
 		preserveRedisPassword = generatedPassword
@@ -215,7 +277,7 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 
 	var targetSecrets SecretStore
 	if profileErr == nil {
-		targetSecrets, _ = adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
+		targetSecrets, _ = adapter.targetSecretStore(selectedTargetProfileName(project, config))
 	}
 	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
 	for _, setting := range project.Manifest.OPS.Setup.Settings {
@@ -233,7 +295,7 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 			check.Message = "requiredness setting could not be read"
 		case valueErr != nil:
 			check.Status = CheckInvalid
-			check.Message = "native keyring could not be read"
+			check.Message = "settings storage could not be read"
 		case !found:
 			check.Status = CheckMissing
 			check.Message = "value is not configured"
@@ -294,8 +356,8 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 	}
 	if deployment.Observability.Provider == "openobserve" {
 		status, message := CheckWarning, "OpenObserve endpoint or auth is not configured; telemetry export remains best-effort"
-		if profileErr == nil && config.Profiles[deployment.Profile].OpenObserve != nil {
-			openObserve := config.Profiles[deployment.Profile].OpenObserve
+		if profileErr == nil && profile.OpenObserve != nil {
+			openObserve := profile.OpenObserve
 			endpoint := openObserve.Endpoint
 			secretID := openObserveSecretSetting(project.Manifest, profile)
 			secretReady := secretID == ""
@@ -316,11 +378,12 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 }
 
 func (adapter SharedVPSAdapter) Deploy(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
-	_, profile, binding, err := adapter.target(project)
+	config, profile, binding, err := adapter.target(project)
 	if err != nil {
 		return err
 	}
-	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	profileName := selectedTargetProfileName(project, config)
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile, profileName)
 	if err != nil {
 		return err
 	}
@@ -328,7 +391,15 @@ func (adapter SharedVPSAdapter) Deploy(ctx context.Context, project ProjectConte
 	if err != nil {
 		return err
 	}
-	return adapter.releaseDriver().Deploy(ctx, project, profile, binding, values, buildValues)
+	driver := adapter.releaseDriver()
+	releaseID, err := driver.Build(ctx, project, buildValues)
+	if err != nil {
+		return err
+	}
+	if err := driver.Upload(ctx, project, profile, binding, releaseID); err != nil {
+		return err
+	}
+	return driver.Activate(ctx, project, profile, binding, values, releaseID)
 }
 
 func (adapter SharedVPSAdapter) buildEnvironmentValues(ctx context.Context, project ProjectContext, projectSecrets SecretStore) (map[string]string, error) {
@@ -360,11 +431,12 @@ func (adapter SharedVPSAdapter) buildEnvironmentValues(ctx context.Context, proj
 }
 
 func (adapter SharedVPSAdapter) Backup(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
-	_, profile, binding, err := adapter.target(project)
+	config, profile, binding, err := adapter.target(project)
 	if err != nil {
 		return err
 	}
-	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	profileName := selectedTargetProfileName(project, config)
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile, profileName)
 	if err != nil {
 		return err
 	}
@@ -372,11 +444,12 @@ func (adapter SharedVPSAdapter) Backup(ctx context.Context, project ProjectConte
 }
 
 func (adapter SharedVPSAdapter) Rollback(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
-	_, profile, binding, err := adapter.target(project)
+	config, profile, binding, err := adapter.target(project)
 	if err != nil {
 		return err
 	}
-	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	profileName := selectedTargetProfileName(project, config)
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile, profileName)
 	if err != nil {
 		return err
 	}
@@ -386,11 +459,12 @@ func (adapter SharedVPSAdapter) Rollback(ctx context.Context, project ProjectCon
 // UpdateEnvironment writes only the external runtime environment file, restarts
 // the configured runtime, and verifies health. It does not build or switch code.
 func (adapter SharedVPSAdapter) UpdateEnvironment(ctx context.Context, project ProjectContext, projectSecrets SecretStore) error {
-	_, profile, binding, err := adapter.target(project)
+	config, profile, binding, err := adapter.target(project)
 	if err != nil {
 		return err
 	}
-	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile)
+	profileName := selectedTargetProfileName(project, config)
+	values, err := adapter.runtimeValues(ctx, project, projectSecrets, profile, profileName)
 	if err != nil {
 		return err
 	}
@@ -412,15 +486,24 @@ func (adapter SharedVPSAdapter) target(project ProjectContext) (TargetProfilesFi
 	if err != nil {
 		return TargetProfilesFile{}, VPSProfile{}, VPSProjectTarget{}, err
 	}
-	profile, ok := config.Profiles[project.Manifest.OPS.Deployment.Profile]
+	profileName := selectedTargetProfileName(project, config)
+	profile, ok := config.Profiles[profileName]
 	if !ok {
 		return TargetProfilesFile{}, VPSProfile{}, VPSProjectTarget{}, fmt.Errorf("selected VPS target profile is not configured")
 	}
+	profile.profileName = profileName
 	binding, ok := profile.Projects[project.Manifest.Project.Name]
 	if !ok {
 		return TargetProfilesFile{}, VPSProfile{}, VPSProjectTarget{}, fmt.Errorf("project binding is not configured in the selected VPS target profile")
 	}
 	return config, profile, binding, nil
+}
+
+func selectedTargetProfileName(project ProjectContext, config TargetProfilesFile) string {
+	if selected := config.ActiveProfiles[project.Manifest.Project.Name]; selected != "" {
+		return selected
+	}
+	return project.Manifest.OPS.Deployment.Profile
 }
 
 func (adapter SharedVPSAdapter) targetSecretStore(profile string) (SecretStore, error) {
@@ -475,7 +558,7 @@ func hasSecretSetting(manifest Manifest, id string) bool {
 	return false
 }
 
-func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project ProjectContext, projectSecrets SecretStore, profile VPSProfile) (map[string]string, error) {
+func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project ProjectContext, projectSecrets SecretStore, profile VPSProfile, profileName string) (map[string]string, error) {
 	values := make(map[string]string, len(project.Manifest.OPS.Deployment.Environment)+len(project.Manifest.OPS.Deployment.EnvironmentValues)+4)
 	for name, value := range project.Manifest.OPS.Deployment.EnvironmentValues {
 		values[name] = value
@@ -493,7 +576,7 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 		store := projectSecrets
 		if isTargetSecretSettingForProfile(project.Manifest, profile, binding.Setting) {
 			var err error
-			store, err = adapter.targetSecretStore(project.Manifest.OPS.Deployment.Profile)
+			store, err = adapter.targetSecretStore(profileName)
 			if err != nil {
 				if !setting.Required {
 					continue
@@ -525,11 +608,11 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 		values[redis.ConnectionEnv] = redisConnectionURL(*profile.Redis, redis.Username, password)
 	}
 	if deployment.Observability.Provider == "openobserve" && profile.OpenObserve != nil && profile.OpenObserve.Endpoint != "" {
-		if _, err := url.ParseRequestURI(profile.OpenObserve.Endpoint); err == nil {
+		if parsedEndpoint, err := url.ParseRequestURI(profile.OpenObserve.Endpoint); err == nil {
 			var auth string
 			secretID := openObserveSecretSetting(project.Manifest, profile)
 			if secretID != "" {
-				store, storeErr := adapter.targetSecretStore(deployment.Profile)
+				store, storeErr := adapter.targetSecretStore(profileName)
 				if storeErr == nil {
 					auth, _, _ = store.Get(ctx, secretID)
 				}
@@ -537,8 +620,14 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 			if secretID == "" || auth != "" {
 				values["OTEL_EXPORTER_OTLP_ENDPOINT"] = profile.OpenObserve.Endpoint
 				values["OTEL_EXPORTER_OTLP_TIMEOUT"] = "2000"
+				values["OTLP_ENDPOINT"] = profile.OpenObserve.Endpoint
+				values["OTLP_INSECURE"] = "false"
+				if parsedEndpoint.Scheme == "http" {
+					values["OTLP_INSECURE"] = "true"
+				}
 				if auth != "" {
 					values["OTEL_EXPORTER_OTLP_HEADERS"] = auth
+					values["OTLP_HEADERS"] = auth
 				}
 				serviceName := deployment.Observability.ServiceName
 				if serviceName == "" {

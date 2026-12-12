@@ -54,12 +54,111 @@ func handleProjectSetup(args []string) error {
 	return runProjectCommand("setup", args)
 }
 
+func handleProjectBuild(args []string) error {
+	return runProjectCommand("build", args)
+}
+
+func handleProjectUpload(args []string) error {
+	releaseID, args := takeOptionalReleaseID(args)
+	return runProjectCommandWithRelease("upload", releaseID, args)
+}
+
+func handleProjectActivate(args []string) error {
+	releaseID, args := takeOptionalReleaseID(args)
+	return runProjectCommandWithRelease("activate", releaseID, args)
+}
+
+func handleProjectSettings(args []string) error {
+	return runProjectCommand("settings", args)
+}
+
+func handleProjectStatus(args []string) error {
+	return runProjectCommand("status", args)
+}
+
+func takeOptionalReleaseID(args []string) (string, []string) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return "", args
+}
+
 func handleProjectDeploy(args []string) error {
 	return runProjectCommand("deploy", args)
 }
 
 func handleProjectBackup(args []string) error {
-	return runProjectCommand("backup", args)
+	action := "create"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action, args = args[0], args[1:]
+	}
+	switch action {
+	case "create":
+		return runProjectCommand("backup", args)
+	case "list":
+		return runProjectCommand("backup:list", args)
+	case "download":
+		destination := ""
+		remaining := make([]string, 0, len(args))
+		for index := 0; index < len(args); index++ {
+			argument := args[index]
+			switch {
+			case argument == "--destination":
+				if destination != "" || index+1 >= len(args) || args[index+1] == "" || strings.HasPrefix(args[index+1], "--") {
+					return fmt.Errorf("backup download: --destination requires one local folder path and may be specified once")
+				}
+				index++
+				destination = args[index]
+			case strings.HasPrefix(argument, "--destination="):
+				if destination != "" || strings.TrimPrefix(argument, "--destination=") == "" {
+					return fmt.Errorf("backup download: --destination requires one local folder path and may be specified once")
+				}
+				destination = strings.TrimPrefix(argument, "--destination=")
+			default:
+				remaining = append(remaining, argument)
+			}
+		}
+		releaseID, remaining := takeOptionalReleaseID(remaining)
+		return runProjectCommandWithLocalDestination("backup:download", releaseID, destination, remaining)
+	case "restore":
+		return fmt.Errorf("backup restore is not implemented by generic OPS; KSeF's menu does not offer database restore")
+	default:
+		return fmt.Errorf("backup action must be create, list, download, or restore")
+	}
+}
+
+func handleProjectReleases(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("releases: action must be list or cleanup")
+	}
+	action := args[0]
+	if action != "list" && action != "cleanup" {
+		return fmt.Errorf("releases: action must be list or cleanup")
+	}
+	return runProjectCommand("releases:"+action, args[1:])
+}
+
+func handleProjectCleanup(args []string) error {
+	preview := false
+	remaining := make([]string, 0, len(args))
+	for _, argument := range args {
+		if argument == "--preview" {
+			if preview {
+				return fmt.Errorf("cleanup: --preview may be specified only once")
+			}
+			preview = true
+			continue
+		}
+		remaining = append(remaining, argument)
+	}
+	if !preview {
+		if len(remaining) == 1 && (remaining[0] == "--help" || remaining[0] == "-h") {
+			printProjectCommandHelp("cleanup")
+			return nil
+		}
+		return fmt.Errorf("usage: nexssp cleanup --preview [--project <folder>]")
+	}
+	return runProjectCommand("releases:cleanup", remaining)
 }
 
 func handleProjectRollback(args []string) error {
@@ -68,13 +167,129 @@ func handleProjectRollback(args []string) error {
 
 func handleProjectEnv(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("env: action must be update or undo")
+		return fmt.Errorf("env: action must be review, edit, import, apply, or undo")
 	}
 	action := args[0]
-	if action != "update" && action != "undo" {
-		return fmt.Errorf("env: action must be update or undo")
+	switch action {
+	case "apply", "update":
+		return runProjectCommand("env:update", args[1:])
+	case "undo":
+		return runProjectCommand("env:undo", args[1:])
+	case "review", "edit", "import":
+		return fmt.Errorf("env %s is not implemented as a generic VPS import/editor; use nexssp settings for declared settings or the native project workflow", action)
+	default:
+		return fmt.Errorf("env: action must be review, edit, import, apply, or undo")
 	}
-	return runProjectCommand("env:"+action, args[1:])
+}
+
+func handleProjectDatabase(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("db: action must be init, update, or provision")
+	}
+	action := args[0]
+	if action != "init" && action != "update" && action != "provision" {
+		return fmt.Errorf("db: action must be init, update, or provision")
+	}
+	return fmt.Errorf("db %s is project-specific and has no declared shared OPS lifecycle hook; no database operation was run", action)
+}
+
+func handleProjectProviders(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("providers: action must be list, info, configure, or disable")
+	}
+	action := args[0]
+	if action == "info" {
+		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+			fmt.Print("Usage: nexssp providers info <category>/<id>\nShow the OPS-owned provider definition and standard environment fields.\n")
+			return nil
+		}
+		if len(args) != 2 {
+			return fmt.Errorf("usage: nexssp providers info <category>/<id>")
+		}
+		category, id, found := strings.Cut(args[1], "/")
+		if !found || category == "" || id == "" || strings.Contains(id, "/") {
+			return fmt.Errorf("providers info: provider must be written as <category>/<id>")
+		}
+		entry, err := project.LookupProviderCatalog(category, id)
+		if err != nil {
+			return fmt.Errorf("providers info: %w", err)
+		}
+		fmt.Printf("%s/%s — %s\n", entry.Category, entry.ID, entry.Name)
+		fmt.Printf("Purpose: %s\n", entry.Purpose)
+		fmt.Printf("Documentation: %s\n", entry.DocsURL)
+		fmt.Println("OPS catalog metadata only; this does not claim the project implements this provider at runtime.")
+		if len(entry.Fields) == 0 {
+			fmt.Println("Standard environment fields: none")
+			return nil
+		}
+		fmt.Println("Standard environment fields:")
+		for _, field := range entry.Fields {
+			requirement := "optional"
+			if field.Required {
+				requirement = "required"
+			}
+			secret := "ordinary"
+			if field.Secret {
+				secret = "secret"
+			}
+			fmt.Printf("  %s (%s; %s; %s", field.Name, field.Type, requirement, secret)
+			if field.Default != "" {
+				fmt.Printf("; default=%s", field.Default)
+			}
+			if field.InstanceTemplate {
+				fmt.Print("; per-instance template")
+			}
+			fmt.Println(")")
+			if field.ConditionalNotes != "" {
+				fmt.Printf("    Notes: %s\n", field.ConditionalNotes)
+			}
+		}
+		return nil
+	}
+	if action != "list" && action != "configure" && action != "disable" {
+		return fmt.Errorf("providers: action must be list, info, configure, or disable")
+	}
+	options, err := parseProjectCommandArgs(args[1:])
+	if err != nil {
+		return fmt.Errorf("providers: %w", err)
+	}
+	if options.Help {
+		fmt.Print("Usage: nexssp providers list [--project <folder>] | info <category>/<id> | configure | disable\nThe built-in catalog is metadata; runtime behavior remains project-owned.\n")
+		return nil
+	}
+	if action != "list" {
+		return fmt.Errorf("providers %s is not a generic runtime operation; use project settings only for provider behavior supported by the application", action)
+	}
+	if options.ProjectDir == "" {
+		entries, err := project.ListProviderCatalog()
+		if err != nil {
+			return fmt.Errorf("providers: %w", err)
+		}
+		fmt.Println("OPS built-in provider catalog (metadata only; runtime support is project-owned):")
+		for _, entry := range entries {
+			fmt.Printf("%s/%s — %s — %s (%d standard fields)\n", entry.Category, entry.ID, entry.Name, entry.Purpose, len(entry.Fields))
+		}
+		return nil
+	}
+	projectDir := options.ProjectDir
+	projectDir, err = filepath.Abs(projectDir)
+	if err != nil {
+		return fmt.Errorf("providers: resolve project directory: %w", err)
+	}
+	projectContext, err := project.LoadContext(projectDir)
+	if err != nil {
+		return fmt.Errorf("providers: %w", err)
+	}
+	providers := projectContext.Manifest.OPS.Setup.Providers
+	if len(providers) == 0 {
+		fmt.Println("No providers are selected in this project manifest.")
+		return nil
+	}
+	fmt.Println("Selected provider metadata from the OPS catalog (not proof of application runtime support):")
+	for _, provider := range providers {
+		fmt.Printf("%s/%s — %s — %s — %s\n", provider.Category, provider.ID, provider.Name, provider.Purpose, provider.URL)
+	}
+	return nil
 }
 
 func handleProjectDev(args []string) error {
@@ -92,10 +307,21 @@ func handleProjectMenu(args []string) error {
 }
 
 func handleTargetSetup(args []string) error {
+	if len(args) > 0 && args[0] == "trust-host-key" {
+		return runProjectCommand("target:trust-host-key", args[1:])
+	}
 	return runProjectCommand("target", args)
 }
 
 func runProjectCommand(command string, args []string) error {
+	return runProjectCommandWithRelease(command, "", args)
+}
+
+func runProjectCommandWithRelease(command, releaseID string, args []string) error {
+	return runProjectCommandWithLocalDestination(command, releaseID, "", args)
+}
+
+func runProjectCommandWithLocalDestination(command, releaseID, destination string, args []string) error {
 	options, err := parseProjectCommandArgs(args)
 	if err != nil {
 		return fmt.Errorf("%s: %w", command, err)
@@ -142,12 +368,30 @@ func runProjectCommand(command string, args []string) error {
 	switch command {
 	case "setup":
 		return project.RunSetup(ctx, projectContext, client, ui)
+	case "settings":
+		return project.RunSetup(ctx, projectContext, client, ui)
+	case "status":
+		return project.RunStatus(ctx, projectContext, client, ui)
+	case "build":
+		return project.RunBuild(ctx, projectContext, client, ui)
+	case "upload":
+		return project.RunUpload(ctx, projectContext, client, releaseID, ui)
+	case "activate":
+		return project.RunActivate(ctx, projectContext, client, releaseID, ui)
 	case "deploy":
 		return project.RunDeploy(ctx, projectContext, client, ui)
 	case "backup":
 		return project.RunBackup(ctx, projectContext, client, ui)
+	case "backup:list":
+		return project.RunPostgresBackupList(ctx, projectContext, client, ui)
+	case "backup:download":
+		return project.RunPostgresBackupDownload(ctx, projectContext, client, ui, releaseID, destination)
+	case "releases:list":
+		return project.RunReleaseList(ctx, projectContext, client, ui)
+	case "releases:cleanup":
+		return project.RunReleaseCleanup(ctx, projectContext, client, ui)
 	case "rollback":
-		return project.RunRollback(ctx, projectContext, client, ui)
+		return project.RunRollbackToRelease(ctx, projectContext, client, ui)
 	case "env:update":
 		return project.RunEnvironmentUpdate(ctx, projectContext, client, ui)
 	case "env:undo":
@@ -156,6 +400,8 @@ func runProjectCommand(command string, args []string) error {
 		return project.RunProjectMenu(ctx, projectContext, client, ui)
 	case "target":
 		return project.RunTargetSetup(ctx, projectContext, targetProfilesPath, ui)
+	case "target:trust-host-key":
+		return project.RunProjectHostKeyTrust(ctx, projectContext, targetProfilesPath, ui)
 	default:
 		return fmt.Errorf("unsupported project command %q", command)
 	}
@@ -172,7 +418,7 @@ func runNativeMenuCommand(ctx context.Context, command string, projectContext pr
 		return true, project.RunNativeMenu(ctx, projectContext, stdin, stdout, stderr)
 	}
 	switch command {
-	case "setup", "deploy", "backup", "rollback", "env:update", "env:undo", "target":
+	case "setup", "settings", "build", "upload", "activate", "deploy", "backup", "backup:list", "backup:download", "releases:list", "releases:cleanup", "rollback", "env:update", "env:undo", "target", "target:trust-host-key":
 		return true, fmt.Errorf("this project keeps lifecycle actions in its native workflow; run nexssp project --project %q", projectContext.Dir)
 	default:
 		return false, nil
@@ -181,6 +427,35 @@ func runNativeMenuCommand(ctx context.Context, command string, projectContext pr
 
 func printProjectCommandHelp(command string) {
 	switch command {
+	case "build":
+		fmt.Print(`Usage: nexssp build [--project <folder>]
+
+Run declared local build steps and save a private checksummed release artifact.
+This command does not contact a deployment target.
+`)
+	case "upload":
+		fmt.Print(`Usage: nexssp upload [<release>] [--project <folder>]
+
+Upload a local release artifact with resumable offset checks and target checksum
+verification. If <release> is omitted, the newest locally built release is used.
+`)
+	case "activate":
+		fmt.Print(`Usage: nexssp activate [<release>] [--project <folder>]
+
+Activate one uploaded release, applying declared backup, environment, runtime,
+and health-check steps after confirmation. With no ID, choose a verified staged
+upload. Does not rebuild or re-upload.
+`)
+	case "settings":
+		fmt.Print(`Usage: nexssp settings [--project <folder>]
+
+Open the project settings and readiness workflow.
+`)
+	case "status":
+		fmt.Print(`Usage: nexssp status [--project <folder>]
+
+Show declared project readiness checks without changing state.
+`)
 	case "setup":
 		fmt.Print(`Usage: nexssp setup [--project <folder>]
 
@@ -201,10 +476,38 @@ Check required readiness and run the selected project's deploy adapter.
 With no --project, _nexss.yml is read from the current folder only.
 `)
 	case "backup":
-		fmt.Print(`Usage: nexssp backup [--project <folder>]
+		fmt.Print(`Usage: nexssp backup create [--project <folder>]
 
 Run the configured backup: a verified PostgreSQL snapshot or project hook.
-Backup does not imply database restore.
+`)
+	case "backup:list":
+		fmt.Print(`Usage: nexssp backup list [--project <folder>]
+
+List complete checksum-verified OPS PostgreSQL snapshot bundles.
+`)
+	case "backup:download":
+		fmt.Print(`Usage: nexssp backup download [<backup-id>] [--destination <folder>] [--project <folder>]
+
+Download a complete verified snapshot bundle into the private target-profile
+folder, or the explicit local destination. No restore is performed.
+`)
+	case "releases:list":
+		fmt.Print(`Usage: nexssp releases list [--project <folder>]
+
+List OPS-managed immutable code releases and mark the active and previous ones.
+`)
+	case "releases:cleanup":
+		fmt.Print(`Usage: nexssp releases cleanup [--project <folder>]
+
+			Preview inactive releases and, after confirmation, remove only the exact listed
+			directories. Active, previous, and the three newest other releases are retained.
+			`)
+	case "cleanup":
+		fmt.Print(`Usage: nexssp cleanup --preview [--project <folder>]
+
+Preview inactive releases and ask for explicit confirmation before removing only
+the exact listed directories. Active, previous, and the three newest other
+releases are retained.
 `)
 	case "rollback":
 		fmt.Print(`Usage: nexssp rollback [--project <folder>]
@@ -236,6 +539,12 @@ manifest declares ops.native_menu, launch that project-owned workflow instead.
 		fmt.Print(`Usage: nexssp target [--project <folder>]
 
 Configure this project's private VPS target profile outside its repository.
+`)
+	case "target:trust-host-key":
+		fmt.Print(`Usage: nexssp target trust-host-key [--project <folder>]
+
+Show scanned SHA-256 host-key fingerprints and save a key only after you type
+the exact fingerprint you independently compared and explicitly accept it.
 `)
 	}
 }

@@ -70,27 +70,38 @@ type NativeMenuSpec struct {
 
 // SetupSpec describes provider links and settings shown by the generic UX.
 type SetupSpec struct {
-	Providers []Provider `yaml:"providers" json:"providers"`
-	Settings  []Setting  `yaml:"settings" json:"settings"`
+	Providers []Provider          `yaml:"-" json:"providers,omitempty"`
+	Catalog   ProviderCatalogSpec `yaml:"catalog,omitempty" json:"catalog,omitempty"`
+	Defaults  map[string]string   `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Settings  []Setting           `yaml:"settings" json:"settings"`
 }
 
-// Provider is a documentation or account-setup link presented by the generic UX.
+// ProviderCatalogSpec selects OPS-owned reusable definitions by extensible category.
+type ProviderCatalogSpec map[string][]string
+
+// Provider is a typed provider instance presented by the generic setup UX. A
+// type may appear more than once with distinct IDs, for example multiple
+// OpenAI-compatible endpoints. Provider behavior remains project-owned.
 type Provider struct {
-	ID   string `yaml:"id" json:"id"`
-	Name string `yaml:"name" json:"name"`
-	URL  string `yaml:"url" json:"url"`
+	ID       string `yaml:"id" json:"id"`
+	Name     string `yaml:"name" json:"name"`
+	Purpose  string `yaml:"purpose" json:"purpose"`
+	URL      string `yaml:"url" json:"url"`
+	Category string `yaml:"category,omitempty" json:"category,omitempty"`
+	Type     string `yaml:"type,omitempty" json:"type,omitempty"`
 }
 
 // Setting describes one required or optional value collected during setup.
-// Secret values must never be placed in the manifest; Secret only marks how the
-// value should be collected and handed to the project adapter.
+// Label may be omitted and is then inferred from ID. Secret values must never
+// be placed in the manifest; Secret only marks how the value should be collected.
 type Setting struct {
 	ID           string            `yaml:"id" json:"id"`
-	Label        string            `yaml:"label" json:"label"`
+	Label        string            `yaml:"label,omitempty" json:"label,omitempty"`
 	Description  string            `yaml:"description,omitempty" json:"description,omitempty"`
 	Type         SettingType       `yaml:"type" json:"type"`
 	Required     bool              `yaml:"required" json:"required"`
 	Default      string            `yaml:"default,omitempty" json:"default,omitempty"`
+	Enum         []string          `yaml:"enum,omitempty" json:"enum,omitempty"`
 	RequiredWhen *SettingCondition `yaml:"required_when,omitempty" json:"required_when,omitempty"`
 	Secret       bool              `yaml:"secret,omitempty" json:"secret,omitempty"`
 	Provider     string            `yaml:"provider,omitempty" json:"provider,omitempty"`
@@ -226,10 +237,16 @@ func decodeManifest(data []byte) (Manifest, error) {
 	if err := opsDecoder.Decode(&manifest.OPS); err != nil {
 		return Manifest{}, fmt.Errorf("decode ops section: %w", err)
 	}
+	applyOmittedSettingDefaults(&manifest.OPS, opsNode)
+	manifest, err = normalizeManifest(manifest)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("normalize OPS manifest: %w", err)
+	}
 	return manifest, nil
 }
 
 func mappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
+	node = yamlAliasTarget(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil, false
 	}
@@ -241,9 +258,141 @@ func mappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
 	return nil, false
 }
 
+func yamlAliasTarget(node *yaml.Node) *yaml.Node {
+	for node != nil && node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	return node
+}
+
+func applyOmittedSettingDefaults(ops *OPSMetadata, opsNode *yaml.Node) {
+	if ops == nil {
+		return
+	}
+	setupNode, hasSetup := mappingValue(opsNode, "setup")
+	if !hasSetup {
+		return
+	}
+	settingsNode, hasSettings := mappingValue(setupNode, "settings")
+	if !hasSettings {
+		return
+	}
+	settingsNode = yamlAliasTarget(settingsNode)
+	if settingsNode == nil || settingsNode.Kind != yaml.SequenceNode {
+		return
+	}
+	for index, settingNode := range settingsNode.Content {
+		if index >= len(ops.Setup.Settings) {
+			return
+		}
+		if _, hasType := mappingValue(settingNode, "type"); !hasType {
+			ops.Setup.Settings[index].Type = SettingString
+		}
+		if _, hasRequired := mappingValue(settingNode, "required"); !hasRequired {
+			ops.Setup.Settings[index].Required = true
+		}
+	}
+}
+
+func normalizeManifest(manifest Manifest) (Manifest, error) {
+	manifest.OPS.Setup.Settings = append([]Setting(nil), manifest.OPS.Setup.Settings...)
+	for index := range manifest.OPS.Setup.Settings {
+		setting := &manifest.OPS.Setup.Settings[index]
+		if strings.TrimSpace(setting.Label) == "" {
+			setting.Label = setting.ID
+		}
+	}
+	if manifest.OPS.Deployment != nil {
+		deployment := *manifest.OPS.Deployment
+		deployment.Environment = append([]EnvironmentBinding(nil), deployment.Environment...)
+		for index := range deployment.Environment {
+			binding := &deployment.Environment[index]
+			if binding.Name == "" {
+				binding.Name = binding.Setting
+			}
+			if binding.Setting == "" {
+				binding.Setting = binding.Name
+			}
+		}
+		deployment.BuildEnvironment = append([]BuildEnvironmentBinding(nil), deployment.BuildEnvironment...)
+		for index := range deployment.BuildEnvironment {
+			binding := &deployment.BuildEnvironment[index]
+			if binding.Name == "" {
+				binding.Name = binding.Setting
+			}
+			if binding.Setting == "" {
+				binding.Setting = binding.Name
+			}
+		}
+		manifest.OPS.Deployment = &deployment
+	}
+	normalized, err := normalizeBuiltinProviders(manifest)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return normalizeEnvironmentFromSettings(normalized)
+}
+
+func normalizeEnvironmentFromSettings(manifest Manifest) (Manifest, error) {
+	if manifest.OPS.Deployment == nil {
+		return manifest, nil
+	}
+	deployment := *manifest.OPS.Deployment
+	deployment.EnvironmentExclude = append([]string(nil), deployment.EnvironmentExclude...)
+	if !deployment.EnvironmentFromSettings {
+		if len(deployment.EnvironmentExclude) > 0 {
+			return Manifest{}, fmt.Errorf("ops.deployment.environment_exclude requires environment_from_settings: true")
+		}
+		return manifest, nil
+	}
+
+	settings := make(map[string]struct{}, len(manifest.OPS.Setup.Settings))
+	for _, setting := range manifest.OPS.Setup.Settings {
+		settings[setting.ID] = struct{}{}
+	}
+	excluded := make(map[string]struct{}, len(deployment.EnvironmentExclude))
+	for _, settingID := range deployment.EnvironmentExclude {
+		if _, exists := settings[settingID]; !exists {
+			return Manifest{}, fmt.Errorf("ops.deployment.environment_exclude references unknown setup setting %q", settingID)
+		}
+		if _, exists := excluded[settingID]; exists {
+			return Manifest{}, fmt.Errorf("ops.deployment.environment_exclude contains duplicate setting %q", settingID)
+		}
+		excluded[settingID] = struct{}{}
+	}
+
+	bindings := make([]EnvironmentBinding, 0, len(deployment.Environment)+len(manifest.OPS.Setup.Settings))
+	bindingSettings := make(map[string]struct{}, len(deployment.Environment)+len(manifest.OPS.Setup.Settings))
+	for _, binding := range deployment.Environment {
+		if _, skip := excluded[binding.Setting]; skip {
+			continue
+		}
+		bindings = append(bindings, binding)
+		bindingSettings[binding.Setting] = struct{}{}
+	}
+	for _, setting := range manifest.OPS.Setup.Settings {
+		if _, skip := excluded[setting.ID]; skip {
+			continue
+		}
+		if _, exists := bindingSettings[setting.ID]; exists {
+			continue
+		}
+		bindings = append(bindings, EnvironmentBinding{Name: setting.ID, Setting: setting.ID})
+		bindingSettings[setting.ID] = struct{}{}
+	}
+	deployment.Environment = bindings
+	manifest.OPS.Deployment = &deployment
+	return manifest, nil
+}
+
 // Validate checks the versioned OPS section without rejecting unrelated
 // sections in the existing workspace manifest.
 func Validate(manifest Manifest) error {
+	var err error
+	manifest, err = normalizeManifest(manifest)
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(manifest.Project.Name) == "" {
 		return fmt.Errorf("project.name is required")
 	}
@@ -290,6 +439,12 @@ func Validate(manifest Manifest) error {
 		if len(provider.Name) > 200 || hasControlCharacters(provider.Name) {
 			return fmt.Errorf("provider %q name must be at most 200 characters and contain no control characters", provider.ID)
 		}
+		if provider.Category != "" && !adapterIDPattern.MatchString(provider.Category) {
+			return fmt.Errorf("provider %q category must be a lowercase identifier", provider.ID)
+		}
+		if provider.Type != "" && !adapterIDPattern.MatchString(provider.Type) {
+			return fmt.Errorf("provider %q type must be a lowercase identifier", provider.ID)
+		}
 		if err := validateHTTPURL(provider.URL); err != nil {
 			return fmt.Errorf("provider %q URL: %w", provider.ID, err)
 		}
@@ -316,6 +471,24 @@ func Validate(manifest Manifest) error {
 		}
 		if !validSettingType(setting.Type) {
 			return fmt.Errorf("setting %q has unsupported type %q", setting.ID, setting.Type)
+		}
+		if len(setting.Enum) > 0 && setting.Type != SettingString {
+			return fmt.Errorf("setting %q enum is only supported for string settings", setting.ID)
+		}
+		if setting.Enum != nil {
+			if len(setting.Enum) == 0 {
+				return fmt.Errorf("setting %q enum must not be empty", setting.ID)
+			}
+			enumValues := make(map[string]struct{}, len(setting.Enum))
+			for _, member := range setting.Enum {
+				if strings.TrimSpace(member) == "" || hasControlCharacters(member) {
+					return fmt.Errorf("setting %q enum members must be non-blank and contain no control characters", setting.ID)
+				}
+				if _, exists := enumValues[member]; exists {
+					return fmt.Errorf("setting %q enum contains duplicate member", setting.ID)
+				}
+				enumValues[member] = struct{}{}
+			}
 		}
 		if setting.Provider != "" {
 			if _, exists := providerIDs[setting.Provider]; !exists {
@@ -385,13 +558,20 @@ func ValidateValue(setting Setting, value string) error {
 	if hasControlCharacters(value) {
 		return fmt.Errorf("%s must be a single-line value without control characters", setting.Label)
 	}
-	if setting.Required && strings.TrimSpace(value) == "" {
-		return fmt.Errorf("%s is required", setting.Label)
-	}
 	if strings.TrimSpace(value) == "" {
+		if setting.Required {
+			return fmt.Errorf("%s is required", setting.Label)
+		}
 		return nil
 	}
-
+	if setting.Enum != nil {
+		for _, member := range setting.Enum {
+			if value == member {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s must be one of the declared values", setting.Label)
+	}
 	switch setting.Type {
 	case SettingString:
 		return nil

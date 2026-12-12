@@ -20,17 +20,10 @@ ops:
   version: 1
   adapter: sample
   setup:
-    providers:
-      - id: database
-        name: Database provider documentation
-        url: https://www.postgresql.org/docs/
+    catalog:
+      database:
+        - postgresql
     settings:
-      - id: DATABASE_URL
-        label: PostgreSQL connection string
-        type: string
-        required: true
-        secret: true
-        provider: database
       - id: DATA_DIR
         label: Local data directory
         type: string
@@ -49,11 +42,76 @@ ops:
 	if manifest.Project.Name != "sample" || manifest.OPS.Adapter != "sample" {
 		t.Fatalf("unexpected manifest identity: %+v", manifest)
 	}
-	if len(manifest.OPS.Setup.Providers) != 1 || manifest.OPS.Setup.Providers[0].ID != "database" {
+	if len(manifest.OPS.Setup.Providers) != 1 || manifest.OPS.Setup.Providers[0].ID != "postgresql" {
 		t.Fatalf("unexpected providers: %+v", manifest.OPS.Setup.Providers)
 	}
-	if len(manifest.OPS.Setup.Settings) != 2 || !manifest.OPS.Setup.Settings[0].Secret || manifest.OPS.Setup.Settings[1].Required {
+	settings := make(map[string]Setting, len(manifest.OPS.Setup.Settings))
+	for _, setting := range manifest.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	if len(settings) != 6 || !settings["DATABASE_URL"].Secret || !settings["DATABASE_URL"].Required || settings["DATA_DIR"].Required {
 		t.Fatalf("unexpected settings: %+v", manifest.OPS.Setup.Settings)
+	}
+}
+
+func TestLoadDefaultsOmittedSettingTypeAndRequired(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: setting-defaults
+ops:
+  version: 1
+  adapter: sample
+  setup:
+    settings:
+      - id: REQUIRED_STRING
+      - id: OPTIONAL_STRING
+        required: false
+      - id: REQUIRED_BOOLEAN
+        type: boolean
+      - id: OPTIONAL_BOOLEAN
+        type: boolean
+        required: false
+`)
+
+	manifest, err := Load(projectDir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	settings := make(map[string]Setting, len(manifest.OPS.Setup.Settings))
+	for _, setting := range manifest.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	for id, want := range map[string]struct {
+		typeValue SettingType
+		required  bool
+	}{
+		"REQUIRED_STRING":  {typeValue: SettingString, required: true},
+		"OPTIONAL_STRING":  {typeValue: SettingString, required: false},
+		"REQUIRED_BOOLEAN": {typeValue: SettingBoolean, required: true},
+		"OPTIONAL_BOOLEAN": {typeValue: SettingBoolean, required: false},
+	} {
+		got, exists := settings[id]
+		if !exists || got.Type != want.typeValue || got.Required != want.required {
+			t.Errorf("setting %q = %+v, want type %q and required=%t", id, got, want.typeValue, want.required)
+		}
+	}
+}
+
+func TestLoadRejectsExplicitEmptySettingType(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: empty-setting-type
+ops:
+  version: 1
+  adapter: sample
+  setup:
+    settings:
+      - id: EMPTY_TYPE
+        type: ""
+        required: false
+`)
+	if _, err := Load(projectDir); err == nil || !strings.Contains(err.Error(), `setting "EMPTY_TYPE" has unsupported type ""`) {
+		t.Fatalf("Load() error = %v, want explicit empty type rejected", err)
 	}
 }
 
@@ -118,6 +176,24 @@ ops:
 	}
 }
 
+func TestLoadRejectsProjectOwnedProviderDefinitions(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: sample
+ops:
+  version: 1
+  adapter: sample
+  setup:
+    providers:
+      - id: custom
+        name: Custom provider
+        url: https://example.test/docs
+`)
+	if _, err := Load(projectDir); err == nil || !strings.Contains(err.Error(), "field providers not found") {
+		t.Fatalf("Load() error = %v, want project-owned provider definitions rejected", err)
+	}
+}
+
 func TestLoadRejectsUnsupportedVersionMultipleDocumentsAndOversize(t *testing.T) {
 	projectDir := t.TempDir()
 	writeManifest(t, projectDir, `project:
@@ -154,35 +230,43 @@ ops:
 	}
 }
 
-func TestValidateRejectsUnknownProviderAndUnsafeURL(t *testing.T) {
+func TestValidateRejectsUnknownProviderAndInvalidCatalogCategory(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Providers[0].URL = "file:///tmp/provider"
-	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), `provider "database" URL`) {
-		t.Fatalf("Validate() error = %v, want invalid provider URL", err)
-	}
-
-	manifest = validManifest()
-	manifest.OPS.Setup.Providers[0].URL = "https://user:password@example.test/docs"
-	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "embedded credentials") {
-		t.Fatalf("Validate() error = %v, want credential-bearing URL error", err)
-	}
-
-	manifest = validManifest()
-	manifest.OPS.Setup.Settings[0].Provider = "missing"
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{ID: "APP_TOKEN", Type: SettingString, Provider: "missing"})
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "unknown provider") {
 		t.Fatalf("Validate() error = %v, want unknown provider error", err)
+	}
+
+	manifest = validManifest()
+	manifest.OPS.Setup.Catalog["Invalid Category"] = []string{"postgresql"}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "lowercase identifier") {
+		t.Fatalf("Validate() error = %v, want invalid catalog category rejected", err)
+	}
+}
+
+func TestValidateSupportsRepeatedTypedProviderInstances(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Catalog["login"] = []string{"google"}
+	manifest.OPS.Setup.Catalog["ai"] = []string{"openai-compatible", "openai-compatible"}
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "GOOGLE_REDIRECT_URL", Label: "Google redirect URL", Type: SettingURL, Provider: "google"},
+		Setting{ID: "OPENAI_PRIMARY_KEY", Label: "Primary endpoint API key", Type: SettingString, Secret: true, Provider: "openai_compatible_1"},
+		Setting{ID: "OPENAI_SECONDARY_URL", Label: "Secondary endpoint URL", Type: SettingURL, Provider: "openai_compatible_2"},
+	)
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want repeated provider type accepted", err)
 	}
 }
 
 func TestValidateRejectsDuplicateIDsAcrossManifestSections(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Providers = append(manifest.OPS.Setup.Providers, manifest.OPS.Setup.Providers[0])
-	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "duplicate manifest id") {
-		t.Fatalf("Validate() error = %v, want duplicate provider ID error", err)
+	manifest.OPS.Setup.Catalog["database"] = append(manifest.OPS.Setup.Catalog["database"], "postgresql")
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "duplicate provider instance") {
+		t.Fatalf("Validate() error = %v, want duplicate catalog provider selection error", err)
 	}
 
 	manifest = validManifest()
-	manifest.OPS.Setup.Settings[0].ID = "database"
+	manifest.OPS.Setup.Settings[0].ID = "postgresql"
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "duplicate manifest id") {
 		t.Fatalf("Validate() error = %v, want cross-section duplicate ID error", err)
 	}
@@ -207,12 +291,61 @@ func TestValidateValue(t *testing.T) {
 		{name: "boolean", setting: Setting{Label: "Enabled", Type: SettingBoolean}, value: "false", wantErr: false},
 		{name: "invalid boolean", setting: Setting{Label: "Enabled", Type: SettingBoolean}, value: "yes", wantErr: true},
 		{name: "control character", setting: Setting{Label: "Token", Type: SettingString}, value: "line1\nline2", wantErr: true},
+		{name: "optional blank enum", setting: Setting{Label: "Log level", Type: SettingString, Enum: []string{"debug", "info"}}, value: "", wantErr: false},
+		{name: "required blank enum", setting: Setting{Label: "Log level", Type: SettingString, Required: true, Enum: []string{"debug", "info"}}, value: "", wantErr: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			err := ValidateValue(test.setting, test.value)
 			if (err != nil) != test.wantErr {
 				t.Fatalf("ValidateValue() error = %v, wantErr %t", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateSettingEnumAndDefaults(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "LOG_LEVEL", Label: "Log level", Type: SettingString,
+		Enum: []string{"debug", "info", "warn"}, Default: "info",
+	})
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want valid enum and member default accepted", err)
+	}
+
+	setting := manifest.OPS.Setup.Settings[len(manifest.OPS.Setup.Settings)-1]
+	if err := ValidateValue(setting, "warn"); err != nil {
+		t.Fatalf("ValidateValue() error = %v, want enum member accepted", err)
+	}
+	if err := ValidateValue(setting, "INFO"); err == nil {
+		t.Fatal("ValidateValue() accepted nonmember value; enum matching must be exact")
+	}
+
+	manifest.OPS.Setup.Settings[len(manifest.OPS.Setup.Settings)-1].Default = "trace"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "invalid default value") {
+		t.Fatalf("Validate() error = %v, want nonmember default rejected", err)
+	}
+}
+
+func TestValidateRejectsInvalidSettingEnums(t *testing.T) {
+	tests := []struct {
+		name    string
+		setting Setting
+		wantErr string
+	}{
+		{name: "non-string type", setting: Setting{ID: "MODE", Label: "Mode", Type: SettingBoolean, Enum: []string{"true"}}, wantErr: "only supported for string"},
+		{name: "empty list", setting: Setting{ID: "MODE", Label: "Mode", Type: SettingString, Enum: []string{}}, wantErr: "must not be empty"},
+		{name: "blank member", setting: Setting{ID: "MODE", Label: "Mode", Type: SettingString, Enum: []string{" "}}, wantErr: "non-blank"},
+		{name: "control character", setting: Setting{ID: "MODE", Label: "Mode", Type: SettingString, Enum: []string{"line\nbreak"}}, wantErr: "control characters"},
+		{name: "duplicate member", setting: Setting{ID: "MODE", Label: "Mode", Type: SettingString, Enum: []string{"one", "one"}}, wantErr: "duplicate member"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := validManifest()
+			manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, test.setting)
+			if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("Validate() error = %v, want substring %q", err, test.wantErr)
 			}
 		})
 	}
@@ -286,8 +419,8 @@ func TestValidateSupportsNonSecretDefaultsAndConditionalRequirements(t *testing.
 		t.Fatalf("Validate() error = %v, want conditional setup metadata accepted", err)
 	}
 
-	manifest.OPS.Setup.Settings[2].Default = "not-allowed"
-	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "must not declare a default") {
+	manifest.OPS.Setup.Defaults = map[string]string{"DATABASE_URL": "not-allowed"}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "cannot set secret") {
 		t.Fatalf("Validate() error = %v, want secret default rejection", err)
 	}
 
@@ -336,15 +469,19 @@ func writeManifest(t *testing.T, projectDir, text string) {
 }
 
 func validManifest() Manifest {
-	return Manifest{
+	manifest := Manifest{
 		Project: ProjectMetadata{Name: "sample"},
 		OPS: OPSMetadata{
 			Version: ManifestVersion,
 			Adapter: "sample",
 			Setup: SetupSpec{
-				Providers: []Provider{{ID: "database", Name: "Database", URL: "https://database.podatki.gov.pl/"}},
-				Settings:  []Setting{{ID: "DATABASE_URL", Label: "Database URL", Type: SettingString, Required: true, Secret: true, Provider: "database"}},
+				Catalog: ProviderCatalogSpec{"database": {"postgresql"}},
 			},
 		},
 	}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		panic(err)
+	}
+	return normalized
 }

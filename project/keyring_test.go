@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/zalando/go-keyring"
 )
 
 func TestKeyringSecretStoreSetGetDelete(t *testing.T) {
@@ -63,7 +61,7 @@ func TestNativeSecretStoreFailsClosedWhenKeyringUnavailable(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	backend := newFakeKeyring()
 	backend.getErr = errors.New("service unavailable")
-	if _, err := newNativeSecretStoreWithBackend(project, backend); err == nil || !strings.Contains(err.Error(), "native OS keyring is unavailable") {
+	if _, err := newNativeSecretStoreWithBackend(project, backend); err == nil || !strings.Contains(err.Error(), "native secret store is unavailable") {
 		t.Fatalf("newNativeSecretStoreWithBackend() error = %v, want unavailable error", err)
 	}
 }
@@ -137,7 +135,7 @@ func (backend *fakeKeyring) Get(service, user string) (string, error) {
 	}
 	value, exists := backend.values[service+"\x00"+user]
 	if !exists {
-		return "", keyring.ErrNotFound
+		return "", errSecretNotFound
 	}
 	return value, nil
 }
@@ -153,7 +151,7 @@ func (backend *fakeKeyring) Set(service, user, password string) error {
 func (backend *fakeKeyring) Delete(service, user string) error {
 	key := service + "\x00" + user
 	if _, exists := backend.values[key]; !exists {
-		return keyring.ErrNotFound
+		return errSecretNotFound
 	}
 	delete(backend.values, key)
 	return nil

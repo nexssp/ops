@@ -53,7 +53,25 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	if config.Profiles == nil {
 		config.Profiles = make(map[string]VPSProfile)
 	}
-	profileName := project.Manifest.OPS.Deployment.Profile
+	projectName := project.Manifest.Project.Name
+	profileName := config.ActiveProfiles[projectName]
+	if profileName == "" {
+		profileName = project.Manifest.OPS.Deployment.Profile
+	}
+	if len(config.Profiles) > 0 {
+		var selected bool
+		profileName, selected, err = chooseTargetProfile(config, projectName, profileName, ui)
+		if err != nil {
+			return targetPromptError(err)
+		}
+		if !selected {
+			return nil
+		}
+	}
+	if config.ActiveProfiles == nil {
+		config.ActiveProfiles = make(map[string]string)
+	}
+	config.ActiveProfiles[projectName] = profileName
 	profile, profileExists := config.Profiles[profileName]
 	if !profileExists {
 		profile = VPSProfile{Projects: make(map[string]VPSProjectTarget)}
@@ -89,10 +107,17 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		}
 	}
 
-	projectName := project.Manifest.Project.Name
 	binding, bindingExists := profile.Projects[projectName]
+	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.LocalBackupDirectory == "" {
+		binding.LocalBackupDirectory = defaultLocalBackupDirectory(profilesPath, projectName)
+	}
 	if !bindingExists {
 		ui.Info("Configure this project's release root and runtime bindings in the private target profile.")
+	} else if profileExists {
+		profile, binding, err = editSavedTargetProfile(ui, project, profile, binding)
+		if err != nil {
+			return targetPromptError(err)
+		}
 	}
 	if binding.Root == "" {
 		if binding.Root, err = promptTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", true, ""); err != nil {
@@ -100,7 +125,13 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		}
 	}
 	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
-		if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute path for verified PostgreSQL dumps, outside the release root.", true, ""); err != nil {
+		if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps; do not overlap releases or current/previous code pointers.", true, ""); err != nil {
+			return targetPromptError(err)
+		}
+	}
+	if project.Manifest.OPS.Deployment.PostgresBackup != nil && !bindingExists {
+		binding.LocalBackupDirectory, err = promptTargetValue(ui, "Local PostgreSQL backup download directory", "Private local folder for verified snapshot bundles; saved only in this private target profile.", false, binding.LocalBackupDirectory)
+		if err != nil {
 			return targetPromptError(err)
 		}
 	}
@@ -131,10 +162,22 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 			return targetPromptError(err)
 		}
 	}
+	if deployment.PostgresBackup != nil {
+		if binding.LocalBackupDirectory == "" {
+			return fmt.Errorf("local PostgreSQL backup download directory is required")
+		}
+		binding.LocalBackupDirectory, err = filepath.Abs(binding.LocalBackupDirectory)
+		if err != nil {
+			return fmt.Errorf("resolve local PostgreSQL backup download directory")
+		}
+		if err := ensureTargetProfilesPathOutsideProject(binding.LocalBackupDirectory, project.Dir); err != nil {
+			return fmt.Errorf("local PostgreSQL backup download directory: %w", err)
+		}
+	}
 	profile.Projects[projectName] = binding
 
 	if deployment.RedisACL != nil && profile.Redis == nil {
-		ui.Info("Configure the Redis provisioning endpoint. The administrator credential is entered later in project setup and stored only in the profile keyring.")
+		ui.Info("Configure the Redis provisioning endpoint. The administrator credential is entered later in project setup and stored only in the profile's native secret store.")
 		redis := &VPSRedisTarget{}
 		if redis.Host, err = promptTargetValue(ui, "Redis host", "Reachable from the VPS; use a private address where possible.", true, ""); err != nil {
 			return targetPromptError(err)
@@ -187,7 +230,7 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		}
 		openObserve.AuthSecretRef = deployment.Observability.AuthSecretSetting
 		if openObserve.AuthSecretRef == "" {
-			if openObserve.AuthSecretRef, err = promptTargetValue(ui, "OpenObserve auth secret reference", "Optional ID of a declared secret setting stored in the target keyring.", false, ""); err != nil {
+			if openObserve.AuthSecretRef, err = promptTargetValue(ui, "OpenObserve auth secret reference", "Optional ID of a declared secret setting stored in the target's native secret store.", false, ""); err != nil {
 				return targetPromptError(err)
 			}
 		}
@@ -241,6 +284,10 @@ func ensureTargetProfilesPathOutsideProject(profilesPath, projectDir string) err
 		return fmt.Errorf("private target profile must be stored outside the project repository")
 	}
 	return nil
+}
+
+func defaultLocalBackupDirectory(profilesPath, projectName string) string {
+	return filepath.Join(filepath.Dir(profilesPath), "backups", projectName)
 }
 
 func resolveFuturePath(filePath string) (string, error) {

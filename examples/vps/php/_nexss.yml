@@ -5,30 +5,21 @@ ops:
   version: 1
   adapter: vps
   setup:
-    providers:
-      - id: database
-        name: PostgreSQL documentation
-        url: https://www.postgresql.org/docs/
+    catalog:
+      cache:
+        - redis
+      database:
+        - postgresql
+      observability:
+        - openobserve
     settings:
-      - id: DATABASE_URL
-        label: PostgreSQL connection string
-        description: Connection string for the existing project database.
-        type: string
-        required: true
-        secret: true
-        provider: database
       - id: REDIS_ADMIN
         label: Redis provisioning credential
         description: Target administrator credential used only to provision this project's ACL account.
         type: string
         required: true
         secret: true
-      - id: OTEL_AUTH
-        label: OpenObserve auth header
-        description: Optional shared collector authorization header.
-        type: string
-        required: false
-        secret: true
+        provider: redis
 
   development:
     setup:
@@ -50,9 +41,6 @@ ops:
     runtime:
       kind: static
       environment_file_link: .env
-    environment:
-      - name: DATABASE_URL
-        setting: DATABASE_URL
     health:
       kind: readiness
       path: /health/ready

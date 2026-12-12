@@ -1,31 +1,36 @@
 # Project setup and deployment
 
-The OPS project contract gives projects one generic setup and deployment entry point while keeping app-specific behavior in adapters. A folder describes settings and provider links in `_nexss.yml`; the adapter validates project-specific rules, stores credentials, reports readiness, and performs that project's deploy steps.
+The OPS project contract gives projects one generic setup and deployment entry point while keeping app-specific behavior in adapters. A folder selects providers from the OPS-owned catalog and declares its app-specific settings in `_nexss.yml`; the adapter validates project-specific rules, stores credentials, reports readiness, and performs that project's deploy steps.
 
 ## Add setup metadata to `_nexss.yml`
 
 ```yaml
 project:
   name: sample-service
-  # Optional: share keyring values with another manifest/component.
+  # Optional: share native secret values with another manifest/component.
   secret_namespace: sample-auth
 
 ops:
   version: 1
   adapter: sample-service
   setup:
-    providers:
-      - id: database
-        name: PostgreSQL documentation
-        url: https://www.postgresql.org/docs/
+    catalog:
+      database:
+        - postgresql
+      login:
+        - google
+      payments:
+        - stripe
+      email:
+        - resend
+      security:
+        - turnstile
+      ai:
+        - openai-compatible
+        - openai-compatible
+    defaults:
+      DB_MAX_CONNS: "50"
     settings:
-      - id: DATABASE_URL
-        label: Database connection string
-        description: Used by the service at runtime.
-        type: string
-        required: true
-        secret: true
-        provider: database
       - id: BASE_URL
         label: Public service URL
         type: url
@@ -36,7 +41,9 @@ ops:
         required: false
 ```
 
-The `ops.version` value is required and currently must be `1`. Adapter-backed projects require a lowercase `ops.adapter` identifier. Provider and setting IDs must be unique. Provider URLs must be absolute HTTP or HTTPS links without embedded credentials. OPS validates only its own section and leaves other existing sections such as `sdk` and `deploy` for their existing consumers. Unknown keys inside `ops` are rejected to catch configuration typos. `project.secret_namespace` is optional; use the same explicit namespace in separate manifests only when they intentionally share keyring values. Without it, project folders remain isolated.
+The `ops.version` value is required and currently must be `1`. Adapter-backed projects require a lowercase `ops.adapter` identifier. Provider definitions—including names, documentation links, categories, types, and standard environment-field schemas—live in the versioned OPS-owned [`project/providers.yml`](../project/providers.yml), embedded in the Go binary and used by both provider inspection commands and manifest loading. Select providers by ID only under `ops.setup.catalog.<category>`; each entry is a string such as `postgresql`, not a project-authored schema. Projects declare only app-specific settings, mappings, and defaults. `ops.setup.defaults` can override a non-secret catalog or app setting's default by ID without restating its field schema. When a provider allows multiple instances, repeat its ID; OPS generates distinct provider and field IDs (for example, `OPENAI_COMPATIBLE_1_BASE_URL` and `OPENAI_COMPATIBLE_2_BASE_URL`). `nexssp providers list` and `nexssp providers info <category>/<id>` inspect this same embedded catalog without requiring a project manifest. Provider and setting IDs must be unique, and catalog URLs must be absolute HTTP or HTTPS links without embedded credentials. OPS validates only its own section and leaves other existing sections such as `sdk` and `deploy` for their existing consumers. Unknown keys inside `ops` are rejected to catch configuration typos. `project.secret_namespace` is optional; use the same explicit namespace in separate manifests only when they intentionally share settings. Without it, project folders remain isolated.
+
+A setting `label` is optional; when omitted, OPS uses its `id` as the displayed label.
 
 For a project that already has a safe interactive operations workflow, `ops.native_menu.run` can declare its executable and arguments as an array. This launcher-only mode omits both `ops.adapter` and `ops.deployment`; the shared CLI runs the command from the manifest directory and streams the terminal directly, without a shell or adapter-protocol lookup. Generic lifecycle commands are rejected with guidance to use `nexssp project`. The native workflow remains responsible for its own status, confirmations, credentials, deploy, backup, and rollback behavior.
 
@@ -47,12 +54,14 @@ ops:
     run: ["powershell.exe", "-NoProfile", "-File", "ops-menu.ps1"]
 ```
 
-Supported field types are `string`, `url`, `email`, `integer`, and `boolean`. The manifest contains metadata only, never setting values. A `secret: true` setting is entered without terminal echo and passed to the adapter as a transient value. A non-secret `default` can supply a validated initial value. `required_when` can make an otherwise optional setting required when a declared non-secret boolean setting has a specified value. Optional settings support three distinct actions: keep the current value, set a new value, or explicitly clear it. `0` consistently means back or exit.
+Supported field types are `string`, `url`, `email`, `integer`, and `boolean`. The manifest contains metadata only, never setting values. A `secret: true` setting is entered without terminal echo and stored in the host's native credential facility. Other settings are stored in a separate, human-readable JSON file under the user's OPS configuration directory. A non-secret `default` can supply a validated initial value. `required_when` can make an otherwise optional setting required when a declared non-secret boolean setting has a specified value. Optional settings support three distinct actions: keep the current value, set a new value, or explicitly clear it. `0` consistently means back or exit. Catalog entries and their generated settings are configuration metadata: the project's adapter must implement any actual login, payment, email, security, or AI runtime integration.
 
 ## Commands
 
 ```sh
 nexssp setup
+nexssp providers list
+nexssp providers info database/postgresql
 nexssp setup --project ./path/to/project
 nexssp dev setup
 nexssp dev
@@ -94,15 +103,17 @@ func main() {
 }
 ```
 
-`Configure` receives explicit `set`, `keep`, and `clear` operations and the absolute project directory. It must validate all values before applying any changes, write ordinary configuration atomically where practical, and avoid partial secret writes. If an apply cannot be completed safely, roll back changes where possible and return a stable `project.AdapterError` code such as `apply_partial`; the CLI reports the code without echoing the values. A failure after partial writes cannot be made globally atomic across an arbitrary project filesystem and the host keyring, so each adapter must define its rollback behavior clearly.
+`Configure` receives explicit `set`, `keep`, and `clear` operations and the absolute project directory. It must validate all values before applying any changes, write ordinary configuration atomically where practical, and avoid partial secret writes. If an apply cannot be completed safely, roll back changes where possible and return a stable `project.AdapterError` code such as `apply_partial`; the CLI reports the code without echoing the values. A failure after partial writes cannot be made globally atomic across an arbitrary project filesystem and the host's native secret store, so each adapter must define its rollback behavior clearly.
 
 `Readiness` is read-only and returns value-free checks. Each setting's check is marked required according to its declared requirement, including `required_when` conditions resolved from the current boolean setting or its default. A required check must be `ready` to allow setup to keep that value or to allow deployment. Adapters may add other checks such as database connectivity or migration state. Check IDs and status values are validated, and messages must not include secrets or provider response bodies.
 
-## Secret storage
+## Settings storage
 
-The default `SecretStore` implementation uses the host's native credential facility through [go-keyring](https://github.com/zalando/go-keyring): macOS Keychain, Windows Credential Manager, and Linux/BSD Secret Service over D-Bus. Secrets are namespaced by adapter, project name, and absolute project directory, so two project folders do not share the same keys. Moving a project folder creates a different namespace. There is no plaintext-file fallback.
+The default `SecretStore` boundary routes `secret: true` values to a platform-native backend: on Windows it protects values with DPAPI `CryptProtectData` at `CurrentUser` scope and persists only ciphertext in the current user's application configuration directory; on macOS and Linux/BSD it uses [go-keyring](https://github.com/zalando/go-keyring) with Keychain or Secret Service. Project and target-profile namespaces are separated, and the Windows backend has no plaintext-file fallback. On Unix-like systems, secret values are not written to files. Secret namespaces are keyed by adapter, project name, and absolute project directory, so two project folders do not share the same keys. Moving a project folder creates a different namespace.
 
-Linux requires an active Secret Service implementation, commonly GNOME Keyring. Headless servers may not have one; in that case setup fails before prompting and asks the owner to make a Secret Service available or provide a separately reviewed backend. The shared CLI does not write credentials to `_nexss.yml`, shell profiles, or temporary files.
+Non-secret values are written atomically to a separate JSON file under the OS user's configuration directory; on Unix-like systems the file and directory are restricted to the user (`0600` file, `0700` directory). This file is readable, not encrypted, and stores only settings whose manifest does not mark them secret. If the manifest also declares secret settings, existing non-secret values from older OPS keyring storage migrate to the JSON store on first read. An ordinary-only project does not require or probe the native secret backend; any legacy values still stored there must be entered into the readable settings store. The Windows ordinary-settings file lives under the current user's application configuration directory and inherits that directory's Windows access controls.
+
+Linux requires an active Secret Service implementation, commonly GNOME Keyring, when a project declares secret settings. Headless secret-bearing setups fail before prompting and ask the owner to make a Secret Service available or provide a separately reviewed backend. The shared CLI does not write secret values to `_nexss.yml`, shell profiles, or temporary files.
 
 ## Implementing an adapter
 

@@ -1,0 +1,420 @@
+package project
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestNormalizeCategoryProviderCatalog(t *testing.T) {
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "provider-catalog-sample"},
+		OPS: OPSMetadata{
+			Setup: SetupSpec{Catalog: ProviderCatalogSpec{
+				"database":      {"postgresql"},
+				"login":         {"google", "github", "facebook", "apple"},
+				"payments":      {"stripe", "paypal"},
+				"ai":            {"ollama-cloud", "ollama-local", "deepseek", "openai-compatible", "openai-compatible", "gemini"},
+				"email":         {"resend", "smtp"},
+				"security":      {"turnstile"},
+				"storage":       {"local-storage", "s3-compatible", "nats-jetstream"},
+				"observability": {"openobserve"},
+				"cache":         {"redis"},
+			}},
+			Deployment: &DeploymentSpec{Environment: []EnvironmentBinding{{Name: "BASE_URL"}}},
+		},
+	}
+
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	if len(normalized.OPS.Setup.Providers) != 21 {
+		t.Fatalf("provider count = %d, want 21", len(normalized.OPS.Setup.Providers))
+	}
+	providers := make(map[string]Provider, len(normalized.OPS.Setup.Providers))
+	for _, provider := range normalized.OPS.Setup.Providers {
+		providers[provider.ID] = provider
+	}
+	postgres := providers["postgresql"]
+	if postgres.ID != "postgresql" || postgres.Name != "PostgreSQL" || postgres.Purpose == "" || postgres.URL == "" || postgres.Category != "database" {
+		t.Fatalf("provider metadata was not generated from OPS catalog: %+v", postgres)
+	}
+	for id, category := range map[string]string{
+		"resend": "email", "smtp": "email", "turnstile": "security", "openobserve": "observability", "redis": "cache",
+	} {
+		if providers[id].Category != category {
+			t.Errorf("provider %q category = %q, want %q", id, providers[id].Category, category)
+		}
+	}
+	for _, id := range []string{"openai_compatible_1", "openai_compatible_2"} {
+		if providers[id].ID != id {
+			t.Errorf("repeated OpenAI-compatible provider %q was not normalized: %+v", id, providers[id])
+		}
+	}
+
+	if len(normalized.OPS.Setup.Settings) != 50 {
+		t.Fatalf("generated setting count = %d, want 50", len(normalized.OPS.Setup.Settings))
+	}
+	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
+	for _, setting := range normalized.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	for _, id := range []string{
+		"DATABASE_URL", "DB_MAX_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME",
+		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
+		"FACEBOOK_CLIENT_ID", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64",
+		"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_WEBHOOK_ID",
+		"OLLAMA_CLOUD_API_KEY", "OLLAMA_CLOUD_MODEL", "OLLAMA_LOCAL_BASE_URL", "OLLAMA_LOCAL_MODEL",
+		"DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL",
+		"OPENAI_COMPATIBLE_1_BASE_URL", "OPENAI_COMPATIBLE_1_API_KEY", "OPENAI_COMPATIBLE_1_MODEL",
+		"OPENAI_COMPATIBLE_2_BASE_URL", "OPENAI_COMPATIBLE_2_API_KEY", "OPENAI_COMPATIBLE_2_MODEL",
+		"RESEND_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS",
+		"TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "BLOB_STORE_LOCAL_BASE_URL",
+		"S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_FORCE_PATH_STYLE",
+		"NATS_URL", "NATS_BUCKET", "OTEL_AUTH",
+	} {
+		if _, exists := settings[id]; !exists {
+			t.Errorf("catalog-generated setting %q is missing", id)
+		}
+	}
+	for id, wantRequired := range map[string]bool{
+		"DATABASE_URL": true, "TURNSTILE_SITE_KEY": true, "TURNSTILE_SECRET_KEY": true,
+		"SMTP_HOST": false, "RESEND_API_KEY": false,
+	} {
+		if got := settings[id].Required; got != wantRequired {
+			t.Errorf("setting %q Required = %t, want %t", id, got, wantRequired)
+		}
+	}
+	for id, wantSecret := range map[string]bool{
+		"DATABASE_URL": true, "GOOGLE_CLIENT_SECRET": true, "GITHUB_CLIENT_SECRET": true,
+		"APPLE_PRIVATE_KEY_BASE64": true, "STRIPE_SECRET_KEY": true, "STRIPE_WEBHOOK_SECRET": true,
+		"PAYPAL_CLIENT_SECRET": true, "OLLAMA_CLOUD_API_KEY": true, "DEEPSEEK_API_KEY": true,
+		"GEMINI_API_KEY": true, "OPENAI_COMPATIBLE_1_API_KEY": true, "OPENAI_COMPATIBLE_2_API_KEY": true,
+		"RESEND_API_KEY": true, "SMTP_USER": true, "SMTP_PASS": true, "TURNSTILE_SECRET_KEY": true,
+		"S3_ACCESS_KEY": true, "S3_SECRET_KEY": true, "OTEL_AUTH": true,
+		"FACEBOOK_CLIENT_ID": false, "OPENAI_COMPATIBLE_1_BASE_URL": false, "OPENAI_COMPATIBLE_2_BASE_URL": false,
+	} {
+		if got := settings[id].Secret; got != wantSecret {
+			t.Errorf("setting %q Secret = %t, want %t", id, got, wantSecret)
+		}
+	}
+	for id, wantDefault := range map[string]string{
+		"DB_MAX_CONNS": "25", "DB_MAX_IDLE_CONNS": "5", "DB_CONN_MAX_IDLE_TIME": "5m",
+		"DB_CONN_MAX_LIFETIME": "30m", "SMTP_PORT": "587", "OLLAMA_LOCAL_BASE_URL": "http://localhost:11434",
+		"S3_REGION": "us-east-1", "S3_FORCE_PATH_STYLE": "false", "NATS_BUCKET": "nexss-blobs",
+		"BLOB_STORE_LOCAL_BASE_URL": "/public/blobs",
+	} {
+		if got := settings[id].Default; got != wantDefault {
+			t.Errorf("setting %q Default = %q, want %q", id, got, wantDefault)
+		}
+	}
+	if settings["SMTP_USER"].Description == "" || settings["SMTP_PASS"].Description == "" {
+		t.Fatal("SMTP field pairing guidance was not expanded from catalog conditional notes")
+	}
+	if settings["OPENAI_COMPATIBLE_1_API_KEY"].Provider != "openai_compatible_1" || settings["OPENAI_COMPATIBLE_2_API_KEY"].Provider != "openai_compatible_2" {
+		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
+	}
+	if len(normalized.OPS.Deployment.Environment) != 51 {
+		t.Fatalf("runtime binding count = %d, want BASE_URL plus 50 generated bindings", len(normalized.OPS.Deployment.Environment))
+	}
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		if binding.Name != binding.Setting {
+			t.Errorf("runtime binding = %+v, want identical name and setting", binding)
+		}
+	}
+
+	again, err := normalizeManifest(normalized)
+	if err != nil {
+		t.Fatalf("second normalizeManifest() error = %v", err)
+	}
+	if !reflect.DeepEqual(again, normalized) {
+		t.Fatal("normalization is not idempotent")
+	}
+}
+
+func TestBuiltinProviderCatalogIncludesProviderOwnedFields(t *testing.T) {
+	catalog, err := builtinProviderCatalog()
+	if err != nil {
+		t.Fatalf("builtinProviderCatalog() error = %v", err)
+	}
+	for id, category := range map[string]string{
+		"resend": "email", "smtp": "email", "turnstile": "security", "postgresql": "database",
+		"google": "login", "stripe": "payments", "openai-compatible": "ai", "ollama-cloud": "ai",
+		"ollama-local": "ai", "deepseek": "ai", "gemini": "ai", "openobserve": "observability",
+	} {
+		if got := catalog[id].Category; got != category {
+			t.Errorf("catalog provider %q category = %q, want %q", id, got, category)
+		}
+		if catalog[id].Purpose == "" || catalog[id].DocsURL == "" {
+			t.Errorf("catalog provider %q is missing purpose or documentation URL", id)
+		}
+	}
+	for providerID, fieldID := range map[string]string{
+		"turnstile": "TURNSTILE_SITE_KEY", "resend": "RESEND_API_KEY", "smtp": "SMTP_HOST",
+		"postgresql": "DATABASE_URL", "openobserve": "OTEL_AUTH",
+	} {
+		found := false
+		for _, field := range catalog[providerID].Fields {
+			if field.Name == fieldID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("catalog provider %q does not own standard field %q", providerID, fieldID)
+		}
+	}
+}
+
+func TestProviderCatalogListAndInfoUseEmbeddedDefinitions(t *testing.T) {
+	entries, err := ListProviderCatalog()
+	if err != nil {
+		t.Fatalf("ListProviderCatalog() error = %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("ListProviderCatalog() returned no providers")
+	}
+	for index, entry := range entries {
+		if entry.Name == "" || entry.Purpose == "" || entry.DocsURL == "" {
+			t.Errorf("catalog entry %q is missing display metadata", entry.ID)
+		}
+		if index > 0 {
+			previous := entries[index-1]
+			if previous.Category > entry.Category || previous.Category == entry.Category && previous.ID > entry.ID {
+				t.Fatalf("catalog list is not sorted: %q precedes %q", previous.Category+"/"+previous.ID, entry.Category+"/"+entry.ID)
+			}
+		}
+	}
+
+	turnstile, err := LookupProviderCatalog("security", "turnstile")
+	if err != nil {
+		t.Fatalf("LookupProviderCatalog() error = %v", err)
+	}
+	if turnstile.Name != "Cloudflare Turnstile" || len(turnstile.Fields) != 2 || turnstile.Fields[0].Name != "TURNSTILE_SITE_KEY" || !turnstile.Fields[0].Required || !turnstile.Fields[1].Secret {
+		t.Fatalf("unexpected Turnstile catalog details: %+v", turnstile)
+	}
+	if _, err := LookupProviderCatalog("email", "turnstile"); err == nil {
+		t.Fatal("LookupProviderCatalog() accepted a provider under the wrong category")
+	}
+
+	openAICompatible, err := LookupProviderCatalog("ai", "openai-compatible")
+	if err != nil {
+		t.Fatalf("LookupProviderCatalog(openai-compatible) error = %v", err)
+	}
+	if !openAICompatible.AllowMultipleInstances || len(openAICompatible.Fields) != 3 || openAICompatible.Fields[0].Name != "{{PREFIX}}_BASE_URL" || !openAICompatible.Fields[0].InstanceTemplate {
+		t.Fatalf("unexpected OpenAI-compatible catalog details: %+v", openAICompatible)
+	}
+}
+
+func TestNormalizeManifestInfersIdenticalEnvironmentBindings(t *testing.T) {
+	manifest := Manifest{OPS: OPSMetadata{Deployment: &DeploymentSpec{
+		Environment:      []EnvironmentBinding{{Name: "DATABASE_URL"}, {Setting: "LOG_LEVEL"}},
+		BuildEnvironment: []BuildEnvironmentBinding{{Name: "PUBLIC_ORIGIN"}, {Setting: "PUBLIC_TOKEN"}},
+	}}}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		if binding.Name != binding.Setting {
+			t.Errorf("runtime binding = %+v, want inferred identical names", binding)
+		}
+	}
+	for _, binding := range normalized.OPS.Deployment.BuildEnvironment {
+		if binding.Name != binding.Setting {
+			t.Errorf("build binding = %+v, want inferred identical names", binding)
+		}
+	}
+}
+
+func TestNormalizeManifestInfersRuntimeEnvironmentFromSettings(t *testing.T) {
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "environment-inference"},
+		OPS: OPSMetadata{
+			Setup: SetupSpec{
+				Catalog: ProviderCatalogSpec{"login": {"google"}},
+				Settings: []Setting{
+					{ID: "DATABASE_URL"},
+					{ID: "SETUP_ONLY"},
+					{ID: "PUBLIC_ORIGIN"},
+				},
+			},
+			Deployment: &DeploymentSpec{
+				EnvironmentFromSettings: true,
+				EnvironmentExclude:      []string{"SETUP_ONLY"},
+				Environment:             []EnvironmentBinding{{Name: "PUBLIC_URL", Setting: "PUBLIC_ORIGIN"}},
+			},
+		},
+	}
+
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	got := make(map[string]string, len(normalized.OPS.Deployment.Environment))
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		got[binding.Name] = binding.Setting
+	}
+	want := map[string]string{
+		"PUBLIC_URL":           "PUBLIC_ORIGIN",
+		"DATABASE_URL":         "DATABASE_URL",
+		"SETUP_ONLY":           "SETUP_ONLY",
+		"GOOGLE_CLIENT_ID":     "GOOGLE_CLIENT_ID",
+		"GOOGLE_CLIENT_SECRET": "GOOGLE_CLIENT_SECRET",
+	}
+	delete(want, "SETUP_ONLY")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("runtime bindings = %#v, want %#v", got, want)
+	}
+	again, err := normalizeManifest(normalized)
+	if err != nil {
+		t.Fatalf("second normalizeManifest() error = %v", err)
+	}
+	if !reflect.DeepEqual(again, normalized) {
+		t.Fatal("environment inference normalization is not idempotent")
+	}
+}
+
+func TestNormalizeManifestValidatesEnvironmentExclusions(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		inference  bool
+		exclusions []string
+		want       string
+	}{
+		{name: "unknown setting", inference: true, exclusions: []string{"MISSING"}, want: "unknown setup setting"},
+		{name: "duplicate setting", inference: true, exclusions: []string{"SETUP_ONLY", "SETUP_ONLY"}, want: "duplicate setting"},
+		{name: "requires inference", exclusions: []string{"SETUP_ONLY"}, want: "requires environment_from_settings"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := Manifest{
+				Project: ProjectMetadata{Name: "environment-exclusion"},
+				OPS: OPSMetadata{
+					Setup: SetupSpec{Settings: []Setting{{ID: "SETUP_ONLY"}}},
+					Deployment: &DeploymentSpec{
+						EnvironmentFromSettings: test.inference,
+						EnvironmentExclude:      test.exclusions,
+					},
+				},
+			}
+			_, err := normalizeManifest(manifest)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("normalizeManifest() error = %v, want substring %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeManifestInfersSettingLabelFromID(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Settings[0].Label = ""
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	if got, want := normalized.OPS.Setup.Settings[0].Label, normalized.OPS.Setup.Settings[0].ID; got != want {
+		t.Fatalf("inferred label = %q, want setting ID %q", got, want)
+	}
+	if manifest.OPS.Setup.Settings[0].Label != "" {
+		t.Fatal("normalization mutated the input manifest")
+	}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want omitted label accepted", err)
+	}
+}
+
+func TestNormalizeManifestMergesCatalogWithInferredRuntimeBinding(t *testing.T) {
+	manifest := Manifest{OPS: OPSMetadata{
+		Setup:      SetupSpec{Catalog: ProviderCatalogSpec{"login": {"google"}}},
+		Deployment: &DeploymentSpec{Environment: []EnvironmentBinding{{Name: "GOOGLE_CLIENT_ID"}}},
+	}}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	if len(normalized.OPS.Deployment.Environment) != 2 {
+		t.Fatalf("runtime binding count = %d, want existing client ID plus generated client secret", len(normalized.OPS.Deployment.Environment))
+	}
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		if binding.Name != binding.Setting {
+			t.Errorf("runtime binding = %+v, want identical names", binding)
+		}
+	}
+}
+
+func TestNormalizeProviderDefaultOverrides(t *testing.T) {
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "sample"},
+		OPS: OPSMetadata{
+			Version: ManifestVersion,
+			Adapter: "sample",
+			Setup: SetupSpec{
+				Catalog:  ProviderCatalogSpec{"database": {"postgresql"}},
+				Defaults: map[string]string{"DB_MAX_CONNS": "50"},
+			},
+		},
+	}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
+	for _, setting := range normalized.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	if settings["DB_MAX_CONNS"].Default != "50" || settings["DB_MAX_IDLE_CONNS"].Default != "5" {
+		t.Fatalf("project default override changed unexpected settings: DB_MAX_CONNS=%q DB_MAX_IDLE_CONNS=%q", settings["DB_MAX_CONNS"].Default, settings["DB_MAX_IDLE_CONNS"].Default)
+	}
+	again, err := normalizeManifest(normalized)
+	if err != nil || !reflect.DeepEqual(again, normalized) {
+		t.Fatalf("provider default override normalization is not idempotent: error=%v", err)
+	}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want valid provider default override", err)
+	}
+
+	for name, defaults := range map[string]map[string]string{
+		"unknown field": {"MISSING": "value"},
+		"secret field":  {"DATABASE_URL": "postgres://example/db"},
+		"invalid type":  {"DB_MAX_CONNS": "many"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := Manifest{OPS: OPSMetadata{Setup: SetupSpec{
+				Catalog:  ProviderCatalogSpec{"database": {"postgresql"}},
+				Defaults: defaults,
+			}}}
+			if _, err := normalizeManifest(candidate); err == nil {
+				t.Fatal("normalizeManifest() unexpectedly accepted invalid project defaults")
+			}
+		})
+	}
+}
+
+func TestNormalizeBuiltinProviderCatalogRejectsInvalidSelections(t *testing.T) {
+	tests := []struct {
+		name          string
+		catalog       ProviderCatalogSpec
+		settings      []Setting
+		wantSubstring string
+	}{
+		{name: "unknown provider", catalog: ProviderCatalogSpec{"login": {"microsoft"}}, wantSubstring: "unknown provider"},
+		{name: "wrong category", catalog: ProviderCatalogSpec{"login": {"paypal"}}, wantSubstring: "unknown provider"},
+		{name: "duplicate provider", catalog: ProviderCatalogSpec{"login": {"google", "google"}}, wantSubstring: "duplicate provider instance"},
+		{
+			name:          "conflicting generated setting",
+			catalog:       ProviderCatalogSpec{"login": {"google"}},
+			settings:      []Setting{{ID: "GOOGLE_CLIENT_ID", Label: "Google ID", Type: SettingString}},
+			wantSubstring: "conflicts with project setting",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := Manifest{OPS: OPSMetadata{Setup: SetupSpec{Catalog: test.catalog, Settings: test.settings}}}
+			_, err := normalizeBuiltinProviders(manifest)
+			if err == nil || !strings.Contains(err.Error(), test.wantSubstring) {
+				t.Fatalf("normalizeBuiltinProviders() error = %v, want %q", err, test.wantSubstring)
+			}
+		})
+	}
+}

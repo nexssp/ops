@@ -217,6 +217,21 @@ type EnvironmentAdapter interface {
 	UndoEnvironment(ctx context.Context, project ProjectContext, secrets SecretStore) error
 }
 
+// ReleaseRecord describes one immutable code release without exposing remote
+// file contents or environment values.
+type ReleaseRecord struct {
+	ID       string
+	Active   bool
+	Previous bool
+}
+
+// ReleaseManagementClient exposes read-only release inventory and explicit
+// pruning for adapters that can safely protect active and previous releases.
+type ReleaseManagementClient interface {
+	ListReleases(ctx context.Context, project ProjectContext) ([]ReleaseRecord, error)
+	CleanupReleases(ctx context.Context, project ProjectContext, releaseIDs []string) error
+}
+
 // AdapterError carries a stable, non-secret error code across the adapter
 // process boundary. Do not put raw values or provider responses in Code.
 type AdapterError struct {

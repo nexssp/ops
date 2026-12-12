@@ -21,6 +21,21 @@ func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
 	if err := Validate(manifest); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
+	manifest.OPS.Deployment.Runtime.SystemdScope = "user"
+	manifest.OPS.Deployment.Health.RunFrom = "target"
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with user service scope and target health probe error = %v", err)
+	}
+	manifest.OPS.Deployment.Runtime.Kind = "static"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "requires runtime.kind: systemd") {
+		t.Fatalf("Validate() with static runtime and user scope error = %v, want scope/runtime mismatch", err)
+	}
+	manifest = deploymentTestManifest()
+	manifest.OPS.Deployment.Health.RunFrom = "remote"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "run_from must be controller or target") {
+		t.Fatalf("Validate() with unsupported health location error = %v, want location validation", err)
+	}
+	manifest = deploymentTestManifest()
 
 	manifest.OPS.Deployment.RedisACL.KeyPattern = "~*"
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "key_pattern") {
@@ -81,6 +96,24 @@ func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
 	}
 }
 
+func TestValidateDeploymentExecutableArtifactPaths(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Artifact.ExecutableFiles = []string{"bin/app"}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with executable artifact path error = %v", err)
+	}
+
+	manifest.OPS.Deployment.Artifact.ExecutableFiles = []string{"bin/app", "bin/app"}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "duplicate path") {
+		t.Fatalf("Validate() with duplicate executable artifact path error = %v, want duplicate rejection", err)
+	}
+
+	manifest.OPS.Deployment.Artifact.ExecutableFiles = []string{"../outside"}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "executable_files") {
+		t.Fatalf("Validate() with escaping executable artifact path error = %v, want unsafe path rejection", err)
+	}
+}
+
 func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 	projectDir := t.TempDir()
 	outputPath := filepath.Join(projectDir, "build-env.txt")
@@ -96,6 +129,44 @@ func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(contents), "public-test-key|") {
 		t.Fatalf("build environment output = %q, want injected public key and inherited PATH", contents)
+	}
+}
+
+func TestBuildReleaseWithoutBuildSettingsDoesNotOpenSecretStore(t *testing.T) {
+	projectDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(projectDir, "cache"))
+	artifactDir := filepath.Join(projectDir, "dist")
+	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(artifactDir, "app"), []byte("verified build artifact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := deploymentTestManifest()
+	manifest.Project.Name = "build-without-secret-inputs"
+	manifest.OPS.Deployment.Artifact = ArtifactSpec{Path: "dist"}
+	manifest.OPS.Deployment.Build = nil
+	project := ProjectContext{Dir: projectDir, Manifest: manifest}
+	secretStoreOpened := false
+	client := VPSAdapterClient{NewProjectSecretStore: func(ProjectContext) (SecretStore, error) {
+		secretStoreOpened = true
+		return nil, nil
+	}}
+
+	releaseID, err := client.BuildRelease(context.Background(), project)
+	if err != nil {
+		t.Fatalf("BuildRelease() error = %v", err)
+	}
+	if secretStoreOpened {
+		t.Fatal("BuildRelease() opened the project secret store without build setting bindings")
+	}
+	artifact, err := loadBuiltArtifact(project, releaseID)
+	if err != nil {
+		t.Fatalf("loadBuiltArtifact() error = %v", err)
+	}
+	defer clear(artifact)
+	if len(artifact) == 0 {
+		t.Fatal("verified local build archive is empty")
 	}
 }
 
@@ -118,6 +189,31 @@ func TestTargetProfileAcceptsVersionedPHPServiceAndScopedEnvironmentAccess(t *te
 	profiles.Profiles["production"] = profile
 	if err := ValidateTargetProfiles(profiles); err == nil {
 		t.Fatal("ValidateTargetProfiles() error = nil, want world-readable environment file mode rejection")
+	}
+}
+
+func TestTargetProfileBackupRootMayBeInsideAppRootOutsideLiveReleasePaths(t *testing.T) {
+	root := "/srv/apps/example-project"
+	binding := VPSProjectTarget{
+		Root:       root,
+		BackupRoot: root + "/backups/postgres",
+	}
+	if err := binding.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v, want app-local backup root outside live release paths accepted", err)
+	}
+
+	for _, backupRoot := range []string{
+		root,
+		root + "/releases",
+		root + "/releases/2026-12-12",
+		root + "/current/backups",
+		root + "/previous/backups",
+		"/srv/apps",
+	} {
+		binding.BackupRoot = backupRoot
+		if err := binding.Validate(); err == nil {
+			t.Errorf("Validate(backup_root=%q) error = nil, want overlap with live release paths rejected", backupRoot)
+		}
 	}
 }
 
@@ -227,6 +323,44 @@ func TestPackageArtifactIncludesOnlyDeclaredFilesAndExclusions(t *testing.T) {
 	}
 }
 
+func TestPackageArtifactPreservesDeclaredExecutablePermissions(t *testing.T) {
+	projectDir := t.TempDir()
+	executablePath := filepath.Join(projectDir, "dist", "bin", "app")
+	if err := os.MkdirAll(filepath.Dir(executablePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executablePath, []byte("binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := packageArtifact(projectDir, ArtifactSpec{Path: "dist", ExecutableFiles: []string{"bin/app"}})
+	if err != nil {
+		t.Fatalf("packageArtifact() error = %v", err)
+	}
+	defer clear(archive)
+	compressor, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer compressor.Close()
+	reader := tar.NewReader(compressor)
+	for {
+		header, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == "bin/app" {
+			if header.Mode != 0o755 {
+				t.Fatalf("executable archive mode = %#o, want 0755", header.Mode)
+			}
+			return
+		}
+	}
+	t.Fatal("archive is missing declared executable bin/app")
+}
+
 func TestPackageArtifactRejectsSymlinks(t *testing.T) {
 	projectDir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(projectDir, "dist"), 0o755); err != nil {
@@ -301,7 +435,7 @@ func TestRuntimeValuesIncludeTrackedValuesAndSkipMissingOptionalBindings(t *test
 	manifest.OPS.Deployment.EnvironmentValues = map[string]string{"AUTH_TURNSTILE_ENABLED": "true"}
 	store := newMemorySecretStore()
 	store.values["DATABASE_URL"] = "postgres://example.invalid/db"
-	values, err := (SharedVPSAdapter{}).runtimeValues(context.Background(), ProjectContext{Manifest: manifest}, store, testTargetProfiles().Profiles["production"])
+	values, err := (SharedVPSAdapter{}).runtimeValues(context.Background(), ProjectContext{Manifest: manifest}, store, testTargetProfiles().Profiles["production"], "production")
 	if err != nil {
 		t.Fatalf("runtimeValues() error = %v", err)
 	}
@@ -310,6 +444,40 @@ func TestRuntimeValuesIncludeTrackedValuesAndSkipMissingOptionalBindings(t *test
 	}
 	if _, found := values["OPTIONAL_VALUE"]; found {
 		t.Fatal("missing optional runtime setting was emitted")
+	}
+}
+
+func TestRuntimeValuesConfigureNexssOTLPAndStandardOpenTelemetry(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL = nil
+	projectStore := newMemorySecretStore()
+	projectStore.values["DATABASE_URL"] = "postgres://example.invalid/db"
+	targetStore := newMemorySecretStore()
+	targetStore.values["OTEL_AUTH"] = "Authorization=Bearer test-token"
+	profile := testTargetProfiles().Profiles["production"]
+	profile.OpenObserve = &OpenObserveTarget{
+		Endpoint:      "http://observe.example.invalid/api/default",
+		AuthSecretRef: "OTEL_AUTH",
+	}
+	adapter := SharedVPSAdapter{
+		NewTargetSecretStore: func(string) (SecretStore, error) { return targetStore, nil },
+	}
+	values, err := adapter.runtimeValues(context.Background(), ProjectContext{Manifest: manifest}, projectStore, profile, "production")
+	if err != nil {
+		t.Fatalf("runtimeValues() error = %v", err)
+	}
+	for name, want := range map[string]string{
+		"OTLP_ENDPOINT":               profile.OpenObserve.Endpoint,
+		"OTLP_HEADERS":                "Authorization=Bearer test-token",
+		"OTLP_INSECURE":               "true",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": profile.OpenObserve.Endpoint,
+		"OTEL_EXPORTER_OTLP_HEADERS":  "Authorization=Bearer test-token",
+		"OTEL_EXPORTER_OTLP_TIMEOUT":  "2000",
+		"OTEL_SERVICE_NAME":           "project-example",
+	} {
+		if values[name] != want {
+			t.Errorf("runtime value %s = %q, want %q", name, values[name], want)
+		}
 	}
 }
 
@@ -330,7 +498,7 @@ func TestConditionalRuntimeValuesUseDefaultAndSkipSecretWhenDisabled(t *testing.
 	project := ProjectContext{Manifest: manifest}
 	profile := testTargetProfiles().Profiles["production"]
 	adapter := SharedVPSAdapter{}
-	if _, err := adapter.runtimeValues(context.Background(), project, store, profile); err == nil || !strings.Contains(err.Error(), "required runtime setting") {
+	if _, err := adapter.runtimeValues(context.Background(), project, store, profile, "production"); err == nil || !strings.Contains(err.Error(), "required runtime setting") {
 		t.Fatalf("runtimeValues(default enabled) error = %v, want missing conditional secret to block", err)
 	}
 	if err := store.Set(context.Background(), "AUTH_TURNSTILE_ENABLED", "false"); err != nil {
@@ -339,7 +507,7 @@ func TestConditionalRuntimeValuesUseDefaultAndSkipSecretWhenDisabled(t *testing.
 	if err := store.Set(context.Background(), "AUTH_TURNSTILE_SECRET_KEY", "old-server-secret"); err != nil {
 		t.Fatal(err)
 	}
-	values, err := adapter.runtimeValues(context.Background(), project, store, profile)
+	values, err := adapter.runtimeValues(context.Background(), project, store, profile, "production")
 	if err != nil {
 		t.Fatalf("runtimeValues(disabled) error = %v", err)
 	}
@@ -493,6 +661,11 @@ func TestDeployWithEmptyEnvironmentValuesPreservesExistingRuntimeFile(t *testing
 		},
 	}
 	profile := testTargetProfiles().Profiles["production"]
+	knownHosts := filepath.Join(projectDir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("ops.example.invalid ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile.SSH.KnownHostsFile = knownHosts
 	binding := profile.Projects["project-example"]
 	binding.Root = filepath.Join(projectDir, "remote", "project-example")
 	binding.EnvironmentFile = environmentPath
@@ -507,6 +680,102 @@ func TestDeployWithEmptyEnvironmentValuesPreservesExistingRuntimeFile(t *testing
 	}
 	if string(updated) != original {
 		t.Fatalf("runtime environment after empty deploy = %q, want original %q", updated, original)
+	}
+}
+
+func TestUserSystemdScopeUsesSSHAccountManager(t *testing.T) {
+	workDir := t.TempDir()
+	sshPath := filepath.Join(workDir, "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(workDir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(workDir, "systemctl.log")
+	systemctl := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(logPath) + "\nif [ \"$1\" = --user ] && [ \"$2\" = show ]; then printf loaded; fi\n"
+	if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte(systemctl), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	driver := &VPSReleaseDriver{SSHPath: sshPath}
+	sshConfig := VPSSSHConfig{Host: "vps.example.invalid", User: "site-user", Port: 22}
+	if err := driver.checkUserService(context.Background(), sshConfig, "app.service"); err != nil {
+		t.Fatalf("checkUserService() error = %v", err)
+	}
+	if err := driver.restartRuntime(context.Background(), sshConfig, RuntimeSpec{Kind: "systemd", SystemdScope: "user"}, "app.service"); err != nil {
+		t.Fatalf("restartRuntime() error = %v", err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "--user show --property=LoadState") || !strings.Contains(string(log), "--user restart -- app.service") || strings.Contains(string(log), "sudo") {
+		t.Fatalf("systemctl calls = %q, want user manager preflight and restart without sudo", log)
+	}
+}
+
+func TestTargetHealthProbeUsesVPSLoopback(t *testing.T) {
+	workDir := t.TempDir()
+	sshPath := filepath.Join(workDir, "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(workDir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(workDir, "curl.log")
+	curl := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(logPath) + "\nprintf 204\n"
+	if err := os.WriteFile(filepath.Join(binDir, "curl"), []byte(curl), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	driver := &VPSReleaseDriver{SSHPath: sshPath, HealthAttempts: 1}
+	health := HealthCheckSpec{Kind: "readiness", Path: "/readyz", RunFrom: "target", TimeoutSeconds: 2}
+	err := driver.waitRuntimeHealth(context.Background(), VPSSSHConfig{Host: "vps.example.invalid", User: "site-user", Port: 22}, health, "http://127.0.0.1:9090")
+	if err != nil {
+		t.Fatalf("waitRuntimeHealth() error = %v", err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "http://127.0.0.1:9090/readyz") || !strings.Contains(string(log), "--max-time 2") {
+		t.Fatalf("curl arguments = %q, want target loopback readiness URL and configured timeout", log)
+	}
+}
+
+func TestDeployEnvironmentSnapshotIsRetainedAtStableProtectedPath(t *testing.T) {
+	workDir := t.TempDir()
+	sshPath := filepath.Join(workDir, "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(workDir, "runtime.env")
+	if err := os.WriteFile(targetPath, []byte("OLD_VALUE=secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := targetPath + ".ops-previous"
+	driver := &VPSReleaseDriver{SSHPath: sshPath}
+	sshConfig := VPSSSHConfig{Host: "vps.example.invalid", User: "site-user", Port: 22}
+	if err := driver.installEnvironment(context.Background(), sshConfig, targetPath, backupPath, "0600", "", []byte("NEW_VALUE=secret\n")); err != nil {
+		t.Fatalf("installEnvironment() error = %v", err)
+	}
+	contents, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read retained snapshot: %v", err)
+	}
+	if string(contents) != "OLD_VALUE=secret\n" {
+		t.Fatalf("snapshot contents = %q, want original environment", contents)
+	}
+	info, err := os.Stat(backupPath)
+	if err != nil {
+		t.Fatalf("stat retained snapshot: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("snapshot mode = %v, want 0600", info.Mode().Perm())
 	}
 }
 
@@ -649,6 +918,7 @@ func TestRecoveryFailureIsReturnedToTheCaller(t *testing.T) {
 		context.Background(),
 		VPSSSHConfig{Host: "ssh.example.invalid", User: "deploy", Port: 22},
 		RuntimeSpec{Kind: "systemd"},
+		HealthCheckSpec{},
 		binding,
 		"/srv/apps/project-example/current",
 		"/srv/apps/project-example/releases/20261212T092200Z-a1b2c3d4",

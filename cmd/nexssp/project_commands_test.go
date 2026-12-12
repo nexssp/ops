@@ -57,6 +57,103 @@ func TestHandleProjectDevHelpAndUnknownAction(t *testing.T) {
 	}
 }
 
+func TestUnimplementedAcceptanceVerbsAreReportedExplicitly(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func() error
+		want string
+	}{
+		{name: "backup restore", run: func() error { return handleProjectBackup([]string{"restore"}) }, want: "not implemented"},
+		{name: "environment import", run: func() error { return handleProjectEnv([]string{"import"}) }, want: "not implemented"},
+		{name: "database provisioning", run: func() error { return handleProjectDatabase([]string{"provision"}) }, want: "no declared shared OPS lifecycle hook"},
+		{name: "provider configure", run: func() error { return handleProjectProviders([]string{"configure"}) }, want: "not a generic runtime operation"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.run()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want message containing %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestProviderCatalogCLIListAndInfoUseEmbeddedCatalog(t *testing.T) {
+	listOutput := captureProviderCommandOutput(t, func() error {
+		return handleProjectProviders([]string{"list"})
+	})
+	if !strings.Contains(listOutput, "database/postgresql") || !strings.Contains(listOutput, "metadata only") {
+		t.Fatalf("providers list output does not describe the embedded catalog: %s", listOutput)
+	}
+
+	infoOutput := captureProviderCommandOutput(t, func() error {
+		return handleProjectProviders([]string{"info", "ai/openai-compatible"})
+	})
+	if !strings.Contains(infoOutput, "ai/openai-compatible") || !strings.Contains(infoOutput, "{{PREFIX}}_BASE_URL") || !strings.Contains(infoOutput, "not claim the project implements") {
+		t.Fatalf("providers info output does not expose catalog fields and scope: %s", infoOutput)
+	}
+}
+
+func captureProviderCommandOutput(t *testing.T, run func() error) string {
+	t.Helper()
+	original := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = writer
+	defer func() { os.Stdout = original }()
+	if err := run(); err != nil {
+		_ = writer.Close()
+		t.Fatalf("provider command error = %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(output)
+}
+
+func TestCleanupPreviewAndEnvironmentApplyCommandAliases(t *testing.T) {
+	if err := handleProjectCleanup([]string{"--preview", "--help"}); err != nil {
+		t.Fatalf("cleanup preview help error = %v", err)
+	}
+	if err := handleProjectCleanup(nil); err == nil || !strings.Contains(err.Error(), "--preview") {
+		t.Fatalf("cleanup without preview flag error = %v, want usage guidance", err)
+	}
+	if err := handleProjectCleanup([]string{"--preview", "--preview"}); err == nil || !strings.Contains(err.Error(), "only once") {
+		t.Fatalf("duplicate cleanup preview flag error = %v, want duplicate rejection", err)
+	}
+	if err := handleProjectEnv([]string{"apply", "--help"}); err != nil {
+		t.Fatalf("environment apply help error = %v", err)
+	}
+	if err := handleProjectEnv([]string{"undo", "--help"}); err != nil {
+		t.Fatalf("environment undo help error = %v", err)
+	}
+}
+
+func TestBackupAndTargetTrustCLIEntryPoints(t *testing.T) {
+	if err := handleProjectBackup([]string{"list", "--help"}); err != nil {
+		t.Fatalf("backup list help error = %v", err)
+	}
+	if err := handleProjectBackup([]string{"download", "--destination", "/tmp/snapshots", "--help"}); err != nil {
+		t.Fatalf("backup download help error = %v", err)
+	}
+	if err := handleProjectBackup([]string{"download", "--destination"}); err == nil || !strings.Contains(err.Error(), "requires one local folder path") {
+		t.Fatalf("missing backup destination error = %v", err)
+	}
+	if err := handleProjectBackup([]string{"download", "--destination=/tmp/one", "--destination=/tmp/two"}); err == nil || !strings.Contains(err.Error(), "may be specified once") {
+		t.Fatalf("duplicate backup destination error = %v", err)
+	}
+	if err := handleTargetSetup([]string{"trust-host-key", "--help"}); err != nil {
+		t.Fatalf("target trust-host-key help route error = %v", err)
+	}
+}
+
 func TestNativeMenuProjectRejectsGenericLifecycleCommandWithGuidance(t *testing.T) {
 	projectDir := t.TempDir()
 	manifest := `project:

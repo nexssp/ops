@@ -35,21 +35,23 @@ var (
 // usernames, remote paths, and credentials are deliberately resolved from a
 // private target profile outside the project repository.
 type DeploymentSpec struct {
-	Version                int                       `yaml:"version" json:"version"`
-	Driver                 string                    `yaml:"driver" json:"driver"`
-	Profile                string                    `yaml:"profile" json:"profile"`
-	Artifact               ArtifactSpec              `yaml:"artifact" json:"artifact"`
-	Build                  []CommandSpec             `yaml:"build,omitempty" json:"build,omitempty"`
-	BuildEnvironmentValues map[string]string         `yaml:"build_environment_values,omitempty" json:"build_environment_values,omitempty"`
-	BuildEnvironment       []BuildEnvironmentBinding `yaml:"build_environment,omitempty" json:"build_environment,omitempty"`
-	Runtime                RuntimeSpec               `yaml:"runtime" json:"runtime"`
-	Environment            []EnvironmentBinding      `yaml:"environment,omitempty" json:"environment,omitempty"`
-	EnvironmentValues      map[string]string         `yaml:"environment_values,omitempty" json:"environment_values,omitempty"`
-	PostgresBackup         *PostgresBackupSpec       `yaml:"postgres_backup,omitempty" json:"postgres_backup,omitempty"`
-	Health                 HealthCheckSpec           `yaml:"health" json:"health"`
-	Hooks                  LifecycleHooks            `yaml:"hooks" json:"hooks"`
-	Observability          OpenObserveSpec           `yaml:"observability" json:"observability"`
-	RedisACL               *RedisACLSpec             `yaml:"redis_acl,omitempty" json:"redis_acl,omitempty"`
+	Version                 int                       `yaml:"version" json:"version"`
+	Driver                  string                    `yaml:"driver" json:"driver"`
+	Profile                 string                    `yaml:"profile" json:"profile"`
+	Artifact                ArtifactSpec              `yaml:"artifact" json:"artifact"`
+	Build                   []CommandSpec             `yaml:"build,omitempty" json:"build,omitempty"`
+	BuildEnvironmentValues  map[string]string         `yaml:"build_environment_values,omitempty" json:"build_environment_values,omitempty"`
+	BuildEnvironment        []BuildEnvironmentBinding `yaml:"build_environment,omitempty" json:"build_environment,omitempty"`
+	Runtime                 RuntimeSpec               `yaml:"runtime" json:"runtime"`
+	Environment             []EnvironmentBinding      `yaml:"environment,omitempty" json:"environment,omitempty"`
+	EnvironmentFromSettings bool                      `yaml:"environment_from_settings,omitempty" json:"environment_from_settings,omitempty"`
+	EnvironmentExclude      []string                  `yaml:"environment_exclude,omitempty" json:"environment_exclude,omitempty"`
+	EnvironmentValues       map[string]string         `yaml:"environment_values,omitempty" json:"environment_values,omitempty"`
+	PostgresBackup          *PostgresBackupSpec       `yaml:"postgres_backup,omitempty" json:"postgres_backup,omitempty"`
+	Health                  HealthCheckSpec           `yaml:"health" json:"health"`
+	Hooks                   LifecycleHooks            `yaml:"hooks" json:"hooks"`
+	Observability           OpenObserveSpec           `yaml:"observability" json:"observability"`
+	RedisACL                *RedisACLSpec             `yaml:"redis_acl,omitempty" json:"redis_acl,omitempty"`
 }
 
 // PostgresBackupSpec opts into the built-in verified custom-format backup.
@@ -60,10 +62,13 @@ type PostgresBackupSpec struct {
 }
 
 // ArtifactSpec selects a project-relative directory to package for a release.
-// Exclude entries are project-relative paths, not glob patterns.
+// SourceArchive imports a verified archive whose path contains {commit}; the
+// imported source package must include release-id and SHA256SUMS files.
 type ArtifactSpec struct {
-	Path    string   `yaml:"path" json:"path"`
-	Exclude []string `yaml:"exclude,omitempty" json:"exclude,omitempty"`
+	Path            string   `yaml:"path" json:"path"`
+	SourceArchive   string   `yaml:"source_archive,omitempty" json:"source_archive,omitempty"`
+	Exclude         []string `yaml:"exclude,omitempty" json:"exclude,omitempty"`
+	ExecutableFiles []string `yaml:"executable_files,omitempty" json:"executable_files,omitempty"`
 }
 
 // CommandSpec is an argument vector. It is never interpreted by a shell.
@@ -74,29 +79,33 @@ type CommandSpec struct {
 
 // RuntimeSpec selects how the shared driver activates the release.
 type RuntimeSpec struct {
-	Kind                string `yaml:"kind" json:"kind"` // systemd or static
+	Kind                string `yaml:"kind" json:"kind"`                                       // systemd or static
+	SystemdScope        string `yaml:"systemd_scope,omitempty" json:"systemd_scope,omitempty"` // system or user; empty keeps the system default
 	EnvironmentFileLink string `yaml:"environment_file_link,omitempty" json:"environment_file_link,omitempty"`
 }
 
 // EnvironmentBinding maps a project setup setting into the external runtime
-// environment file. Secret values are fetched from the native keyring and never
-// serialized into the manifest or logged by OPS.
+// environment file. If name or setting is omitted, OPS infers it from the other
+// when both names are intended to be identical. Secret values are fetched from
+// the native secret store and never serialized into the manifest or logged by OPS.
 type EnvironmentBinding struct {
-	Name    string `yaml:"name" json:"name"`
-	Setting string `yaml:"setting" json:"setting"`
+	Name    string `yaml:"name,omitempty" json:"name,omitempty"`
+	Setting string `yaml:"setting,omitempty" json:"setting,omitempty"`
 }
 
 // BuildEnvironmentBinding passes one non-secret project setting to local build
-// commands, for example a public static-UI site key.
+// commands, for example a public static-UI site key. Omitted identical names
+// are inferred from the specified side.
 type BuildEnvironmentBinding struct {
-	Name    string `yaml:"name" json:"name"`
-	Setting string `yaml:"setting" json:"setting"`
+	Name    string `yaml:"name,omitempty" json:"name,omitempty"`
+	Setting string `yaml:"setting,omitempty" json:"setting,omitempty"`
 }
 
 // HealthCheckSpec chooses an explicit liveness or readiness HTTP endpoint.
 type HealthCheckSpec struct {
 	Kind           string `yaml:"kind" json:"kind"` // liveness or readiness
 	Path           string `yaml:"path" json:"path"`
+	RunFrom        string `yaml:"run_from,omitempty" json:"run_from,omitempty"` // controller or target
 	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
 }
 
@@ -120,7 +129,7 @@ type OpenObserveSpec struct {
 // RedisACLSpec declares a project-scoped Redis ACL account. OPS generates a
 // unique application password, provisions only the named key pattern and the
 // explicit command allowlist, and stores the generated password in the
-// project's native keyring namespace.
+// project's native secret-store namespace.
 type RedisACLSpec struct {
 	Username           string   `yaml:"username" json:"username"`
 	KeyPattern         string   `yaml:"key_pattern" json:"key_pattern"`
@@ -135,8 +144,9 @@ type RedisACLSpec struct {
 // operator-specific SSH routing and remote paths, but never private key material
 // or application passwords.
 type TargetProfilesFile struct {
-	Version  int                   `yaml:"version"`
-	Profiles map[string]VPSProfile `yaml:"profiles"`
+	Version        int                   `yaml:"version"`
+	Profiles       map[string]VPSProfile `yaml:"profiles"`
+	ActiveProfiles map[string]string     `yaml:"active_profiles,omitempty"`
 }
 
 // VPSProfile describes one SSH target and its per-project bindings.
@@ -145,6 +155,7 @@ type VPSProfile struct {
 	Projects    map[string]VPSProjectTarget `yaml:"projects"`
 	Redis       *VPSRedisTarget             `yaml:"redis,omitempty"`
 	OpenObserve *OpenObserveTarget          `yaml:"openobserve,omitempty"`
+	profileName string                      `yaml:"-" json:"-"`
 }
 
 // VPSSSHConfig holds non-secret connection references. Private keys remain in
@@ -162,6 +173,7 @@ type VPSSSHConfig struct {
 type VPSProjectTarget struct {
 	Root                 string `yaml:"root"`
 	BackupRoot           string `yaml:"backup_root,omitempty"`
+	LocalBackupDirectory string `yaml:"local_backup_directory,omitempty"`
 	Service              string `yaml:"service,omitempty"`
 	EnvironmentFile      string `yaml:"environment_file,omitempty"`
 	EnvironmentFileMode  string `yaml:"environment_file_mode,omitempty"`
@@ -180,8 +192,8 @@ type VPSRedisTarget struct {
 }
 
 // OpenObserveTarget identifies the shared OTLP collector endpoint. Its auth
-// secret is held in the target-level native keyring under the setting ID named
-// by each project's manifest.
+// secret is held in the target-level native secret store under the setting ID
+// named by each project's manifest.
 type OpenObserveTarget struct {
 	Endpoint      string `yaml:"endpoint"`
 	AuthSecretRef string `yaml:"auth_secret_ref,omitempty"`
@@ -289,10 +301,25 @@ func ValidateDeployment(manifest Manifest) error {
 	if err := validateProjectRelativePath(deployment.Artifact.Path, false); err != nil {
 		return fmt.Errorf("ops.deployment.artifact.path: %w", err)
 	}
+	if deployment.Artifact.SourceArchive != "" {
+		if err := validateSourceArchivePattern(deployment.Artifact.SourceArchive, deployment.Artifact.Path); err != nil {
+			return fmt.Errorf("ops.deployment.artifact.source_archive: %w", err)
+		}
+	}
 	for _, exclude := range deployment.Artifact.Exclude {
 		if err := validateProjectRelativePath(exclude, true); err != nil {
 			return fmt.Errorf("ops.deployment.artifact.exclude: %w", err)
 		}
+	}
+	executableFiles := make(map[string]struct{}, len(deployment.Artifact.ExecutableFiles))
+	for _, executable := range deployment.Artifact.ExecutableFiles {
+		if err := validateProjectRelativePath(executable, false); err != nil {
+			return fmt.Errorf("ops.deployment.artifact.executable_files: %w", err)
+		}
+		if _, exists := executableFiles[executable]; exists {
+			return fmt.Errorf("ops.deployment.artifact.executable_files contains duplicate path %q", executable)
+		}
+		executableFiles[executable] = struct{}{}
 	}
 	if len(deployment.Build) > 64 {
 		return fmt.Errorf("ops.deployment.build exceeds the 64-command limit")
@@ -329,6 +356,14 @@ func ValidateDeployment(manifest Manifest) error {
 	if deployment.Runtime.Kind != "systemd" && deployment.Runtime.Kind != "static" {
 		return fmt.Errorf("ops.deployment.runtime.kind must be systemd or static")
 	}
+	if deployment.Runtime.SystemdScope != "" {
+		if deployment.Runtime.Kind != "systemd" {
+			return fmt.Errorf("ops.deployment.runtime.systemd_scope requires runtime.kind: systemd")
+		}
+		if deployment.Runtime.SystemdScope != "system" && deployment.Runtime.SystemdScope != "user" {
+			return fmt.Errorf("ops.deployment.runtime.systemd_scope must be system or user")
+		}
+	}
 	if deployment.Runtime.EnvironmentFileLink != "" {
 		if err := validateProjectRelativePath(deployment.Runtime.EnvironmentFileLink, false); err != nil {
 			return fmt.Errorf("ops.deployment.runtime.environment_file_link: %w", err)
@@ -336,6 +371,9 @@ func ValidateDeployment(manifest Manifest) error {
 	}
 	if deployment.Health.Kind != "liveness" && deployment.Health.Kind != "readiness" {
 		return fmt.Errorf("ops.deployment.health.kind must be liveness or readiness")
+	}
+	if deployment.Health.RunFrom != "" && deployment.Health.RunFrom != "controller" && deployment.Health.RunFrom != "target" {
+		return fmt.Errorf("ops.deployment.health.run_from must be controller or target")
 	}
 	if !strings.HasPrefix(deployment.Health.Path, "/") || strings.Contains(deployment.Health.Path, "..") || hasControlCharacters(deployment.Health.Path) {
 		return fmt.Errorf("ops.deployment.health.path must be a safe absolute URL path")
@@ -515,6 +553,18 @@ func ValidateTargetProfiles(config TargetProfilesFile) error {
 			return fmt.Errorf("target profile %q has an invalid OpenObserve auth secret reference", name)
 		}
 	}
+	for projectName, profileName := range config.ActiveProfiles {
+		if !deploymentNamePattern.MatchString(projectName) {
+			return fmt.Errorf("active target profile project key must be a lowercase identifier")
+		}
+		profile, exists := config.Profiles[profileName]
+		if !exists {
+			return fmt.Errorf("active target profile references an unknown profile")
+		}
+		if _, exists := profile.Projects[projectName]; !exists {
+			return fmt.Errorf("active target profile does not contain its project binding")
+		}
+	}
 	return nil
 }
 
@@ -545,12 +595,21 @@ func (binding VPSProjectTarget) Validate() error {
 	if err := validateRemoteAbsolutePath(binding.Root); err != nil {
 		return fmt.Errorf("release root must be an absolute remote path")
 	}
+	if binding.LocalBackupDirectory != "" && (hasControlCharacters(binding.LocalBackupDirectory) || !filepath.IsAbs(binding.LocalBackupDirectory)) {
+		return fmt.Errorf("local_backup_directory must be an absolute local path without control characters")
+	}
 	if binding.BackupRoot != "" {
 		if err := validateRemoteAbsolutePath(binding.BackupRoot); err != nil {
 			return fmt.Errorf("backup_root must be an absolute remote path")
 		}
-		if binding.BackupRoot == binding.Root || strings.HasPrefix(binding.BackupRoot, binding.Root+"/") || strings.HasPrefix(binding.Root, binding.BackupRoot+"/") {
-			return fmt.Errorf("backup_root must be outside the release root")
+		for _, livePath := range []string{
+			path.Join(binding.Root, "releases"),
+			path.Join(binding.Root, "current"),
+			path.Join(binding.Root, "previous"),
+		} {
+			if remotePathTreesOverlap(binding.BackupRoot, livePath) {
+				return fmt.Errorf("backup_root must not overlap releases or current/previous pointers")
+			}
 		}
 	}
 	if binding.Service != "" && !systemdServicePattern.MatchString(binding.Service) {
@@ -619,6 +678,14 @@ func validateProjectRelativePath(value string, allowDot bool) error {
 		return fmt.Errorf("must not contain traversal or non-normalized path segments")
 	}
 	return nil
+}
+
+func remotePathTreesOverlap(first, second string) bool {
+	first = path.Clean(first)
+	second = path.Clean(second)
+	firstPrefix := strings.TrimRight(first, "/") + "/"
+	secondPrefix := strings.TrimRight(second, "/") + "/"
+	return first == second || strings.HasPrefix(first, secondPrefix) || strings.HasPrefix(second, firstPrefix)
 }
 
 func validateRemoteAbsolutePath(value string) error {

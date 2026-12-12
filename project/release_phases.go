@@ -1,0 +1,625 @@
+package project
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+const releaseUploadChunkSize = 8 << 20
+
+// ReleasePhasesClient exposes the distinct build, upload, and activation phases.
+type ReleasePhasesClient interface {
+	BuildRelease(context.Context, ProjectContext) (string, error)
+	UploadRelease(context.Context, ProjectContext, string) error
+	ActivateRelease(context.Context, ProjectContext, string) error
+}
+
+// Build creates a private local archive and checksum without contacting a target.
+func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContext, buildValues map[string]string) (string, error) {
+	deployment := project.Manifest.OPS.Deployment
+	if deployment == nil {
+		return "", fmt.Errorf("deployment manifest is missing")
+	}
+	var releaseID string
+	commitAddressed := deployment.Artifact.SourceArchive != ""
+	if commitAddressed {
+		var archivePath string
+		var err error
+		releaseID, archivePath, err = resolveSourceArchive(ctx, project.Dir, deployment.Artifact.SourceArchive)
+		if err != nil {
+			return "", err
+		}
+		exists, err := sourceArchiveAlreadyExists(archivePath)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			if err := driver.runBuild(ctx, project, deployment.Build, buildValues); err != nil {
+				return "", err
+			}
+		}
+		if err := importSourceArchive(ctx, project.Dir, deployment.Artifact, archivePath, releaseID); err != nil {
+			return "", err
+		}
+	} else {
+		if err := driver.runBuild(ctx, project, deployment.Build, buildValues); err != nil {
+			return "", err
+		}
+	}
+	artifact, err := packageArtifact(project.Dir, deployment.Artifact)
+	if err != nil {
+		return "", err
+	}
+	defer clear(artifact)
+	if !commitAddressed {
+		releaseID, err = driver.newReleaseID()
+		if err != nil {
+			return "", fmt.Errorf("create release identifier")
+		}
+	} else {
+		existing, exists, err := loadBuiltArtifactIfPresent(project, releaseID)
+		if err != nil {
+			return "", err
+		}
+		if exists {
+			defer clear(existing)
+			if !bytes.Equal(existing, artifact) {
+				return "", fmt.Errorf("commit-addressed local release already exists with different contents")
+			}
+			return releaseID, nil
+		}
+	}
+	if err := saveBuiltArtifact(project, releaseID, artifact); err != nil {
+		return "", err
+	}
+	return releaseID, nil
+}
+
+// Upload resumes a previously built archive from the verified remote byte offset.
+func (driver *VPSReleaseDriver) Upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string) error {
+	if !safeReleaseIDPattern.MatchString(releaseID) {
+		return fmt.Errorf("invalid release identifier")
+	}
+	artifact, err := loadBuiltArtifact(project, releaseID)
+	if err != nil {
+		return err
+	}
+	defer clear(artifact)
+	if err := bindReleasePlanTarget(project, releaseID, profile, binding); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(artifact)
+	digestText := hex.EncodeToString(digest[:])
+	incomingDir := path.Join(binding.Root, "incoming", releaseID)
+	archivePath := path.Join(incomingDir, "release.tar.gz")
+	partialPath := archivePath + ".partial"
+	sumPath := archivePath + ".sha256"
+	state, err := driver.uploadState(ctx, profile.SSH, binding.Root, incomingDir, archivePath, partialPath, sumPath, digestText)
+	if err != nil {
+		return err
+	}
+	if state.complete {
+		return nil
+	}
+	if state.offset > int64(len(artifact)) {
+		return fmt.Errorf("remote release upload is larger than the local artifact")
+	}
+	verifyPrefix := func(offset int64) error {
+		if offset == 0 {
+			return nil
+		}
+		prefixDigest := sha256.Sum256(artifact[:offset])
+		if err := driver.verifyUploadPrefix(ctx, profile.SSH, partialPath, offset, hex.EncodeToString(prefixDigest[:])); err != nil {
+			return fmt.Errorf("remote partial release does not match the local artifact at byte %d", offset)
+		}
+		return nil
+	}
+	if err := verifyPrefix(state.offset); err != nil {
+		return err
+	}
+	for offset := state.offset; offset < int64(len(artifact)); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := offset + releaseUploadChunkSize
+		if end > int64(len(artifact)) {
+			end = int64(len(artifact))
+		}
+		program := uploadChunkScript(incomingDir, partialPath, offset, end)
+		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, artifact[offset:end]); err != nil {
+			state, checkErr := driver.uploadState(ctx, profile.SSH, binding.Root, incomingDir, archivePath, partialPath, sumPath, digestText)
+			if checkErr != nil {
+				return fmt.Errorf("upload failed and remote resume state could not be checked")
+			}
+			if state.complete {
+				return nil
+			}
+			if state.offset <= offset || state.offset > int64(len(artifact)) {
+				return fmt.Errorf("release upload failed at byte %d", offset)
+			}
+			if err := verifyPrefix(state.offset); err != nil {
+				return err
+			}
+			offset = state.offset
+			continue
+		}
+		offset = end
+	}
+	if err := driver.runRemoteScript(ctx, profile.SSH, finalizeUploadScript(archivePath, partialPath, sumPath, int64(len(artifact)), digestText), nil, nil); err != nil {
+		state, checkErr := driver.uploadState(ctx, profile.SSH, binding.Root, incomingDir, archivePath, partialPath, sumPath, digestText)
+		if checkErr == nil && state.complete {
+			return nil
+		}
+		return fmt.Errorf("release upload could not be verified on the target")
+	}
+	return nil
+}
+
+// Activate consumes a verified staged upload and applies declared deployment policy.
+func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string, releaseID string) error {
+	deployment := project.Manifest.OPS.Deployment
+	if deployment == nil {
+		return fmt.Errorf("deployment manifest is missing")
+	}
+	if !safeReleaseIDPattern.MatchString(releaseID) {
+		return fmt.Errorf("invalid release identifier")
+	}
+	artifact, err := loadBuiltArtifact(project, releaseID)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(artifact)
+	digestText := hex.EncodeToString(digest[:])
+	clear(artifact)
+	if err := verifyReleasePlanTarget(project, releaseID, profile, binding); err != nil {
+		return err
+	}
+	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
+		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+			return fmt.Errorf("site-user systemd manager or service is unavailable")
+		}
+	}
+	if deployment.Runtime.EnvironmentFileLink != "" && binding.EnvironmentFile == "" {
+		return fmt.Errorf("target profile must configure an external environment_file for the declared runtime link")
+	}
+	if deployment.Runtime.EnvironmentFileLink != "" && len(values) == 0 {
+		program := "set -eu; if [ -L " + shellQuote(binding.EnvironmentFile) + " ] || [ ! -f " + shellQuote(binding.EnvironmentFile) + " ]; then exit 2; fi"
+		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
+			return fmt.Errorf("declared external environment file must already exist when no runtime values are configured")
+		}
+	}
+	if err := driver.prepareUploadedRelease(ctx, profile.SSH, binding.Root, releaseID, digestText); err != nil {
+		return fmt.Errorf("uploaded release is unavailable or failed integrity verification")
+	}
+	releasePath := path.Join(binding.Root, "releases", releaseID)
+	currentPath := path.Join(binding.Root, "current")
+	previousPath := path.Join(binding.Root, "previous")
+	if binding.EnvironmentFile == "" && len(values) > 0 {
+		return fmt.Errorf("target profile must configure an external environment_file for declared runtime values")
+	}
+	environmentBackup := ""
+	if len(values) > 0 {
+		environment, err := environmentFile(values)
+		if err != nil {
+			return err
+		}
+		defer clear(environment)
+		environmentBackup = binding.EnvironmentFile + ".ops-previous"
+		if err := driver.installEnvironment(ctx, profile.SSH, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, environment); err != nil {
+			return AdapterError{Code: "recovery_failed"}
+		}
+	}
+	if deployment.Runtime.EnvironmentFileLink != "" {
+		linkPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.EnvironmentFileLink))
+		program := "set -eu; if [ -L " + shellQuote(linkPath) + " ] && [ \"$(readlink -- " + shellQuote(linkPath) + ")\" = " + shellQuote(binding.EnvironmentFile) + " ]; then exit 0; fi; test ! -e " + shellQuote(linkPath) + " && test ! -L " + shellQuote(linkPath) + "; mkdir -p -- " + shellQuote(path.Dir(linkPath)) + "; ln -s -- " + shellQuote(binding.EnvironmentFile) + " " + shellQuote(linkPath)
+		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+				return cleanupErr
+			}
+			return fmt.Errorf("link external environment file into release")
+		}
+	}
+	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
+	if err != nil {
+		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+			return cleanupErr
+		}
+		return fmt.Errorf("inspect current code release")
+	}
+	if oldCurrent != "" && !pathWithinReleaseRoot(binding.Root, oldCurrent) {
+		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+			return cleanupErr
+		}
+		return fmt.Errorf("current release pointer is outside the configured releases directory")
+	}
+	if hasConfiguredBackup(deployment) {
+		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "activate", releaseID, releasePath); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+				return cleanupErr
+			}
+			return fmt.Errorf("pre-activation backup failed; code and environment were not activated")
+		}
+	}
+	for _, hook := range deployment.Hooks.BeforeActivate {
+		workdir := path.Join(releasePath, filepath.ToSlash(hook.Dir))
+		if hook.Dir == "" {
+			workdir = releasePath
+		}
+		if err := driver.runRemoteCommand(ctx, profile.SSH, hook.Run, workdir, values, nil); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+				return cleanupErr
+			}
+			return fmt.Errorf("deployment pre-activation hook failed")
+		}
+	}
+	if err := driver.setCurrent(ctx, profile.SSH, currentPath, releasePath); err != nil {
+		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
+		if pointerRestored {
+			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
+				return AdapterError{Code: "cleanup_failed"}
+			}
+		}
+		if recoveryErr != nil {
+			return recoveryErr
+		}
+		return fmt.Errorf("activate code release")
+	}
+	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
+		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
+		if pointerRestored {
+			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
+				return AdapterError{Code: "cleanup_failed"}
+			}
+		}
+		if recoveryErr != nil {
+			return recoveryErr
+		}
+		return fmt.Errorf("restart project service after activation")
+	}
+	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
+		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
+		if pointerRestored {
+			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
+				return AdapterError{Code: "cleanup_failed"}
+			}
+		}
+		if recoveryErr != nil {
+			return recoveryErr
+		}
+		return fmt.Errorf("project health check did not pass after activation")
+	}
+	if oldCurrent != "" {
+		if err := driver.setCurrent(ctx, profile.SSH, previousPath, oldCurrent); err != nil {
+			return AdapterError{Code: "active_release_pointer_warning"}
+		}
+	}
+	return nil
+}
+
+func (driver *VPSReleaseDriver) prepareUploadedRelease(ctx context.Context, sshConfig VPSSSHConfig, root, releaseID, expectedDigest string) error {
+	if !isSHA256Digest(expectedDigest) {
+		return fmt.Errorf("local release digest is invalid")
+	}
+	return driver.runRemoteScript(ctx, sshConfig, prepareUploadedReleaseScript(root, releaseID, expectedDigest), nil, nil)
+}
+
+func prepareUploadedReleaseScript(root, releaseID, expectedDigest string) string {
+	releasePath := path.Join(root, "releases", releaseID)
+	incomingDir := path.Join(root, "incoming", releaseID)
+	archivePath := path.Join(incomingDir, "release.tar.gz")
+	sumPath := archivePath + ".sha256"
+	return `set -eu; umask 077; root=` + shellQuote(root) + `; releases="$root/releases"; target=` + shellQuote(releasePath) + `; incoming=` + shellQuote(incomingDir) + `; archive=` + shellQuote(archivePath) + `; sum=` + shellQuote(sumPath) + `; trusted=` + shellQuote(expectedDigest) + `
+for directory in "$root" "$releases"; do if [ -L "$directory" ]; then exit 2; fi; done
+mkdir -p -- "$releases"
+[ -d "$incoming" ] && [ ! -L "$incoming" ] && [ -f "$archive" ] && [ ! -L "$archive" ] && [ -f "$sum" ] && [ ! -L "$sum" ] || exit 2
+expected=$(awk 'NR==1 {print $1}' "$sum")
+case "$expected" in *[!0-9a-f]*|'') exit 2 ;; esac
+[ "${#expected}" -eq 64 ] && [ "$(cat "$sum")" = "$expected  release.tar.gz" ] || exit 2
+[ "$expected" = "$trusted" ] || exit 2
+actual=$(sha256sum "$archive" | awk '{print $1}')
+[ "$actual" = "$expected" ] || exit 2
+tar -tzf "$archive" | while IFS= read -r entry; do case "$entry" in /*|..|../*|*/../*|*/..|.nexss-ops-release.sha256|./.nexss-ops-release.sha256) exit 2 ;; esac; done
+if [ -e "$target" ] || [ -L "$target" ]; then [ -d "$target" ] && [ ! -L "$target" ] || exit 2; marker="$target/.nexss-ops-release.sha256"; [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = "$trusted" ] || exit 2; exit 0; fi
+stage=$(mktemp -d "$releases/.ops-stage-` + releaseID + `.XXXXXXXX")
+			trap 'rm -rf -- "$stage"' EXIT
+			tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage"
+			printf '%s\n' "$trusted" > "$stage/.nexss-ops-release.sha256"
+			chmod 0600 -- "$stage/.nexss-ops-release.sha256"
+			mv -T -- "$stage" "$target"
+		trap - EXIT`
+}
+
+func (driver *VPSReleaseDriver) uploadState(ctx context.Context, sshConfig VPSSSHConfig, root, incomingDir, archivePath, partialPath, sumPath, digest string) (uploadState, error) {
+	program := uploadStateScript(root, incomingDir, archivePath, partialPath, sumPath, digest)
+	output, err := driver.ssh(ctx, sshConfig, program, nil, nil, true)
+	if err != nil {
+		return uploadState{}, fmt.Errorf("inspect remote release upload state")
+	}
+	text := strings.TrimSpace(string(output))
+	if text == "COMPLETE" {
+		return uploadState{complete: true}, nil
+	}
+	var offset int64
+	if _, err := fmt.Sscanf(text, "%d", &offset); err != nil || offset < 0 {
+		return uploadState{}, fmt.Errorf("remote release upload state is invalid")
+	}
+	return uploadState{offset: offset}, nil
+}
+
+func (driver *VPSReleaseDriver) verifyUploadPrefix(ctx context.Context, sshConfig VPSSSHConfig, partialPath string, offset int64, digest string) error {
+	_, err := driver.ssh(ctx, sshConfig, uploadPrefixScript(partialPath, offset, digest), nil, nil, true)
+	if err != nil {
+		return fmt.Errorf("verify remote release upload prefix")
+	}
+	return nil
+}
+
+func uploadPrefixScript(partialPath string, offset int64, digest string) string {
+	return `set -eu; partial=` + shellQuote(partialPath) + `; exec 9>` + shellQuote(partialPath+".lock") + `; flock -x 9
+[ -f "$partial" ] && [ ! -L "$partial" ] || exit 2
+size=$(wc -c < "$partial" | tr -d '[:space:]')
+[ "$size" = ` + shellQuote(fmt.Sprint(offset)) + ` ] || exit 23
+actual=$(head -c ` + shellQuote(fmt.Sprint(offset)) + ` "$partial" | sha256sum | awk '{print $1}')
+[ "$actual" = ` + shellQuote(digest) + ` ]`
+}
+
+func uploadStateScript(root, incomingDir, archivePath, partialPath, sumPath, digest string) string {
+	return `set -eu; umask 077; root=` + shellQuote(root) + `; incoming=` + shellQuote(incomingDir) + `; archive=` + shellQuote(archivePath) + `; partial=` + shellQuote(partialPath) + `; sum=` + shellQuote(sumPath) + `; expected=` + shellQuote(digest) + `
+	if [ -L "$root" ]; then exit 2; fi
+	mkdir -p -- "$incoming"
+	[ -d "$incoming" ] && [ ! -L "$incoming" ] || exit 2
+	chmod 0700 -- "$incoming"
+	if [ -e "$archive" ] || [ -L "$archive" ]; then
+  [ -f "$archive" ] && [ ! -L "$archive" ] || exit 2
+  actual=$(sha256sum "$archive" | awk '{print $1}')
+  [ "$actual" = "$expected" ] || exit 2
+  printf '%s  release.tar.gz\n' "$expected" > "$sum.new"
+  chmod 0600 "$sum.new"
+  mv -f -- "$sum.new" "$sum"
+  printf 'COMPLETE\n'
+  exit 0
+fi
+if [ -L "$partial" ] || { [ -e "$partial" ] && [ ! -f "$partial" ]; }; then exit 2; fi
+touch "$partial"
+chmod 0600 "$partial"
+size=$(wc -c < "$partial" | tr -d '[:space:]')
+case "$size" in ''|*[!0-9]*) exit 2 ;; esac
+printf '%s\n' "$size"`
+}
+
+type uploadState struct {
+	offset   int64
+	complete bool
+}
+
+func uploadChunkScript(incomingDir, partialPath string, offset, end int64) string {
+	return `set -eu; incoming=` + shellQuote(incomingDir) + `; partial=` + shellQuote(partialPath) + `
+[ -d "$incoming" ] && [ ! -L "$incoming" ] && [ -f "$partial" ] && [ ! -L "$partial" ] || exit 2
+exec 9>` + shellQuote(partialPath+".lock") + `
+flock -x 9
+size=$(wc -c < "$partial" | tr -d '[:space:]')
+[ "$size" = ` + shellQuote(fmt.Sprint(offset)) + ` ] || exit 23
+cat >> "$partial"
+size=$(wc -c < "$partial" | tr -d '[:space:]')
+[ "$size" = ` + shellQuote(fmt.Sprint(end)) + ` ]`
+}
+
+func finalizeUploadScript(archivePath, partialPath, sumPath string, size int64, digest string) string {
+	return `set -eu; archive=` + shellQuote(archivePath) + `; partial=` + shellQuote(partialPath) + `; sum=` + shellQuote(sumPath) + `
+exec 9>` + shellQuote(partialPath+".lock") + `
+flock -x 9
+if [ -f "$archive" ] && [ ! -L "$archive" ]; then
+  actual=$(sha256sum "$archive" | awk '{print $1}')
+  [ "$actual" = ` + shellQuote(digest) + ` ] || exit 2
+else
+  actual_size=$(wc -c < "$partial" | tr -d '[:space:]')
+  [ "$actual_size" = ` + shellQuote(fmt.Sprint(size)) + ` ]
+  actual=$(sha256sum "$partial" | awk '{print $1}')
+  [ "$actual" = ` + shellQuote(digest) + ` ]
+  mv -f -- "$partial" "$archive"
+fi
+printf '%s  release.tar.gz\n' ` + shellQuote(digest) + ` > "$sum.new"
+chmod 0600 "$sum.new"
+mv -f -- "$sum.new" "$sum"`
+}
+
+func saveBuiltArtifact(project ProjectContext, releaseID string, artifact []byte) error {
+	if !safeReleaseIDPattern.MatchString(releaseID) {
+		return fmt.Errorf("invalid release identifier")
+	}
+	directory, err := builtArtifactDirectory(project)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("create private local release cache")
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return fmt.Errorf("secure local release cache")
+	}
+	archivePath := filepath.Join(directory, releaseID+".tar.gz")
+	sumPath := archivePath + ".sha256"
+	if _, err := os.Lstat(archivePath); err == nil {
+		return fmt.Errorf("local release identifier already exists")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect local release cache")
+	}
+	digest := sha256.Sum256(artifact)
+	checksum := hex.EncodeToString(digest[:]) + "  " + filepath.Base(archivePath) + "\n"
+	plan, err := newReleasePlan(project, artifact)
+	if err != nil {
+		return err
+	}
+	archiveTemp, err := os.CreateTemp(directory, ".release-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create local release archive")
+	}
+	archiveTempName := archiveTemp.Name()
+	defer os.Remove(archiveTempName)
+	if err := archiveTemp.Chmod(0o600); err != nil {
+		_ = archiveTemp.Close()
+		return fmt.Errorf("secure local release archive")
+	}
+	if _, err := archiveTemp.Write(artifact); err != nil {
+		_ = archiveTemp.Close()
+		return fmt.Errorf("write local release archive")
+	}
+	if err := archiveTemp.Sync(); err != nil {
+		_ = archiveTemp.Close()
+		return fmt.Errorf("sync local release archive")
+	}
+	if err := archiveTemp.Close(); err != nil {
+		return fmt.Errorf("close local release archive")
+	}
+	sumTemp, err := os.CreateTemp(directory, ".checksum-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create local release checksum")
+	}
+	sumTempName := sumTemp.Name()
+	defer os.Remove(sumTempName)
+	if err := sumTemp.Chmod(0o600); err != nil {
+		_ = sumTemp.Close()
+		return fmt.Errorf("secure local release checksum")
+	}
+	if _, err := io.WriteString(sumTemp, checksum); err != nil {
+		return fmt.Errorf("write local release checksum")
+	}
+	if err := sumTemp.Sync(); err != nil {
+		return fmt.Errorf("sync local release checksum")
+	}
+	if err := sumTemp.Close(); err != nil {
+		return fmt.Errorf("close local release checksum")
+	}
+	if err := os.Rename(archiveTempName, archivePath); err != nil {
+		return fmt.Errorf("publish local release archive")
+	}
+	if err := os.Rename(sumTempName, sumPath); err != nil {
+		_ = os.Remove(archivePath)
+		return fmt.Errorf("publish local release checksum")
+	}
+	if err := writeReleasePlan(project, releaseID, plan); err != nil {
+		_ = os.Remove(archivePath)
+		_ = os.Remove(sumPath)
+		return err
+	}
+	return nil
+}
+
+func loadBuiltArtifactIfPresent(project ProjectContext, releaseID string) ([]byte, bool, error) {
+	directory, err := builtArtifactDirectory(project)
+	if err != nil {
+		return nil, false, err
+	}
+	archivePath := filepath.Join(directory, releaseID+".tar.gz")
+	if _, err := os.Lstat(archivePath); os.IsNotExist(err) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, fmt.Errorf("inspect local release cache")
+	}
+	artifact, err := loadBuiltArtifact(project, releaseID)
+	if err != nil {
+		return nil, false, err
+	}
+	return artifact, true, nil
+}
+
+func loadBuiltArtifact(project ProjectContext, releaseID string) ([]byte, error) {
+	if !safeReleaseIDPattern.MatchString(releaseID) {
+		return nil, fmt.Errorf("invalid release identifier")
+	}
+	directory, err := builtArtifactDirectory(project)
+	if err != nil {
+		return nil, err
+	}
+	archivePath := filepath.Join(directory, releaseID+".tar.gz")
+	sumPath := archivePath + ".sha256"
+	archiveInfo, err := os.Lstat(archivePath)
+	if err != nil || !archiveInfo.Mode().IsRegular() || archiveInfo.Mode()&os.ModeSymlink != 0 || archiveInfo.Size() > maxDeploymentArtifactBytes+(16<<20) {
+		return nil, fmt.Errorf("local built release is unavailable or unsafe")
+	}
+	sumInfo, err := os.Lstat(sumPath)
+	if err != nil || !sumInfo.Mode().IsRegular() || sumInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("local release checksum is unavailable or unsafe")
+	}
+	artifact, err := os.ReadFile(archivePath)
+	if err != nil {
+		return nil, fmt.Errorf("read local release archive")
+	}
+	sumContents, err := os.ReadFile(sumPath)
+	if err != nil {
+		clear(artifact)
+		return nil, fmt.Errorf("read local release checksum")
+	}
+	defer clear(sumContents)
+	digest := sha256.Sum256(artifact)
+	expected := hex.EncodeToString(digest[:]) + "  " + filepath.Base(archivePath) + "\n"
+	if string(sumContents) != expected {
+		clear(artifact)
+		return nil, fmt.Errorf("local release checksum does not match")
+	}
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		clear(artifact)
+		return nil, err
+	}
+	if err := verifyReleasePlanManifest(project, plan); err != nil {
+		clear(artifact)
+		return nil, err
+	}
+	if plan.ArtifactSHA256 != hex.EncodeToString(digest[:]) {
+		clear(artifact)
+		return nil, fmt.Errorf("local release plan does not match the built artifact")
+	}
+	return artifact, nil
+}
+
+func builtArtifactDirectory(project ProjectContext) (string, error) {
+	root, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve private local cache directory")
+	}
+	absolute, err := filepath.Abs(project.Dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve project directory for local release cache")
+	}
+	identity := sha256.Sum256([]byte(filepath.Clean(absolute) + "\x00" + project.Manifest.Project.Name))
+	return filepath.Join(root, "nexss-ops", "artifacts", hex.EncodeToString(identity[:12])), nil
+}
+
+// LatestBuiltRelease returns the lexically newest locally built release ID.
+func LatestBuiltRelease(project ProjectContext) (string, error) {
+	directory, err := builtArtifactDirectory(project)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return "", fmt.Errorf("no local built release is available")
+	}
+	var newest string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".tar.gz.sha256") {
+			continue
+		}
+		releaseID := strings.TrimSuffix(name, ".tar.gz.sha256")
+		if safeReleaseIDPattern.MatchString(releaseID) && releaseID > newest {
+			newest = releaseID
+		}
+	}
+	if newest == "" {
+		return "", fmt.Errorf("no local built release is available")
+	}
+	if _, err := loadBuiltArtifact(project, newest); err != nil {
+		return "", err
+	}
+	return newest, nil
+}

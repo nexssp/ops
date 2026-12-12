@@ -52,8 +52,20 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		}
 	}
 	ui.Info(fmt.Sprintf("Setup for %s (%s)", project.Manifest.Project.Name, project.Manifest.OPS.Adapter))
+	providerByID := make(map[string]Provider, len(project.Manifest.OPS.Setup.Providers))
 	for _, provider := range project.Manifest.OPS.Setup.Providers {
-		ui.Info(fmt.Sprintf("Provider: %s — %s", provider.Name, provider.URL))
+		providerByID[provider.ID] = provider
+		ui.Info(fmt.Sprintf("Provider: %s — %s", providerDisplayName(provider), provider.URL))
+	}
+	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, false) {
+		settingsPath, err := DefaultReadableSettingsPath(project)
+		if err != nil {
+			return err
+		}
+		ui.Info(fmt.Sprintf("Ordinary settings file (readable JSON, mode 0600): %s", settingsPath))
+	}
+	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, true) {
+		ui.Info("Secret settings are stored separately in the OS credential service; values are not displayed.")
 	}
 	showChecks(ui, project.Manifest, checks)
 
@@ -64,28 +76,23 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 	}
 
 	for {
-		choices := make([]string, 0, len(settings)+1)
-		statusByID := checkStatusMap(checks)
-		for _, setting := range settings {
-			qualifier := "optional"
-			if settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks)) {
-				qualifier = "required"
-			}
-			status := statusByID[setting.ID]
-			if status == "" {
-				status = "not reported"
-			}
-			operation := values[setting.ID].Action
-			switch operation {
-			case SetupSet:
-				status = "new value entered"
-			case SetupClear:
-				status = "clear scheduled"
-			}
-			choices = append(choices, fmt.Sprintf("%s [%s; %s]", setting.Label, qualifier, status))
+		type settingGroup struct {
+			label  string
+			secret bool
+		}
+		groups := make([]settingGroup, 0, 2)
+		if hasSetupSettingClass(settings, false) {
+			groups = append(groups, settingGroup{label: "Edit ordinary settings (readable local values)"})
+		}
+		if hasSetupSettingClass(settings, true) {
+			groups = append(groups, settingGroup{label: "Edit secrets (OS credential service; values hidden)", secret: true})
+		}
+		choices := make([]string, 0, len(groups)+1)
+		for _, group := range groups {
+			choices = append(choices, group.label)
 		}
 		choices = append(choices, "Review and apply changes")
-		choice, err := ui.Select("Choose a setting to update, or review setup", choices)
+		choice, err := ui.Select("Choose which settings to edit", choices)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -98,51 +105,124 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		if choice < 0 || choice > len(choices) {
 			return fmt.Errorf("setup UI returned an invalid choice")
 		}
-		if choice <= len(settings) {
-			setting := settings[choice-1]
+		if choice <= len(groups) {
+			group := groups[choice-1]
+			groupSettings := make([]Setting, 0)
+			for _, setting := range settings {
+				if setting.Secret == group.secret {
+					groupSettings = append(groupSettings, setting)
+				}
+			}
+			settingChoices := make([]string, 0, len(groupSettings)+1)
+			statusByID := checkStatusMap(checks)
+			for _, setting := range groupSettings {
+				qualifier := "optional"
+				if settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks)) {
+					qualifier = "required"
+				}
+				status := statusByID[setting.ID]
+				if status == "" {
+					status = "not reported"
+				}
+				operation := values[setting.ID].Action
+				switch operation {
+				case SetupSet:
+					status = "new value entered"
+				case SetupClear:
+					status = "clear scheduled"
+				}
+				settingChoices = append(settingChoices, fmt.Sprintf("%s [%s; %s]", setupSettingLabel(setting, providerByID), qualifier, status))
+			}
+			settingChoices = append(settingChoices, "Back to setting categories")
+			settingChoice, err := ui.Select(group.label, settingChoices)
+			if errors.Is(err, io.EOF) || settingChoice == 0 && err == nil || settingChoice == len(settingChoices) && err == nil {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read setting choice: %w", err)
+			}
+			if settingChoice < 1 || settingChoice > len(groupSettings) {
+				return fmt.Errorf("setup UI returned an invalid setting choice")
+			}
+			setting := groupSettings[settingChoice-1]
 			required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
-			if err := editSetting(ctx, ui, setting, required, values, checks); err != nil {
+			if err := editSetting(ctx, ui, setting, setupSettingLabel(setting, providerByID), required, values, checks); err != nil {
 				return err
 			}
 			continue
 		}
 
-		if err := ValidateSetupValues(project.Manifest, values, checks); err != nil {
-			ui.Error(err.Error())
-			continue
-		}
-		ui.Info(setupSummary(settings, values))
-		confirmed, err := ui.Confirm("Apply these setup changes?")
-		if errors.Is(err, io.EOF) {
+		/*
+		 * All edits above are staged in memory. Only this explicit review path
+		 * validates and applies them.
+		 */
+		{
+			if err := ValidateSetupValues(project.Manifest, values, checks); err != nil {
+				ui.Error(err.Error())
+				continue
+			}
+			ui.Info(setupSummary(settings, values))
+			confirmed, err := ui.Confirm("Apply these setup changes?")
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("read setup confirmation: %w", err)
+			}
+			if !confirmed {
+				continue
+			}
+
+			request := AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterConfigure, Project: project, Values: cloneSetupValues(values)}
+			if _, err := client.Call(ctx, request); err != nil {
+				return fmt.Errorf("setup apply failed: %w", err)
+			}
+			ui.Success("Setup changes applied.")
+			checks, err = fetchReadiness(ctx, project, client)
+			if err != nil {
+				return fmt.Errorf("setup was applied, but readiness could not be verified: %w", err)
+			}
+			showChecks(ui, project.Manifest, checks)
+			if hasBlockingChecks(checks) {
+				ui.Warn("Setup was applied, but required readiness checks are still not ready.")
+				return ErrReadinessBlocked
+			}
+			ui.Success("Project is ready.")
 			return nil
 		}
-		if err != nil {
-			return fmt.Errorf("read setup confirmation: %w", err)
-		}
-		if !confirmed {
-			continue
-		}
-
-		request := AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterConfigure, Project: project, Values: cloneSetupValues(values)}
-		if _, err := client.Call(ctx, request); err != nil {
-			return fmt.Errorf("setup apply failed: %w", err)
-		}
-		ui.Success("Setup changes applied.")
-		checks, err = fetchReadiness(ctx, project, client)
-		if err != nil {
-			return fmt.Errorf("setup was applied, but readiness could not be verified: %w", err)
-		}
-		showChecks(ui, project.Manifest, checks)
-		if hasBlockingChecks(checks) {
-			ui.Warn("Setup was applied, but required readiness checks are still not ready.")
-			return ErrReadinessBlocked
-		}
-		ui.Success("Project is ready.")
-		return nil
 	}
 }
 
-func editSetting(ctx context.Context, ui SetupUI, setting Setting, required bool, values SetupValues, checks []Check) error {
+func providerDisplayName(provider Provider) string {
+	parts := make([]string, 0, 3)
+	if provider.Category != "" {
+		parts = append(parts, provider.Category)
+	}
+	if provider.Type != "" {
+		parts = append(parts, provider.Type)
+	}
+	parts = append(parts, provider.Name)
+	return strings.Join(parts, " / ")
+}
+
+func setupSettingLabel(setting Setting, providers map[string]Provider) string {
+	provider, found := providers[setting.Provider]
+	if !found {
+		return setting.Label
+	}
+	return providerDisplayName(provider) + " — " + setting.Label
+}
+
+func hasSetupSettingClass(settings []Setting, secret bool) bool {
+	for _, setting := range settings {
+		if setting.Secret == secret {
+			return true
+		}
+	}
+	return false
+}
+
+func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel string, required bool, values SetupValues, checks []Check) error {
 	status := checkStatusMap(checks)[setting.ID]
 	canKeep := !required || status == CheckReady
 	options := make([]string, 0, 3)
@@ -159,7 +239,7 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, required bool
 	}
 
 	for {
-		choice, err := ui.Select(fmt.Sprintf("%s — choose an action", setting.Label), options)
+		choice, err := ui.Select(fmt.Sprintf("%s — choose an action", displayLabel), options)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -186,7 +266,9 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, required bool
 				return err
 			}
 			ui.Info("Leave the value blank to return without changing it.")
-			value, err := ui.Prompt(setting)
+			promptSetting := setting
+			promptSetting.Label = displayLabel
+			value, err := ui.Prompt(promptSetting)
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
@@ -222,6 +304,29 @@ func RunDeploy(ctx context.Context, project ProjectContext, client AdapterClient
 	if hasBlockingChecks(checks) {
 		ui.Warn("Deployment was not started because required checks are not ready.")
 		return ErrReadinessBlocked
+	}
+	if phases, ok := client.(ReleasePhasesClient); ok {
+		confirmed, err := ui.Confirm("Build, upload, and activate a new release for this project?")
+		if err != nil {
+			return fmt.Errorf("read deploy confirmation: %w", err)
+		}
+		if !confirmed {
+			ui.Info("Deploy cancelled.")
+			return nil
+		}
+		releaseID, err := phases.BuildRelease(ctx, project)
+		if err != nil {
+			return fmt.Errorf("deploy build failed: %w", err)
+		}
+		ui.Info("Built release " + releaseID + "; uploading with resumable verification.")
+		if err := phases.UploadRelease(ctx, project, releaseID); err != nil {
+			return fmt.Errorf("deploy upload failed: %w", err)
+		}
+		if err := phases.ActivateRelease(ctx, project, releaseID); err != nil {
+			return fmt.Errorf("deploy activation failed: %w", err)
+		}
+		ui.Success("Deploy completed with release " + releaseID + ".")
+		return nil
 	}
 	request := AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterDeploy, Project: project}
 	if _, err := client.Call(ctx, request); err != nil {
