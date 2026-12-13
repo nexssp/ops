@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/nats-io/nats-server/v2 v2.15.3
-	github.com/nexssp/flow v0.126.0
+	github.com/nexssp/flow v0.126.1
 	github.com/nexssp/kernel v1.1.1
 	github.com/nexssp/observability v0.13.3
 	github.com/nexssp/srcpack v0.13.1
