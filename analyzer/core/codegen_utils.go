@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -13,9 +14,13 @@ func computeReachableStructs(report *Report, tsStructs map[string]StructDefiniti
 	for _, act := range report.Actions {
 		if act.Scope == "public" && act.Path != "" {
 			if sDef, ok := resolveActionStruct(act, true, report.Structs); ok {
+				tsStructs[targetTSName(sDef, colliding)] = sDef
+				tsStructs[sDef.Qualified] = sDef
 				queue = append(queue, sDef.Qualified)
 			}
 			if sDef, ok := resolveActionStruct(act, false, report.Structs); ok {
+				tsStructs[targetTSName(sDef, colliding)] = sDef
+				tsStructs[sDef.Qualified] = sDef
 				queue = append(queue, sDef.Qualified)
 			}
 		}
@@ -26,7 +31,7 @@ func computeReachableStructs(report *Report, tsStructs map[string]StructDefiniti
 			if sDef.IsIgnored {
 				continue
 			}
-			if sDef.IsExposed && (includeExposed || sDef.SourceFile == "api-surface.manifest.json") {
+			if len(sDef.TypeParams) == 0 && sDef.IsExposed && (includeExposed || sDef.SourceFile == "api-surface.manifest.json") {
 				queue = append(queue, sDef.Qualified)
 			}
 		}
@@ -98,6 +103,67 @@ func targetTSName(sDef StructDefinition, colliding map[string]bool) string {
 	return sDef.Name
 }
 
+func inputTypeName(sDef StructDefinition, colliding map[string]bool) string {
+	return targetTSName(sDef, colliding) + "Input"
+}
+
+func requestFieldIsRequired(field FieldContract) bool {
+	if field.RawTags == "" {
+		return field.Required
+	}
+	tags := reflect.StructTag(field.RawTags)
+	if tags.Get("path") != "" || HasValidatorRule(field.Validation, "required") {
+		return true
+	}
+	if tags.Get("form") != "" {
+		return field.Required
+	}
+	return false
+}
+
+func isNFlowSchemaDefinition(definition StructDefinition) bool {
+	return definition.Domain == "nflow" && definition.Package == "nflow"
+}
+
+func requestFieldType(field FieldContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) string {
+	baseType := field.Type
+	depth := 0
+	for strings.HasSuffix(baseType, "[]") {
+		depth++
+		baseType = strings.TrimSuffix(baseType, "[]")
+	}
+	if definition, ok := findStructByAny(baseType, tsStructs, raw); ok {
+		return inputTypeName(definition, colliding) + strings.Repeat("[]", depth)
+	}
+	return field.Type
+}
+
+func normalizeActionRequestStruct(act ActionContract, definition StructDefinition) StructDefinition {
+	definition.Fields = append([]FieldContract(nil), definition.Fields...)
+	pathNames := pathParameterNames(act.Path)
+	for i := range definition.Fields {
+		field := &definition.Fields[i]
+		pathName := reflect.StructTag(field.RawTags).Get("path")
+		if pathName == "" && field.Name == "RawID" {
+			for _, candidate := range pathNames {
+				if candidate == "id" {
+					pathName = candidate
+					break
+				}
+			}
+			if pathName == "" && len(pathNames) == 1 {
+				pathName = pathNames[0]
+			}
+		}
+		if pathName != "" {
+			field.Key = pathName
+			field.Type = "string | number"
+			field.Required = true
+		}
+	}
+	return definition
+}
+
 func resolveActionStruct(act ActionContract, isReq bool, raw map[string]StructDefinition) (StructDefinition, bool) {
 	ref := act.ReqType
 	typeName := act.ReqTypeName
@@ -109,7 +175,11 @@ func resolveActionStruct(act ActionContract, isReq bool, raw map[string]StructDe
 	if ref.Package != "" && ref.Name != "" {
 		refName := stripArrayTypePrefixes(ref.Name)
 		if s, ok := raw[ref.Package+"."+refName]; ok {
-			return s, true
+			definition := instantiateActionStruct(s, ref, raw)
+			if isReq {
+				definition = normalizeActionRequestStruct(act, definition)
+			}
+			return definition, true
 		}
 	}
 
@@ -120,7 +190,11 @@ func resolveActionStruct(act ActionContract, isReq bool, raw map[string]StructDe
 			cleanType = cleanType[dotIdx+1:]
 		}
 		if s, ok := raw[pkg+"."+cleanType]; ok {
-			return s, true
+			definition := instantiateActionStruct(s, ref, raw)
+			if isReq {
+				definition = normalizeActionRequestStruct(act, definition)
+			}
+			return definition, true
 		}
 	}
 
@@ -131,7 +205,11 @@ func resolveActionStruct(act ActionContract, isReq bool, raw map[string]StructDe
 	clean = stripArrayTypePrefixes(clean)
 	for _, s := range raw {
 		if s.Name == clean || s.Qualified == typeName || s.Qualified == clean {
-			return s, true
+			definition := instantiateActionStruct(s, ref, raw)
+			if isReq {
+				definition = normalizeActionRequestStruct(act, definition)
+			}
+			return definition, true
 		}
 	}
 
@@ -160,6 +238,16 @@ func resolveActionTypeTS(act ActionContract, isReq bool, tsStructs, raw map[stri
 		clean = clean[idx+1:]
 	}
 	return mapGoTypeToTS(clean)
+}
+
+func resolveActionInputTypeTS(act ActionContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) string {
+	if act.FlowSchemaDriven {
+		return resolveActionTypeTS(act, true, tsStructs, raw, colliding)
+	}
+	if sDef, ok := resolveActionStruct(act, true, raw); ok {
+		return inputTypeName(sDef, colliding) + strings.Repeat("[]", arrayTypeDepth(act.ReqTypeName))
+	}
+	return resolveActionTypeTS(act, true, tsStructs, raw, colliding)
 }
 
 func stripArrayTypePrefixes(typeName string) string {

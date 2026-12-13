@@ -1,7 +1,5 @@
 package core
 
-import "strings"
-
 func (a *Analyzer) FindStruct(nameOrQualified string) (StructDefinition, bool) {
 	for _, s := range a.structs {
 		if s.Qualified == nameOrQualified || s.Name == nameOrQualified {
@@ -39,50 +37,7 @@ func CorrelateActionFields(report *Report) {
 }
 
 func (a *Analyzer) resolveActionStruct(act ActionContract, isReq bool) (StructDefinition, bool) {
-	ref := act.ReqType
-	typeName := act.ReqTypeName
-	if !isReq {
-		ref = act.ResType
-		typeName = act.ResTypeName
-	}
-
-	if ref.Package != "" && ref.Name != "" {
-		refName := stripArrayTypePrefixes(ref.Name)
-		if s, ok := a.structs[StructKey{Domain: ref.Domain, Package: ref.Package, Name: refName}]; ok {
-			return s, true
-		}
-		for k, s := range a.structs {
-			if k.Package == ref.Package && k.Name == refName {
-				return s, true
-			}
-		}
-	}
-
-	if idx := strings.IndexByte(act.Name, '.'); idx > 0 {
-		pkg := act.Name[:idx]
-		cleanType := typeName
-		if dotIdx := strings.LastIndex(cleanType, "."); dotIdx >= 0 {
-			cleanType = cleanType[dotIdx+1:]
-		}
-		for k, s := range a.structs {
-			if (k.Package == pkg || s.Package == pkg) && (k.Name == cleanType || s.Name == cleanType) {
-				return s, true
-			}
-		}
-	}
-
-	clean := typeName
-	if idx := strings.LastIndex(clean, "."); idx >= 0 {
-		clean = clean[idx+1:]
-	}
-	clean = stripArrayTypePrefixes(clean)
-	for _, s := range a.structs {
-		if s.Name == clean || s.Qualified == typeName || s.Qualified == clean {
-			return s, true
-		}
-	}
-
-	return StructDefinition{}, false
+	return resolveActionStruct(act, isReq, analyzerStructDefinitions(a.structs))
 }
 
 func (a *Analyzer) correlateAndValidate() {

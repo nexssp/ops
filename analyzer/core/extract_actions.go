@@ -101,9 +101,10 @@ func (a *Analyzer) inspectPipeline(rootCall *ast.CallExpr, filePath string, pkgI
 					contract.ConcurrencyLimit = int32(n)
 				}
 			}
-		case "RequireRole":
-			if len(args) > 0 {
-				contract.Roles = append(contract.Roles, cleanLiteral(exprToString(args[0])))
+		case "RequireRole", "RequireAnyRole":
+			contract.RequiresAuth = true
+			for _, arg := range args {
+				contract.Roles = append(contract.Roles, cleanLiteral(exprToString(arg)))
 			}
 		case "RequirePermission":
 			if len(args) > 0 {

@@ -61,6 +61,7 @@ func generateTypesFile(
 		nameCounts[v.Name]++
 	}
 	sort.Strings(keys)
+	stringEnumTypes := stringEnumTypeNames(report.Enums)
 
 	for _, k := range keys {
 		sDef := reachable[k]
@@ -74,7 +75,7 @@ func generateTypesFile(
 		}
 		zods := make([]fieldZod, len(sDef.Fields))
 		for i, f := range sDef.Fields {
-			e, u := mapFieldToZod(f, tsStructs, report.Structs, colliding)
+			e, u := mapFieldToZod(f, tsStructs, report.Structs, colliding, stringEnumTypes)
 			zods[i] = fieldZod{expr: e, unknown: u}
 		}
 
@@ -91,7 +92,7 @@ func generateTypesFile(
 			}
 			// Multipart fields are typed as File | Blob so the FormData
 			// builder in the endpoint emitter can append without a cast.
-			tsType := fieldTypeScriptType(f)
+			tsType := fieldTypeScriptType(f, stringEnumTypes)
 			if f.Multipart {
 				tsType = "File | Blob"
 			}
@@ -125,6 +126,8 @@ func generateTypesFile(
 		}
 	}
 
+	generateInputTypes(&buf, keys, reachable, tsStructs, report.Structs, colliding, stringEnumTypes)
+
 	// Enums are emitted after structs so any struct-field reference that
 	// happens to mention the enum by name resolves during TS compilation.
 	emitEnums(&buf, report, tsStructs)
@@ -132,8 +135,80 @@ func generateTypesFile(
 	return append(bytes.TrimRight(buf.Bytes(), "\n"), '\n')
 }
 
-func fieldTypeScriptType(field FieldContract) string {
-	if field.Type != "string" {
+func generateInputTypes(buf *bytes.Buffer, keys []string, reachable, tsStructs, raw map[string]StructDefinition, colliding, stringEnumTypes map[string]bool) {
+	inputStructs := make(map[string]StructDefinition, len(reachable)*2)
+	for _, key := range keys {
+		definition := reachable[key]
+		if len(definition.Fields) == 0 {
+			continue
+		}
+		input := definition
+		input.CustomName = inputTypeName(definition, colliding)
+		input.Fields = append([]FieldContract(nil), definition.Fields...)
+		for i := range input.Fields {
+			if !isNFlowSchemaDefinition(definition) {
+				input.Fields[i].Required = requestFieldIsRequired(input.Fields[i])
+			}
+			input.Fields[i].Type = requestFieldType(input.Fields[i], tsStructs, raw, colliding)
+		}
+		inputStructs[input.CustomName] = input
+		inputStructs[input.Qualified] = input
+	}
+
+	for _, key := range keys {
+		definition := reachable[key]
+		if len(definition.Fields) == 0 {
+			continue
+		}
+		input := inputStructs[inputTypeName(definition, colliding)]
+		name := inputTypeName(definition, colliding)
+		zods := make([]struct {
+			expr    string
+			unknown []string
+		}, len(input.Fields))
+		for i, field := range input.Fields {
+			expr, unknown := mapFieldToZod(field, inputStructs, raw, colliding, stringEnumTypes)
+			zods[i].expr = expr
+			zods[i].unknown = unknown
+		}
+
+		fmt.Fprintf(buf, "export interface %s {\n", name)
+		for i, field := range input.Fields {
+			if len(zods[i].unknown) > 0 {
+				fmt.Fprintf(buf, "  // unmapped request validator rules on %q: %s\n", field.Key, strings.Join(zods[i].unknown, ", "))
+			}
+			optional := "?"
+			if field.Required && field.Default == nil {
+				optional = ""
+			}
+			tsType := fieldTypeScriptType(field, stringEnumTypes)
+			if field.Multipart {
+				tsType = "File | Blob"
+			}
+			if field.Nullable && (!field.Multipart || field.PreserveMultipartType) {
+				tsType += " | null"
+			}
+			fmt.Fprintf(buf, "  %s%s: %s;\n", field.Key, optional, tsType)
+		}
+		buf.WriteString("}\n\n")
+
+		fmt.Fprintf(buf, "export const %sSchema = z.object({\n", name)
+		for i, field := range input.Fields {
+			expr := zods[i].expr
+			if field.Multipart {
+				expr = "z.unknown()"
+				if !field.Required {
+					expr += ".optional().nullable()"
+				}
+			}
+			fmt.Fprintf(buf, "  %s: %s,\n", field.Key, expr)
+		}
+		buf.WriteString("});\n\n")
+	}
+}
+
+func fieldTypeScriptType(field FieldContract, stringEnumTypes map[string]bool) string {
+	if field.Type != "string" && field.Type != "IsoDateString" && !stringEnumTypes[field.Type] {
 		return field.Type
 	}
 	for _, rule := range parseValidatorRules(field.Validation) {
@@ -148,9 +223,27 @@ func fieldTypeScriptType(field FieldContract) string {
 		for i, value := range values {
 			quoted[i] = strconv.Quote(value)
 		}
+		if HasValidatorRule(field.Validation, "omitempty") {
+			quoted = append([]string{strconv.Quote("")}, quoted...)
+		}
 		return strings.Join(quoted, " | ")
 	}
 	return field.Type
+}
+
+func stringEnumTypeNames(enums map[string]EnumDefinition) map[string]bool {
+	types := make(map[string]bool, len(enums)*2)
+	for _, enum := range enums {
+		if enum.TypeName != "" {
+			types[enum.TypeName] = true
+		}
+		if enum.Qualified != "" {
+			types[enum.Qualified] = true
+		} else if enum.Package != "" && enum.TypeName != "" {
+			types[enum.Package+"."+enum.TypeName] = true
+		}
+	}
+	return types
 }
 
 // emitEnums writes every extracted enum as a TS const+type pair. Enums that

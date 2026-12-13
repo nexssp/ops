@@ -54,7 +54,7 @@ func (a *Analyzer) extractStructsAndFuncs(f *ast.File) {
 
 		for _, spec := range genDecl.Specs {
 			ts, ok := spec.(*ast.TypeSpec)
-			if !ok || !ast.IsExported(ts.Name.Name) {
+			if !ok {
 				continue
 			}
 
@@ -101,6 +101,7 @@ func (a *Analyzer) extractStructsAndFuncs(f *ast.File) {
 
 			key := StructKey{Domain: pkgInfo.Domain, Package: pkgInfo.Package, Name: ts.Name.Name}
 			qualified := pkgInfo.Package + "." + ts.Name.Name
+			typeParams := genericTypeParamNames(ts.TypeParams)
 
 			if existing, dup := a.structs[key]; dup {
 				if !sameFields(existing.Fields, a.extractStructFields(st)) {
@@ -129,6 +130,7 @@ func (a *Analyzer) extractStructsAndFuncs(f *ast.File) {
 				Qualified:  qualified,
 				SourceFile: filePath,
 				Fields:     a.extractStructFields(st),
+				TypeParams: typeParams,
 				IsExposed:  isExposed,
 				IsIgnored:  strings.Contains(docText, "@nexss:ignore"),
 				CustomName: customName,
@@ -186,10 +188,24 @@ func (a *Analyzer) extractStructFields(st *ast.StructType) []FieldContract {
 			Required:   fieldIsRequired(tagStruct, valRule),
 			Validation: valRule,
 			RawTags:    rawTag,
+			GoType:     typeStr,
 			Multipart:  isMultipart,
 		})
 	}
 	return fields
+}
+
+func genericTypeParamNames(params *ast.FieldList) []string {
+	if params == nil {
+		return nil
+	}
+	var names []string
+	for _, parameter := range params.List {
+		for _, name := range parameter.Names {
+			names = append(names, name.Name)
+		}
+	}
+	return names
 }
 
 func isMultipartFileType(typeName string) bool {

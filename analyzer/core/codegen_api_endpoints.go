@@ -57,6 +57,7 @@ func generateEndpointsFile(report *Report, tsStructs map[string]StructDefinition
 			continue
 		}
 		mName := SDKMethodName(act)
+		requestFields := generatedRequestFields(act, report.Structs)
 		meta := generatedEndpointMeta{
 			Name:                act.Name,
 			MethodName:          mName,
@@ -71,8 +72,8 @@ func generateEndpointsFile(report *Report, tsStructs map[string]StructDefinition
 			RequiredPermissions: nonNilStrings(act.Permissions),
 			RequiredFeatures:    nonNilStrings(act.Features),
 			Tags:                nonNilStrings(act.Tags),
-			Fields:              generatedFieldMetas(act.ReqFields),
-			ReqFields:           generatedFieldMetas(act.ReqFields),
+			Fields:              generatedFieldMetas(requestFields),
+			ReqFields:           generatedFieldMetas(requestFields),
 			ResFields:           generatedFieldMetas(act.ResFields),
 			RetryMax:            act.RetryMax,
 			TimeoutMs:           int64(act.Timeout / time.Millisecond),
@@ -134,6 +135,32 @@ func configuredFields(report *Report, field bool) []string {
 		return report.APIClientConfig.FieldMetadataFields
 	}
 	return report.APIClientConfig.EndpointMetadataFields
+}
+
+func generatedRequestFields(act ActionContract, raw map[string]StructDefinition) []FieldContract {
+	if definition, ok := resolveActionStruct(act, true, raw); ok {
+		fields := definition.Fields
+		for i := range fields {
+			if !act.FlowSchemaDriven {
+				fields[i].Required = requestFieldIsRequired(fields[i])
+			}
+			for _, pathName := range pathParameterNames(act.Path) {
+				if fields[i].Key == pathName {
+					fields[i].Required = true
+					break
+				}
+			}
+		}
+		return fields
+	}
+
+	fields := append([]FieldContract(nil), act.ReqFields...)
+	for i := range fields {
+		if fields[i].RawTags != "" && !act.FlowSchemaDriven {
+			fields[i].Required = requestFieldIsRequired(fields[i])
+		}
+	}
+	return fields
 }
 
 func metadataInterfaceFields(fields []string, field bool) string {
@@ -377,7 +404,11 @@ func hasEmptyRequestContract(report *Report) bool {
 
 func requestSchemaParseExpression(action ActionContract, definition StructDefinition, colliding map[string]bool) string {
 	depth := arrayTypeDepth(action.ReqTypeName)
-	schema := fmt.Sprintf("Types.%sSchema", targetTSName(definition, colliding))
+	typeName := inputTypeName(definition, colliding)
+	if action.FlowSchemaDriven {
+		typeName = targetTSName(definition, colliding)
+	}
+	schema := fmt.Sprintf("Types.%sSchema", typeName)
 	for range depth {
 		schema += ".array()"
 	}
@@ -460,7 +491,7 @@ func emitEndpointMethodConfigured(
 		if config != nil && config.Transport == "single-fetcher" {
 			blobFetcher, blobTypeArg, blobMode = "_fetcher", "<Blob>", ", responseMode: 'blob'"
 		}
-		reqT := formatTSNamespaceType(resolveActionTypeTS(act, true, tsStructs, rawStructs, colliding), tsStructs)
+		reqT := formatTSNamespaceType(resolveActionInputTypeTS(act, tsStructs, rawStructs, colliding), tsStructs)
 		emptyRequest := isEmptyRequestContract(act, rawStructs)
 		hasPathParams := false
 		if emptyRequest {
@@ -504,7 +535,7 @@ func emitEndpointMethodConfigured(
 
 	// Multipart.
 	if act.Multipart {
-		reqT := formatTSNamespaceType(resolveActionTypeTS(act, true, tsStructs, rawStructs, colliding), tsStructs)
+		reqT := formatTSNamespaceType(resolveActionInputTypeTS(act, tsStructs, rawStructs, colliding), tsStructs)
 		resT := formatTSNamespaceType(resolveActionTypeTS(act, false, tsStructs, rawStructs, colliding), tsStructs)
 
 		sDef, hasStruct := resolveActionStruct(act, true, rawStructs)
@@ -515,7 +546,7 @@ func emitEndpointMethodConfigured(
 
 		fmt.Fprintf(buf, "  %s: (req: %s): Promise<%s> => {\n", mName, reqT, resT)
 		if act.ValidateMultipartRequest && hasStruct && len(sDef.Fields) > 0 {
-			fmt.Fprintf(buf, "    Types.%sSchema.parse(req);\n", targetTSName(sDef, colliding))
+			fmt.Fprintf(buf, "    Types.%sSchema.parse(req);\n", inputTypeName(sDef, colliding))
 		}
 		fmt.Fprintf(buf, "    const fd = new FormData();\n")
 
@@ -546,7 +577,7 @@ func emitEndpointMethodConfigured(
 	}
 
 	// Plain JSON — the existing path.
-	rawReqT := resolveActionTypeTS(act, true, tsStructs, rawStructs, colliding)
+	rawReqT := resolveActionInputTypeTS(act, tsStructs, rawStructs, colliding)
 	rawResT := resolveActionTypeTS(act, false, tsStructs, rawStructs, colliding)
 
 	reqT := formatTSNamespaceType(rawReqT, tsStructs)
@@ -603,7 +634,7 @@ func emitStreamingEndpointMethod(
 	resolver string,
 ) {
 	mName := SDKMethodName(act)
-	reqT := formatTSNamespaceType(resolveActionTypeTS(act, true, tsStructs, rawStructs, colliding), tsStructs)
+	reqT := formatTSNamespaceType(resolveActionInputTypeTS(act, tsStructs, rawStructs, colliding), tsStructs)
 	eventT := formatTSNamespaceType(resolveActionTypeTS(act, false, tsStructs, rawStructs, colliding), tsStructs)
 	if eventT == "void" {
 		eventT = "unknown"
@@ -671,6 +702,11 @@ func formatTSNamespaceType(t string, tsStructs map[string]StructDefinition) stri
 			return "void"
 		}
 		return "Types." + t
+	}
+	if strings.HasSuffix(t, "Input") {
+		if sDef, ok := tsStructs[strings.TrimSuffix(t, "Input")]; ok && len(sDef.Fields) > 0 {
+			return "Types." + t
+		}
 	}
 	return "Record<string, unknown>"
 }

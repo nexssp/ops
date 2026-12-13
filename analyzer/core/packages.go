@@ -118,6 +118,17 @@ func parseTypeRef(e ast.Expr, pkgInfo PackageInfo, imports map[string]string) Ty
 	switch v := e.(type) {
 	case *ast.StarExpr:
 		return parseTypeRef(v.X, pkgInfo, imports)
+	case *ast.IndexExpr:
+		base := parseTypeRef(v.X, pkgInfo, imports)
+		base.TypeArgs = []TypeRef{parseTypeRef(v.Index, pkgInfo, imports)}
+		return base
+	case *ast.IndexListExpr:
+		base := parseTypeRef(v.X, pkgInfo, imports)
+		base.TypeArgs = make([]TypeRef, len(v.Indices))
+		for i, argument := range v.Indices {
+			base.TypeArgs[i] = parseTypeRef(argument, pkgInfo, imports)
+		}
+		return base
 	case *ast.Ident:
 		if isBasicType(v.Name) {
 			return TypeRef{Name: v.Name, Package: pkgInfo.Package, Domain: pkgInfo.Domain}
@@ -167,6 +178,14 @@ func exprToString(e ast.Expr) string {
 		return v.Value
 	case *ast.SelectorExpr:
 		return exprToString(v.X) + "." + v.Sel.Name
+	case *ast.IndexExpr:
+		return exprToString(v.X) + "[" + exprToString(v.Index) + "]"
+	case *ast.IndexListExpr:
+		var args []string
+		for _, argument := range v.Indices {
+			args = append(args, exprToString(argument))
+		}
+		return exprToString(v.X) + "[" + strings.Join(args, ", ") + "]"
 	case *ast.StarExpr:
 		return "*" + exprToString(v.X)
 	case *ast.ArrayType:

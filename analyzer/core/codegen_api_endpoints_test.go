@@ -50,14 +50,43 @@ func TestEndpointQueryArgumentOptionalityFollowsDTOFields(t *testing.T) {
 	}, ts, raw, colliding)
 
 	generated := out.String()
-	if !strings.Contains(generated, "recordsDelete: (req: Types.DeleteRecordRequest)") {
+	if !strings.Contains(generated, "recordsDelete: (req: Types.DeleteRecordRequestInput)") {
+		t.Fatalf("required DELETE query DTO did not use its input contract:\n%s", generated)
+	}
+	if strings.Contains(generated, "recordsDelete: (req?: Types.DeleteRecordRequestInput)") {
 		t.Fatalf("required DELETE query DTO was made optional:\n%s", generated)
 	}
-	if strings.Contains(generated, "recordsDelete: (req?: Types.DeleteRecordRequest)") {
-		t.Fatalf("required DELETE query DTO was made optional:\n%s", generated)
-	}
-	if !strings.Contains(generated, "recordsList: (req?: Types.RecordListRequest)") {
+	if !strings.Contains(generated, "recordsList: (req?: Types.RecordListRequestInput)") {
 		t.Fatalf("all-optional GET filter DTO should remain optional:\n%s", generated)
+	}
+}
+
+func TestEndpointMetadataUsesNormalizedRequestDTOFields(t *testing.T) {
+	request := StructDefinition{
+		Name: "RecordUpdateRequest", Package: "records", Domain: "records", Qualified: "records.RecordUpdateRequest",
+		Fields: []FieldContract{
+			{Name: "RawID", Key: "RawID", Type: "number", Required: true, RawTags: `json:"RawID"`},
+			{Name: "Page", Key: "page", Type: "number", Required: true, RawTags: `json:"page" query:"page"`},
+		},
+	}
+	report := &Report{
+		Actions: []ActionContract{{
+			Name: "records.update", Scope: "public", Method: "PUT", Path: "/api/records/{id}",
+			ReqTypeName: "RecordUpdateRequest", ReqType: TypeRef{Package: "records", Name: "RecordUpdateRequest"},
+			ResTypeName: "string", ReqFields: request.Fields,
+		}},
+		Structs: map[string]StructDefinition{"records.RecordUpdateRequest": request},
+	}
+	got := string(generateEndpointsFile(report, map[string]StructDefinition{
+		"RecordUpdateRequest": request,
+	}, map[string]bool{}))
+	for _, want := range []string{
+		`"key":"id","type":"string | number","required":true,"label":"RawID"`,
+		`"key":"page","type":"number","required":false,"label":"Page"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("generated endpoint metadata is missing %q:\n%s", want, got)
+		}
 	}
 }
 
@@ -123,7 +152,7 @@ func TestArrayRequestValidationUsesArraySchemaAndFallback(t *testing.T) {
 		ReqTypeName: "[]Item", ResTypeName: "Response", ReqType: TypeRef{Package: "items", Name: "[]Item"},
 	}, map[string]StructDefinition{"Item": request, "Response": response}, map[string]StructDefinition{"items.Item": request, "items.Response": response}, map[string]bool{})
 	generated := out.String()
-	if !strings.Contains(generated, "itemsBatch: (req: Types.Item[]): Promise<Types.Response>") || !strings.Contains(generated, "Types.ItemSchema.array().parse(req ?? []);") {
+	if !strings.Contains(generated, "itemsBatch: (req: Types.ItemInput[]): Promise<Types.Response>") || !strings.Contains(generated, "Types.ItemInputSchema.array().parse(req ?? []);") {
 		t.Fatalf("array request was not validated as an array:\n%s", generated)
 	}
 }
@@ -140,7 +169,7 @@ func TestRequestOptionalAppliesToJSONBodyContracts(t *testing.T) {
 		ReqTypeName: "CreateRequest", ResTypeName: "string", RequestOptional: &optional,
 	}, map[string]StructDefinition{"CreateRequest": request}, map[string]StructDefinition{"items.CreateRequest": request}, map[string]bool{})
 	generated := out.String()
-	if !strings.Contains(generated, "itemsCreate: (req?: Types.CreateRequest): Promise<string>") || !strings.Contains(generated, "Types.CreateRequestSchema.parse(req ?? {});") {
+	if !strings.Contains(generated, "itemsCreate: (req?: Types.CreateRequestInput): Promise<string>") || !strings.Contains(generated, "Types.CreateRequestInputSchema.parse(req ?? {});") {
 		t.Fatalf("explicit optional JSON request was ignored:\n%s", generated)
 	}
 }

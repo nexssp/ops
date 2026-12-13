@@ -87,8 +87,8 @@ func rulesToTag(rules []validatorRule) string {
 	return strings.Join(parts, ",")
 }
 
-func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) (string, []string) {
-	expr, unknown := buildFieldZod(f, tsStructs, raw, colliding)
+func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding, stringEnumTypes map[string]bool) (string, []string) {
+	expr, unknown := buildFieldZod(f, tsStructs, raw, colliding, stringEnumTypes)
 	if f.Zod != nil {
 		for _, refinement := range f.Zod.Refinements {
 			value := strconv.Quote(refinement.Value)
@@ -139,12 +139,12 @@ func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 	return expr, unknown
 }
 
-func buildFieldZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) (string, []string) {
+func buildFieldZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding, stringEnumTypes map[string]bool) (string, []string) {
 	if strings.HasSuffix(f.Type, "[]") {
 		elemType := strings.TrimSuffix(f.Type, "[]")
-		return buildArrayZod(elemType, f, tsStructs, raw, colliding)
+		return buildArrayZod(elemType, f, tsStructs, raw, colliding, stringEnumTypes)
 	}
-	return buildScalarZod(f, tsStructs, raw, colliding)
+	return buildScalarZod(f, tsStructs, raw, colliding, stringEnumTypes)
 }
 
 func scalarZodBase(tsType string, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) string {
@@ -162,6 +162,8 @@ func scalarZodBase(tsType string, tsStructs, raw map[string]StructDefinition, co
 	switch tsType {
 	case "string", "IsoDateString":
 		return "z.string()"
+	case "string | number":
+		return "z.union([z.string(), z.number()])"
 	case "ErrorKind":
 		return "z.enum(ErrorKind)"
 	case "number":
@@ -183,7 +185,7 @@ func scalarZodBase(tsType string, tsStructs, raw map[string]StructDefinition, co
 	return "z.unknown()"
 }
 
-func buildScalarZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) (string, []string) {
+func buildScalarZod(f FieldContract, tsStructs, raw map[string]StructDefinition, colliding, stringEnumTypes map[string]bool) (string, []string) {
 	rules := parseValidatorRules(f.Validation)
 	allowEmpty := false
 	for _, rule := range rules {
@@ -193,7 +195,7 @@ func buildScalarZod(f FieldContract, tsStructs, raw map[string]StructDefinition,
 		}
 	}
 
-	if f.Type == "string" || f.Type == "IsoDateString" {
+	if f.Type == "string" || f.Type == "IsoDateString" || stringEnumTypes[f.Type] {
 		for _, r := range rules {
 			if r.Name == "oneof" {
 				vals := splitSpaceValues(r.Value)
@@ -202,7 +204,7 @@ func buildScalarZod(f FieldContract, tsStructs, raw map[string]StructDefinition,
 					quoted[i] = fmt.Sprintf("%q", v)
 				}
 				if allowEmpty {
-					return fmt.Sprintf(`z.string().refine(v => v === "" || [%s].includes(v))`, strings.Join(quoted, ", ")), nil
+					return fmt.Sprintf(`z.enum([%s]).or(z.literal(''))`, strings.Join(quoted, ", ")), nil
 				}
 				return fmt.Sprintf("z.enum([%s])", strings.Join(quoted, ", ")), nil
 			}
@@ -443,7 +445,7 @@ func applyOptionalZeroNumberRule(base string, r validatorRule) (string, bool) {
 	return "", false
 }
 
-func buildArrayZod(elemType string, f FieldContract, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) (string, []string) {
+func buildArrayZod(elemType string, f FieldContract, tsStructs, raw map[string]StructDefinition, colliding, stringEnumTypes map[string]bool) (string, []string) {
 	rules := parseValidatorRules(f.Validation)
 
 	var pre, post []validatorRule
@@ -464,7 +466,7 @@ func buildArrayZod(elemType string, f FieldContract, tsStructs, raw map[string]S
 	var elemZod string
 	if len(post) > 0 {
 		elemField := FieldContract{Type: elemType, Validation: rulesToTag(post)}
-		e, u := buildScalarZod(elemField, tsStructs, raw, colliding)
+		e, u := buildScalarZod(elemField, tsStructs, raw, colliding, stringEnumTypes)
 		elemZod = e
 		unknown = append(unknown, u...)
 	} else {

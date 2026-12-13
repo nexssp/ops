@@ -177,11 +177,50 @@ func TestGenerateTypesFileEmitsMercuryChatContractMetadata(t *testing.T) {
 	}
 }
 
+func TestGenerateTypesFileEmitsOneofForNamedStringEnums(t *testing.T) {
+	reachable := map[string]StructDefinition{
+		"core.ProductInput": {
+			Name: "ProductInput", Package: "core", Domain: "core", Qualified: "core.ProductInput",
+			Fields: []FieldContract{{
+				Key: "annex15_status", Type: "Annex15Status", Required: false,
+				Validation: "omitempty,oneof=UNKNOWN ANNEX_15 NOT_ANNEX_15",
+			}},
+		},
+	}
+	report := &Report{
+		Structs: reachable,
+		Enums: map[string]EnumDefinition{
+			"core.Annex15Status": {
+				TypeName: "Annex15Status", Package: "core", Domain: "core", Qualified: "core.Annex15Status",
+				Values: []EnumValue{
+					{ConstName: "Annex15Unknown", Value: "UNKNOWN"},
+					{ConstName: "Annex15Included", Value: "ANNEX_15"},
+					{ConstName: "Annex15NotIncluded", Value: "NOT_ANNEX_15"},
+				},
+			},
+		},
+	}
+	colliding, tsStructs := analyzeCollisions(reachable)
+	got := string(generateTypesFile(report, reachable, tsStructs, colliding))
+	for _, want := range []string{
+		`annex15_status?: "" | "UNKNOWN" | "ANNEX_15" | "NOT_ANNEX_15";`,
+		`annex15_status: z.enum(["UNKNOWN", "ANNEX_15", "NOT_ANNEX_15"]).or(z.literal('')).optional(),`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("generated named-enum contract is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "unmapped validator rules on \"annex15_status\"") {
+		t.Errorf("named string enum's oneof rule remained unmapped:\n%s", got)
+	}
+}
+
 func TestGenerateEndpointsFileEmitsTypedNDJSONStreamingMethod(t *testing.T) {
 	report := &Report{
 		Actions: []ActionContract{{
 			Name: "chat.stream", SDKMethodName: "streamChat", Scope: "public", Method: "POST",
 			Path: "/api/chat", ReqTypeName: "ChatRequest", ResTypeName: "ChatStreamEvent", Streaming: true,
+			ReqType: TypeRef{Package: "chat", Name: "ChatRequest"}, ResType: TypeRef{Package: "chat", Name: "ChatStreamEvent"},
 		}},
 		Structs: map[string]StructDefinition{
 			"chat.ChatRequest": {
@@ -200,8 +239,8 @@ func TestGenerateEndpointsFileEmitsTypedNDJSONStreamingMethod(t *testing.T) {
 		"_streamFetcher",
 		"import type { NDJSONStreamOptions } from './client';",
 		`"streaming":true`,
-		"streamChat: (req: Types.ChatRequest, options?: NDJSONStreamOptions<Types.ChatStreamEvent>): Promise<void>",
-		"Types.ChatRequestSchema.parse(req ?? {});",
+		"streamChat: (req: Types.ChatRequestInput, options?: NDJSONStreamOptions<Types.ChatStreamEvent>): Promise<void>",
+		"Types.ChatRequestInputSchema.parse(req ?? {});",
 		"_streamFetcher<Types.ChatStreamEvent>({ method: 'POST', path: resolvePathOnly('/api/chat', req), body: req, ...(options ?? {}) });",
 	} {
 		if !strings.Contains(generated, want) {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nexssp/ops/analyzer/dsl"
@@ -18,20 +19,28 @@ type StructKey struct {
 }
 
 type TypeRef struct {
-	ImportPath string `json:"import_path,omitempty"`
-	Domain     string `json:"domain,omitempty"`
-	Package    string `json:"package,omitempty"`
-	Name       string `json:"name"`
+	ImportPath string    `json:"import_path,omitempty"`
+	Domain     string    `json:"domain,omitempty"`
+	Package    string    `json:"package,omitempty"`
+	Name       string    `json:"name"`
+	TypeArgs   []TypeRef `json:"type_args,omitempty"`
 }
 
 func (t TypeRef) String() string {
+	name := t.Name
 	if t.Domain != "" && t.Domain != t.Package {
-		return t.Domain + "." + t.Name
+		name = t.Domain + "." + t.Name
+	} else if t.Package != "" {
+		name = t.Package + "." + t.Name
 	}
-	if t.Package != "" {
-		return t.Package + "." + t.Name
+	if len(t.TypeArgs) == 0 {
+		return name
 	}
-	return t.Name
+	args := make([]string, len(t.TypeArgs))
+	for i, arg := range t.TypeArgs {
+		args[i] = arg.String()
+	}
+	return name + "[" + strings.Join(args, ", ") + "]"
 }
 
 type ActionContract struct {
@@ -118,6 +127,7 @@ type FieldContract struct {
 	JSONOmitEmpty bool    `json:"-"`
 	Validation    string  `json:"validation,omitempty"`
 	RawTags       string  `json:"raw_tags,omitempty"`
+	GoType        string  `json:"-"`
 
 	// Multipart marks a field transported as a file part in a multipart/form-data
 	// request. The analyzer sets it for form-tagged []byte or transport FormFile fields.
@@ -181,6 +191,7 @@ type StructDefinition struct {
 	Qualified  string          `json:"qualified"`
 	SourceFile string          `json:"source_file"`
 	Fields     []FieldContract `json:"fields"`
+	TypeParams []string        `json:"type_params,omitempty"`
 	IsExposed  bool            `json:"is_exposed"`
 	IsIgnored  bool            `json:"is_ignored"`
 	CustomName string          `json:"custom_name,omitempty"`
