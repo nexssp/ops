@@ -360,32 +360,36 @@
 
   function snippet(): string {
     if (!selected) return '';
-    const value = mode === 'form' ? payload : safeJSON(payloadText);
-    const body = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-    const { url: routeURL, payload: requestPayload } = buildRouteURL(selected, body);
-    const method = (selected.method || 'POST').toUpperCase();
-    const hasBody = !['GET', 'HEAD'].includes(method);
-    const path = `${routeURL.pathname}${routeURL.search}`;
-    if (activeSnippet === 'curl') {
-      return hasBody
-        ? `curl -X ${method} '${window.location.origin}${path}' -H 'Content-Type: application/json' -d '${JSON.stringify(requestPayload)}'`
-        : `curl -X ${method} '${window.location.origin}${path}' -H 'Accept: application/json'`;
-    }
-    if (activeSnippet === 'ts') {
-      const lines = [
-        `const response = await fetch('${path}', {`,
-        `  method: '${method}',`,
-        `  headers: { Accept: 'application/json'${hasBody ? ", 'Content-Type': 'application/json'" : ''} }${hasBody ? ',' : ''}`
-      ];
-      if (hasBody) lines.push(`  body: JSON.stringify(${JSON.stringify(requestPayload, null, 2)})`);
-      lines.push('});', 'const result = await response.json();');
+    try {
+      const value = mode === 'form' ? payload : safeJSON(payloadText);
+      const body = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+      const { url: routeURL, payload: requestPayload } = buildRouteURL(selected, body);
+      const method = (selected.method || 'POST').toUpperCase();
+      const hasBody = !['GET', 'HEAD'].includes(method);
+      const path = `${routeURL.pathname}${routeURL.search}`;
+      if (activeSnippet === 'curl') {
+        return hasBody
+          ? `curl -X ${method} '${window.location.origin}${path}' -H 'Content-Type: application/json' -d '${JSON.stringify(requestPayload)}'`
+          : `curl -X ${method} '${window.location.origin}${path}' -H 'Accept: application/json'`;
+      }
+      if (activeSnippet === 'ts') {
+        const lines = [
+          `const response = await fetch('${path}', {`,
+          `  method: '${method}',`,
+          `  headers: { Accept: 'application/json'${hasBody ? ", 'Content-Type': 'application/json'" : ''} }${hasBody ? ',' : ''}`
+        ];
+        if (hasBody) lines.push(`  body: JSON.stringify(${JSON.stringify(requestPayload, null, 2)})`);
+        lines.push('});', 'const result = await response.json();');
+        return lines.join('\n');
+      }
+      const lines = hasBody
+        ? [`req, err := http.NewRequestWithContext(ctx, "${method}", "${path}", strings.NewReader(${JSON.stringify(JSON.stringify(requestPayload))}))`, 'req.Header.Set("Content-Type", "application/json")']
+        : [`req, err := http.NewRequestWithContext(ctx, "${method}", "${path}", nil)`, 'req.Header.Set("Accept", "application/json")'];
+      lines.push('if err != nil { return err }', 'resp, err := http.DefaultClient.Do(req)');
       return lines.join('\n');
+    } catch {
+      return '// Complete required path fields to generate a request snippet.';
     }
-    const lines = hasBody
-      ? [`req, err := http.NewRequestWithContext(ctx, "${method}", "${path}", strings.NewReader(${JSON.stringify(JSON.stringify(requestPayload))}))`, 'req.Header.Set("Content-Type", "application/json")']
-      : [`req, err := http.NewRequestWithContext(ctx, "${method}", "${path}", nil)`, 'req.Header.Set("Accept", "application/json")'];
-    lines.push('if err != nil { return err }', 'resp, err := http.DefaultClient.Do(req)');
-    return lines.join('\n');
   }
   function safeJSON(raw: string): unknown { try { return JSON.parse(raw); } catch { return {}; } }
   async function copyText(value: string) {

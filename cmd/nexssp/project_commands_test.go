@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -54,6 +55,49 @@ func TestHandleProjectDevHelpAndUnknownAction(t *testing.T) {
 	}
 	if err := handleProjectDev([]string{"restart"}); err == nil || !strings.Contains(err.Error(), "action must be setup or start") {
 		t.Fatalf("unknown dev action error = %v", err)
+	}
+}
+
+func TestTakeOptionalReleaseIDAfterProjectOptions(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		id   string
+		rest []string
+	}{
+		{name: "project option before id", args: []string{"--project", "./service", "release-123"}, id: "release-123", rest: []string{"--project", "./service"}},
+		{name: "project equals before id", args: []string{"--project=./service", "release-123"}, id: "release-123", rest: []string{"--project=./service"}},
+		{name: "id before project option", args: []string{"release-123", "--project", "./service"}, id: "release-123", rest: []string{"--project", "./service"}},
+		{name: "help is not an id", args: []string{"--project", "./service", "--help"}, rest: []string{"--project", "./service", "--help"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			id, remaining := takeOptionalReleaseID(test.args)
+			if id != test.id || !reflect.DeepEqual(remaining, test.rest) {
+				t.Fatalf("takeOptionalReleaseID(%#v) = %q, %#v; want %q, %#v", test.args, id, remaining, test.id, test.rest)
+			}
+		})
+	}
+}
+
+func TestRootCommandHelpShowsUsage(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func() error
+		want string
+	}{
+		{name: "releases", run: func() error { return handleProjectReleases([]string{"--help"}) }, want: "Usage: nexssp releases"},
+		{name: "env", run: func() error { return handleProjectEnv([]string{"--help"}) }, want: "Usage: nexssp env"},
+		{name: "database", run: func() error { return handleProjectDatabase([]string{"--help"}) }, want: "Usage: nexssp db"},
+		{name: "providers", run: func() error { return handleProjectProviders([]string{"--help"}) }, want: "Usage: nexssp providers"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			output := captureProviderCommandOutput(t, test.run)
+			if !strings.Contains(output, test.want) {
+				t.Fatalf("help output = %q, want %q", output, test.want)
+			}
+		})
 	}
 }
 

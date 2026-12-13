@@ -365,11 +365,27 @@ func hasEmptyRequestContract(report *Report) bool {
 		return false
 	}
 	for _, action := range report.Actions {
-		if action.Scope == "public" && action.Path != "" && isEmptyRequestContract(action, report.Structs) {
+		if action.Scope != "public" || action.Path == "" || (action.Streaming && action.Method == "SSE") || (action.Raw && !action.BlobResponse && !action.Streaming) || len(pathParameterNames(action.Path)) > 0 {
+			continue
+		}
+		if isEmptyRequestContract(action, report.Structs) {
 			return true
 		}
 	}
 	return false
+}
+
+func requestSchemaParseExpression(action ActionContract, definition StructDefinition, colliding map[string]bool) string {
+	depth := arrayTypeDepth(action.ReqTypeName)
+	schema := fmt.Sprintf("Types.%sSchema", targetTSName(definition, colliding))
+	for range depth {
+		schema += ".array()"
+	}
+	fallback := "{}"
+	if depth > 0 {
+		fallback = "[]"
+	}
+	return schema + ".parse(req ?? " + fallback + ");"
 }
 
 func generatedRequestTypeName(act ActionContract, rawStructs map[string]StructDefinition) string {
@@ -455,7 +471,7 @@ func emitEndpointMethodConfigured(
 		}
 		valCheck := ""
 		if sDef, ok := resolveActionStruct(act, true, rawStructs); ok && len(sDef.Fields) > 0 {
-			valCheck = fmt.Sprintf("\n    Types.%sSchema.parse(req ?? {});", targetTSName(sDef, colliding))
+			valCheck = "\n    " + requestSchemaParseExpression(act, sDef, colliding)
 		}
 		if reqT == "void" {
 			fmt.Fprintf(buf,
@@ -511,8 +527,10 @@ func emitEndpointMethodConfigured(
 					} else {
 						fmt.Fprintf(buf, "    if (req.%s != null) fd.append(%q, req.%s as unknown as Blob);\n", f.Key, f.Key, f.Key)
 					}
-				} else {
+				} else if f.Required {
 					fmt.Fprintf(buf, "    fd.append(%q, String(req.%s ?? ''));\n", f.Key, f.Key)
+				} else {
+					fmt.Fprintf(buf, "    if (req.%s != null) fd.append(%q, String(req.%s));\n", f.Key, f.Key, f.Key)
 				}
 			}
 		}
@@ -544,7 +562,7 @@ func emitEndpointMethodConfigured(
 
 	valCheck := ""
 	if sDef, ok := resolveActionStruct(act, true, rawStructs); ok && len(sDef.Fields) > 0 {
-		valCheck = fmt.Sprintf("\n    Types.%sSchema.parse(req ?? {});", targetTSName(sDef, colliding))
+		valCheck = "\n    " + requestSchemaParseExpression(act, sDef, colliding)
 	}
 
 	if reqT == "void" {
@@ -568,7 +586,7 @@ func emitEndpointMethodConfigured(
 	}
 
 	requestArgument := "req: " + reqT
-	if emptyRequest && !hasPathParams {
+	if requestIsOptional(act, emptyRequest, hasPathParams) {
 		requestArgument = "req?: " + reqT
 	}
 	fmt.Fprintf(buf,
@@ -600,7 +618,7 @@ func emitStreamingEndpointMethod(
 	}
 	valCheck := ""
 	if sDef, ok := resolveActionStruct(act, true, rawStructs); ok && len(sDef.Fields) > 0 {
-		valCheck = fmt.Sprintf("\n    Types.%sSchema.parse(req ?? {});", targetTSName(sDef, colliding))
+		valCheck = "\n    " + requestSchemaParseExpression(act, sDef, colliding)
 	}
 	options := "options?: NDJSONStreamOptions<" + eventT + ">"
 	streamCall := func(path, body string) string {

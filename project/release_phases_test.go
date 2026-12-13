@@ -51,6 +51,37 @@ func TestReleasePhaseScriptsAreValidShellAndKeepPrivateStaging(t *testing.T) {
 	}
 }
 
+func TestLatestBuiltReleaseUsesArtifactModificationTimeForCommitIDs(t *testing.T) {
+	projectDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(projectDir, "cache"))
+	project := ProjectContext{Dir: projectDir, Manifest: deploymentTestManifest()}
+	const olderID = "ffffffffffffffffffffffffffffffffffffffff"
+	const newerID = "0000000000000000000000000000000000000000"
+	for id, contents := range map[string]string{olderID: "older artifact", newerID: "newer artifact"} {
+		if err := saveBuiltArtifact(project, id, []byte(contents)); err != nil {
+			t.Fatalf("save built artifact %s: %v", id, err)
+		}
+	}
+	artifactDir, err := builtArtifactDirectory(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, modified := range map[string]int64{olderID: 10, newerID: 20} {
+		checksum := filepath.Join(artifactDir, id+".tar.gz.sha256")
+		instant := time.Unix(modified, 0)
+		if err := os.Chtimes(checksum, instant, instant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := LatestBuiltRelease(project)
+	if err != nil {
+		t.Fatalf("LatestBuiltRelease() error = %v", err)
+	}
+	if got != newerID {
+		t.Fatalf("LatestBuiltRelease() = %q, want most recently built commit ID %q", got, newerID)
+	}
+}
+
 func TestUploadPrefixScriptVerifiesPartialContents(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

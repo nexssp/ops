@@ -35,7 +35,7 @@ func TestApplyAPISurfaceManifestMergesTypesAndClientConfig(t *testing.T) {
 			ScalarAliases:          []core.APIScalarAlias{{Name: "IsoDateTimeString", Type: "string"}},
 			EndpointMetadataFields: []string{"name", "reqType"}, FieldMetadataFields: []string{"key", "type"},
 			FacadeExportName: "generatedApi", FactoryExportName: "createGeneratedApi",
-			EmptyStructSchema: true, PathParameterEncoding: "none",
+			PathParameterEncoding: "none",
 		},
 	}
 	if err := ApplyAPISurfaceManifest(report, manifest); err != nil {
@@ -107,5 +107,39 @@ func TestManifestTypeExpressionAllowsSafeRecordUnknown(t *testing.T) {
 		if validAPISurfaceTypeExpression(expression) {
 			t.Errorf("unsafe or malformed type expression %q was accepted", expression)
 		}
+	}
+}
+
+func TestApplyAPISurfaceManifestRejectsUnsupportedClientOptions(t *testing.T) {
+	tests := []struct {
+		name   string
+		client *core.APIClientConfig
+		want   string
+	}{
+		{
+			name:   "ignored empty struct schema",
+			client: &core.APIClientConfig{EmptyStructSchema: true},
+			want:   "empty_struct_schema is not supported",
+		},
+		{
+			name:   "alias that code generation drops",
+			client: &core.APIClientConfig{ScalarAliases: []core.APIScalarAlias{{Name: "Value", Type: "string | number"}}},
+			want:   "invalid scalar alias",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report := &Report{Actions: []ActionContract{{Name: "existing.route", Scope: "public", Method: "GET", Path: "/existing"}}}
+			err := ApplyAPISurfaceManifest(report, APISurfaceManifest{
+				Actions: []ActionContract{{Name: "existing.route", Scope: "public", Method: "GET", Path: "/existing"}},
+				Client:  tc.client,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ApplyAPISurfaceManifest() error = %v, want substring %q", err, tc.want)
+			}
+			if report.APISurfaceManifest || report.APIClientConfig != nil || len(report.Actions) != 1 || report.Actions[0].Name != "existing.route" {
+				t.Fatalf("invalid client config changed the report: %#v", report)
+			}
+		})
 	}
 }

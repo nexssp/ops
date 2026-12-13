@@ -779,6 +779,74 @@ func TestDeployEnvironmentSnapshotIsRetainedAtStableProtectedPath(t *testing.T) 
 	}
 }
 
+func TestInstallEnvironmentAcceptsExistingFilesAndRejectsUnsafePaths(t *testing.T) {
+	t.Run("both paths are regular files", func(t *testing.T) {
+		workDir := t.TempDir()
+		targetPath := filepath.Join(workDir, "runtime.env")
+		backupPath := targetPath + ".ops-previous"
+		if err := os.WriteFile(targetPath, []byte("LIVE=old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backupPath, []byte("OLDER=old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+		sshConfig := VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}
+		if err := driver.installEnvironment(context.Background(), sshConfig, targetPath, backupPath, "0600", "", []byte("LIVE=new\n")); err != nil {
+			t.Fatalf("installEnvironment() error = %v", err)
+		}
+		backup, err := os.ReadFile(backupPath)
+		if err != nil || string(backup) != "LIVE=old\n" {
+			t.Fatalf("previous environment = %q, err = %v; want original live file", backup, err)
+		}
+		target, err := os.ReadFile(targetPath)
+		if err != nil || string(target) != "LIVE=new\n" {
+			t.Fatalf("live environment = %q, err = %v; want new contents", target, err)
+		}
+	})
+
+	for _, invalidPath := range []string{"target", "backup"} {
+		for _, unsafeKind := range []string{"directory", "symlink"} {
+			t.Run(invalidPath+" "+unsafeKind, func(t *testing.T) {
+				workDir := t.TempDir()
+				targetPath := filepath.Join(workDir, "runtime.env")
+				backupPath := targetPath + ".ops-previous"
+				unsafePath := targetPath
+				if invalidPath == "backup" {
+					unsafePath = backupPath
+				}
+				if invalidPath == "backup" {
+					if err := os.WriteFile(targetPath, []byte("LIVE=old\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				switch unsafeKind {
+				case "directory":
+					if err := os.Mkdir(unsafePath, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				case "symlink":
+					if err := os.Symlink("missing-target", unsafePath); err != nil {
+						t.Skipf("symlink creation is unavailable: %v", err)
+					}
+				}
+				driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+				sshConfig := VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}
+				if err := driver.installEnvironment(context.Background(), sshConfig, targetPath, backupPath, "0600", "", []byte("LIVE=new\n")); err == nil {
+					t.Fatalf("installEnvironment() error = nil, want unsafe %s path rejection", unsafeKind)
+				}
+				info, err := os.Lstat(unsafePath)
+				if err != nil {
+					t.Fatalf("unsafe path info = %v, err = %v", info, err)
+				}
+				if unsafeKind == "directory" && !info.IsDir() || unsafeKind == "symlink" && info.Mode()&os.ModeSymlink == 0 {
+					t.Fatalf("unsafe path info = %v; want %s preserved", info, unsafeKind)
+				}
+			})
+		}
+	}
+}
+
 func TestEnvironmentStagingFailurePreservesLiveAndPreviousFiles(t *testing.T) {
 	workDir := t.TempDir()
 	sshPath := filepath.Join(workDir, "ssh")

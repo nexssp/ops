@@ -109,7 +109,7 @@ func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 				}
 				expr += fmt.Sprintf(".refine(v => typeof v === 'number' ? v %s %s : v.length %s %s%s)", op, refinement.Value, op, refinement.Value, messageOpt)
 			case "email":
-				expr += ".email(" + strings.TrimPrefix(strings.TrimSuffix(messageOpt, ")"), ", ") + ")"
+				expr += ".refine(v => z.email().safeParse(v).success" + messageOpt + ")"
 			case "regex":
 				expr += fmt.Sprintf(".regex(new RegExp(%s)%s)", value, messageOpt)
 			default:
@@ -148,11 +148,22 @@ func buildFieldZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 }
 
 func scalarZodBase(tsType string, tsStructs, raw map[string]StructDefinition, colliding map[string]bool) string {
+	tsType = strings.TrimSpace(tsType)
+	if strings.HasPrefix(tsType, "(") && strings.HasSuffix(tsType, ")") {
+		tsType = strings.TrimSpace(tsType[1 : len(tsType)-1])
+	}
+	if strings.HasSuffix(tsType, " | null") {
+		baseType := strings.TrimSpace(strings.TrimSuffix(tsType, " | null"))
+		return scalarZodBase(baseType, tsStructs, raw, colliding) + ".nullable()"
+	}
+	if strings.HasSuffix(tsType, "[]") {
+		return fmt.Sprintf("z.array(%s)", scalarZodBase(strings.TrimSuffix(tsType, "[]"), tsStructs, raw, colliding))
+	}
 	switch tsType {
 	case "string", "IsoDateString":
 		return "z.string()"
 	case "ErrorKind":
-		return "z.nativeEnum(ErrorKind)"
+		return "z.enum(ErrorKind)"
 	case "number":
 		return "z.number()"
 	case "boolean":
@@ -216,7 +227,7 @@ func buildScalarZod(f FieldContract, tsStructs, raw map[string]StructDefinition,
 		case "number-or-string":
 			base = "z.union([z.number(), z.string()])"
 		case "iso-datetime":
-			base = "z.string().datetime()"
+			base = "z.string().refine(v => z.iso.datetime().safeParse(v).success)"
 		default: // Unknown custom bases are deliberately not treated as source code.
 		}
 	}
@@ -282,25 +293,25 @@ func applyScalarRule(base string, r validatorRule, tsType string) (string, bool)
 func applyStringRule(base string, r validatorRule) (string, bool) {
 	switch r.Name {
 	case "email":
-		return base + ".email()", true
+		return base + ".refine(v => z.email().safeParse(v).success)", true
 	case "url", "uri":
-		return base + ".url()", true
+		return base + ".refine(v => z.url().safeParse(v).success)", true
 	case "uuid", "uuid4":
-		return base + ".uuid()", true
+		return base + ".refine(v => z.uuid().safeParse(v).success)", true
 	case "ulid":
-		return base + ".ulid()", true
+		return base + ".refine(v => z.ulid().safeParse(v).success)", true
 	case "ip":
-		return base + ".ip()", true
+		return base + ".refine(v => z.ipv4().safeParse(v).success || z.ipv6().safeParse(v).success)", true
 	case "ipv4":
-		return base + `.ip({ version: "v4" })`, true
+		return base + ".refine(v => z.ipv4().safeParse(v).success)", true
 	case "ipv6":
-		return base + `.ip({ version: "v6" })`, true
+		return base + ".refine(v => z.ipv6().safeParse(v).success)", true
 	case "cidr":
-		return base + ".cidr()", true
+		return base + ".refine(v => z.cidrv4().safeParse(v).success || z.cidrv6().safeParse(v).success)", true
 	case "base64":
-		return base + ".base64()", true
+		return base + ".refine(v => z.base64().safeParse(v).success)", true
 	case "base64url":
-		return base + ".base64url()", true
+		return base + ".refine(v => z.base64url().safeParse(v).success)", true
 	case "jwt":
 		return base + `.regex(/^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/)`, true
 	case "alpha":

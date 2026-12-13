@@ -72,7 +72,7 @@ func emitEntityStore(c StoreCluster, report *Report, colliding map[string]bool) 
 	return b.Bytes()
 }
 
-func emitFormStore(act ActionContract, report *Report) []byte {
+func emitFormStore(act ActionContract, report *Report, colliding map[string]bool) []byte {
 	var b bytes.Buffer
 	slug := actionSlug(act.Name)
 	camel := toCamelCase(act.Name)
@@ -81,7 +81,7 @@ func emitFormStore(act ActionContract, report *Report) []byte {
 
 	tsReqT := lastSegment(act.ReqTypeName)
 	if hasStruct {
-		tsReqT = targetTSName(sDef, nil)
+		tsReqT = targetTSName(sDef, colliding)
 	}
 
 	// Bail out before writing anything that would be invalid TypeScript.
@@ -162,14 +162,14 @@ func initialValueForType(typeName string, report *Report, seen map[string]bool) 
 	return "undefined as any"
 }
 
-func emitStreamStore(act ActionContract, report *Report) []byte {
+func emitStreamStore(act ActionContract, report *Report, colliding map[string]bool) []byte {
 	var b bytes.Buffer
 	camel := toCamelCase(act.Name)
 
 	typeParam := "unknown"
 	importType := ""
 	if sDef, ok := resolveActionStruct(act, false, report.Structs); ok {
-		ts := targetTSName(sDef, nil)
+		ts := targetTSName(sDef, colliding)
 		if ts != "" && ts != "any" && ts != "void" && ts != "unknown" {
 			typeParam = ts
 			importType = ts

@@ -21,6 +21,7 @@ type scanArgs struct {
 	ContractManifest   string   // SDK only: explicit request/response wire types
 	APISurfaceManifest string   // SDK API only: explicit public route/contract surface
 	APIFacade          string   // sdk api only: optional stable import facade file
+	Help               bool     // show command usage without scanning the current directory
 	ParseError         string   // invalid option syntax detected while parsing
 }
 
@@ -47,6 +48,9 @@ func parseScanArgs(args []string, isSDK bool) scanArgs {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case a == "--help" || a == "-h":
+			out.Help = true
+
 		case a == "--api-only" && isSDK:
 			out.APIOnly = true
 
@@ -102,26 +106,41 @@ func parseScanArgs(args []string, isSDK bool) scanArgs {
 			out.PruneGenerated = true
 
 		case a == "--exclude-pipeline":
-			if i+1 < len(args) {
+			if i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-") {
 				i++
 				out.ExcludePipelines = append(out.ExcludePipelines, args[i])
+			} else {
+				setMissingOptionValue(&out, a)
 			}
 
 		case strings.HasPrefix(a, "--exclude-pipeline="):
-			out.ExcludePipelines = append(out.ExcludePipelines, strings.TrimPrefix(a, "--exclude-pipeline="))
+			value := strings.TrimPrefix(a, "--exclude-pipeline=")
+			if value == "" {
+				setMissingOptionValue(&out, "--exclude-pipeline")
+			} else {
+				out.ExcludePipelines = append(out.ExcludePipelines, value)
+			}
 
 		case a == "--scan":
-			if i+1 < len(args) {
+			if i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-") {
 				i++
 				out.Roots = append(out.Roots, args[i])
+			} else {
+				setMissingOptionValue(&out, a)
 			}
 
 		case strings.HasPrefix(a, "--scan="):
-			out.Roots = append(out.Roots, strings.TrimPrefix(a, "--scan="))
+			value := strings.TrimPrefix(a, "--scan=")
+			if value == "" {
+				setMissingOptionValue(&out, "--scan")
+			} else {
+				out.Roots = append(out.Roots, value)
+			}
 
 		case strings.HasPrefix(a, "-"):
-			// Unknown flag — ignore. Callers that need to detect specific
-			// flags (e.g. --enhanced) scan args themselves before calling.
+			if out.ParseError == "" {
+				out.ParseError = fmt.Sprintf("unsupported option %q", a)
+			}
 
 		default:
 			if info, err := os.Stat(a); err == nil && (info.IsDir() || strings.HasSuffix(a, ".go")) {

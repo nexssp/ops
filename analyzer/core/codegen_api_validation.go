@@ -13,6 +13,7 @@ func ValidatePublicAPI(report *Report) []Diagnostic {
 	apiReport := reportWithRoutedActions(report)
 	colliding, tsStructs := analyzeCollisions(apiReport.Structs)
 	var diagnostics []Diagnostic
+	methodOwners := make(map[string]string)
 	add := func(action, message, file string) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
@@ -25,6 +26,12 @@ func ValidatePublicAPI(report *Report) []Diagnostic {
 	for _, action := range apiReport.Actions {
 		if action.Scope != "public" || action.Path == "" {
 			continue
+		}
+		methodName := SDKMethodName(action)
+		if previous, exists := methodOwners[methodName]; exists {
+			add(action.Name, "SDK method name "+methodName+" is also used by "+previous, action.SourceFile)
+		} else {
+			methodOwners[methodName] = action.Name
 		}
 		if (action.Streaming && action.Method == "SSE") || (action.Raw && !action.Streaming && !action.BlobResponse) {
 			continue
@@ -91,9 +98,7 @@ func hasExplicitEmptyContract(action ActionContract, request bool, structs map[s
 }
 
 func containsUnsupportedPublicType(tsType string) bool {
-	if strings.TrimSpace(tsType) == "Record<string, unknown>" {
-		return false
-	}
+	tsType = strings.ReplaceAll(tsType, "Record<string, unknown>", "")
 	for _, token := range strings.FieldsFunc(tsType, func(r rune) bool {
 		return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
 	}) {

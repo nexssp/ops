@@ -18,6 +18,9 @@ func validateAPIClientConfig(config *core.APIClientConfig) error {
 	if config.PathParameterEncoding != "" && config.PathParameterEncoding != "none" && config.PathParameterEncoding != "component" {
 		return fmt.Errorf("apply API surface manifest: unsupported path parameter encoding %q", config.PathParameterEncoding)
 	}
+	if config.EmptyStructSchema {
+		return fmt.Errorf("apply API surface manifest: empty_struct_schema is not supported")
+	}
 	if err := validateUniqueIdentifiers("error kind", config.ErrorKinds); err != nil {
 		return err
 	}
@@ -29,7 +32,7 @@ func validateAPIClientConfig(config *core.APIClientConfig) error {
 	}
 	seenAliases := make(map[string]struct{}, len(config.ScalarAliases))
 	for _, alias := range config.ScalarAliases {
-		if !validSDKMethodIdentifier(alias.Name) || !validAPISurfaceTypeExpression(alias.Type) {
+		if !validSDKMethodIdentifier(alias.Name) || !validAPISurfaceTypeExpression(alias.Type) || !core.IsSafeAPIScalarAliasType(alias.Type) {
 			return fmt.Errorf("apply API surface manifest: invalid scalar alias %q", alias.Name)
 		}
 		if _, exists := seenAliases[alias.Name]; exists {

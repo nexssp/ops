@@ -6,7 +6,7 @@
     loading = false,
     sortCol = '',
     sortDir = 'asc',
-    empty = 'Brak danych',
+    empty = 'No data available',
     onSort,
     children
   } = $props();
@@ -40,7 +40,7 @@
       {#if loading}
         <tr>
           <td colspan={columns.length || 1} class="p-8 text-center text-slate-500 italic">
-            Ładowanie danych...
+            Loading data...
           </td>
         </tr>
       {:else if rows.length === 0}

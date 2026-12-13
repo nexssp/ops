@@ -13,7 +13,7 @@
 </script>
 
 <div class="flex items-center justify-between gap-2 mt-4 text-xs font-mono text-slate-400">
-  <span>Strona <strong class="text-slate-200">{page}</strong> z <strong class="text-slate-200">{totalPages}</strong></span>
+  <span>Page <strong class="text-slate-200">{page}</strong> of <strong class="text-slate-200">{totalPages}</strong></span>
 
   <div class="flex items-center gap-1.5">
     <button
@@ -22,7 +22,7 @@
       onclick={() => onPageChange?.(page - 1)}
       class="px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
     >
-      ← Poprzednia
+      ← Previous
     </button>
     <button
       type="button"
@@ -30,7 +30,7 @@
       onclick={() => onPageChange?.(page + 1)}
       class="px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
     >
-      Następna →
+      Next →
     </button>
   </div>
 </div>

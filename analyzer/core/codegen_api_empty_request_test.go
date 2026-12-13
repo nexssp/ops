@@ -79,3 +79,17 @@ func TestGenerateEmptyStructRequestWithPathParameterKeepsRequiredPathArgs(t *tes
 		t.Fatalf("empty request lost its required path parameter:\n%s", endpoints)
 	}
 }
+
+func TestGenerateEndpointsOmitsUnusedEmptyStructImport(t *testing.T) {
+	for _, action := range []ActionContract{
+		{Name: "reports.raw", ReqTypeName: "struct{}", ResTypeName: "string", Method: "GET", Path: "/reports/raw", Scope: "public", Raw: true},
+		{Name: "events.sse", ReqTypeName: "struct{}", ResTypeName: "string", Method: "SSE", Path: "/events", Scope: "public", Streaming: true},
+	} {
+		t.Run(action.Name, func(t *testing.T) {
+			generated := string(generateEndpointsFile(&Report{Actions: []ActionContract{action}}, map[string]StructDefinition{}, map[string]bool{}))
+			if strings.Contains(generated, "import type { EmptyStruct }") {
+				t.Fatalf("unused EmptyStruct import was emitted:\n%s", generated)
+			}
+		})
+	}
+}

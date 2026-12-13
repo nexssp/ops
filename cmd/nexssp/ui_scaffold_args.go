@@ -7,14 +7,21 @@ import "strings"
 // when an application deliberately exposes only a subset of its Flow routes.
 func uiScaffoldSDKArgs(args []string) []string {
 	apiMode := false
+	apiFacade := false
 	for _, arg := range args {
 		if arg == "--api-manifest" || strings.HasPrefix(arg, "--api-manifest=") {
 			apiMode = true
-			break
+		}
+		if arg == "--api-facade" || strings.HasPrefix(arg, "--api-facade=") {
+			apiFacade = true
 		}
 	}
 	if !apiMode {
 		return append([]string(nil), args...)
 	}
-	return append([]string{"api"}, args...)
+	result := append([]string{"api"}, args...)
+	if !apiFacade {
+		result = append(result, "--api-facade", "ui/src/lib/api.ts")
+	}
+	return result
 }

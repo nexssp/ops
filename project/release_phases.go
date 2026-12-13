@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const releaseUploadChunkSize = 8 << 20
@@ -617,7 +618,7 @@ func builtArtifactDirectory(project ProjectContext) (string, error) {
 	return filepath.Join(root, "nexss-ops", "artifacts", hex.EncodeToString(identity[:12])), nil
 }
 
-// LatestBuiltRelease returns the lexically newest locally built release ID.
+// LatestBuiltRelease returns the most recently built local release.
 func LatestBuiltRelease(project ProjectContext) (string, error) {
 	directory, err := builtArtifactDirectory(project)
 	if err != nil {
@@ -628,14 +629,24 @@ func LatestBuiltRelease(project ProjectContext) (string, error) {
 		return "", fmt.Errorf("no local built release is available")
 	}
 	var newest string
+	var newestModTime time.Time
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".tar.gz.sha256") {
 			continue
 		}
 		releaseID := strings.TrimSuffix(name, ".tar.gz.sha256")
-		if safeReleaseIDPattern.MatchString(releaseID) && releaseID > newest {
+		if !safeReleaseIDPattern.MatchString(releaseID) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return "", fmt.Errorf("inspect local built release %q: %w", releaseID, err)
+		}
+		modTime := info.ModTime()
+		if newest == "" || modTime.After(newestModTime) || modTime.Equal(newestModTime) && releaseID > newest {
 			newest = releaseID
+			newestModTime = modTime
 		}
 	}
 	if newest == "" {

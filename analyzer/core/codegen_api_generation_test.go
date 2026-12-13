@@ -112,8 +112,8 @@ func TestGenerateTypesFileEmitsSafeManifestZodContracts(t *testing.T) {
 	for _, want := range []string{
 		"export type IsoDateTimeString = string;",
 		"z.union([z.number(), z.string()])",
-		"z.string().datetime()",
-		`email: z.string().email({ message: "valid email" }).or(z.literal('')).nullable().optional()`,
+		"z.string().refine(v => z.iso.datetime().safeParse(v).success)",
+		`email: z.string().refine(v => z.email().safeParse(v).success, { message: "valid email" }).or(z.literal('')).nullable().optional()`,
 		`optionalPattern: z.string().regex(new RegExp("^[a-z]+$"), { message: "valid slug" }).or(z.literal('')).optional()`,
 		".nullable().optional()",
 		"new RegExp(\"a'); evil()//\")",
@@ -167,7 +167,7 @@ func TestGenerateTypesFileEmitsMercuryChatContractMetadata(t *testing.T) {
 		`mode: z.enum(["ask", "tool"]).default("tool"),`,
 		`active_tools: z.array(z.lazy(() => ToolCandidateSchema)).max(5).optional(),`,
 		`error: ErrorKind;`,
-		`error: z.nativeEnum(ErrorKind),`,
+		`error: z.enum(ErrorKind),`,
 		`type: "activity" | "token.delta" | "done" | "error";`,
 		`type: z.enum(["activity", "token.delta", "done", "error"]),`,
 	} {
@@ -207,5 +207,22 @@ func TestGenerateEndpointsFileEmitsTypedNDJSONStreamingMethod(t *testing.T) {
 		if !strings.Contains(generated, want) {
 			t.Errorf("generated stream endpoint is missing %q:\n%s", want, generated)
 		}
+	}
+}
+
+func TestGenerateTypeScriptAPIMapsDurationScalarToNumber(t *testing.T) {
+	report := &Report{Actions: []ActionContract{{
+		Name: "timers.create", Scope: "public", Method: "POST", Path: "/api/timers",
+		ReqTypeName: "duration", ResTypeName: "duration",
+	}}}
+	var endpoints string
+	for _, file := range GenerateTypeScriptAPI(report) {
+		if file.Path == "endpoints.ts" {
+			endpoints = string(file.Content)
+			break
+		}
+	}
+	if !strings.Contains(endpoints, "timersCreate: (req: number): Promise<number>") {
+		t.Fatalf("duration scalar was not emitted as number:\n%s", endpoints)
 	}
 }

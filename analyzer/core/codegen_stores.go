@@ -304,7 +304,7 @@ func generateStoreFiles(report *Report, colliding map[string]bool) []GeneratedFi
 		formNames[slug] = true
 		out = append(out, GeneratedFile{
 			Path:      "_gen/stores/forms/" + slug + ".svelte.ts",
-			Content:   emitFormStore(*act, report),
+			Content:   emitFormStore(*act, report, colliding),
 			Overwrite: true,
 		})
 	}
@@ -317,7 +317,7 @@ func generateStoreFiles(report *Report, colliding map[string]bool) []GeneratedFi
 		}
 		out = append(out, GeneratedFile{
 			Path:      "_gen/stores/streams/" + actionSlug(act.Name) + ".svelte.ts",
-			Content:   emitStreamStore(*act, report),
+			Content:   emitStreamStore(*act, report, colliding),
 			Overwrite: true,
 		})
 	}

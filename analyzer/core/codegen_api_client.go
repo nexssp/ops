@@ -229,7 +229,7 @@ async function defaultStreamFetcher<T = unknown>({ method, path, body, headers: 
         try {
           event = JSON.parse(line) as T;
         } catch {
-          throw new Error("Mercury3 returned an invalid stream event.");
+          throw new Error("The server returned an invalid stream event.");
         }
         onEvent?.(event);
       }
@@ -239,7 +239,7 @@ async function defaultStreamFetcher<T = unknown>({ method, path, body, headers: 
     await reader.cancel(error).catch(() => {});
     throw error;
   }
-  if (buffered.trim()) throw new Error("Mercury3 returned an incomplete stream event.");
+  if (buffered.trim()) throw new Error("The server returned an incomplete stream event.");
 }
 
 export let _fetcher: Fetcher = defaultFetcher;

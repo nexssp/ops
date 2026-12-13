@@ -45,7 +45,7 @@ func flowSchemaDefinitions(meta map[string]any, file string) (map[string]StructD
 				Name:          field.Name,
 				Key:           field.JSONName,
 				Type:          tsType,
-				Required:      hasFlowValidatorRule(validation, "required"),
+				Required:      field.Required || hasFlowValidatorRule(validation, "required"),
 				Nullable:      nullable,
 				JSONOmitEmpty: hasJSONTagOption(field.Tags["json"], "omitempty"),
 				Validation:    validation,

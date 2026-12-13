@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -118,7 +119,12 @@ func RunReleaseCleanup(ctx context.Context, project ProjectContext, client Adapt
 
 func releaseCleanupCandidates(releases []ReleaseRecord, retain int) []string {
 	ordered := append([]ReleaseRecord(nil), releases...)
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID > ordered[j].ID })
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].ModifiedAtUnix == ordered[j].ModifiedAtUnix {
+			return ordered[i].ID > ordered[j].ID
+		}
+		return ordered[i].ModifiedAtUnix > ordered[j].ModifiedAtUnix
+	})
 	retained := 0
 	candidates := make([]string, 0)
 	for _, release := range ordered {
@@ -157,7 +163,9 @@ func (driver *VPSReleaseDriver) ListReleases(ctx context.Context, sshConfig VPSS
 		"if [ -L \"$releases\" ] || { [ -e \"$releases\" ] && [ ! -d \"$releases\" ]; }; then exit 2; fi; " +
 		"if [ -d \"$releases\" ]; then for entry in \"$releases\"/*; do " +
 		"[ -e \"$entry\" ] || [ -L \"$entry\" ] || continue; " +
-		"[ -d \"$entry\" ] && [ ! -L \"$entry\" ] || continue; basename -- \"$entry\"; done; fi"
+		"[ -d \"$entry\" ] && [ ! -L \"$entry\" ] || continue; " +
+		"id=$(basename -- \"$entry\"); modified=$(stat -c '%Y' -- \"$entry\") || exit 2; " +
+		"printf '%s\\t%s\\n' \"$id\" \"$modified\"; done; fi"
 	output, err := driver.ssh(ctx, sshConfig, program, nil, nil, true)
 	if err != nil {
 		return nil, fmt.Errorf("read remote release inventory")
@@ -178,18 +186,30 @@ func (driver *VPSReleaseDriver) ListReleases(ctx context.Context, sshConfig VPSS
 	if err != nil {
 		return nil, err
 	}
-	ids := strings.Fields(string(output))
-	seen := make(map[string]struct{}, len(ids))
-	releases := make([]ReleaseRecord, 0, len(ids))
-	for _, id := range ids {
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		lines = nil
+	}
+	seen := make(map[string]struct{}, len(lines))
+	releases := make([]ReleaseRecord, 0, len(lines))
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("release inventory contains an invalid directory timestamp")
+		}
+		id := fields[0]
 		if !safeReleaseIDPattern.MatchString(id) {
 			return nil, fmt.Errorf("release inventory contains a directory not managed by OPS")
+		}
+		modifiedAtUnix, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("release inventory contains an invalid directory timestamp")
 		}
 		if _, duplicate := seen[id]; duplicate {
 			return nil, fmt.Errorf("release inventory contains a duplicate release ID")
 		}
 		seen[id] = struct{}{}
-		releases = append(releases, ReleaseRecord{ID: id, Active: id == currentID, Previous: id == previousID})
+		releases = append(releases, ReleaseRecord{ID: id, ModifiedAtUnix: modifiedAtUnix, Active: id == currentID, Previous: id == previousID})
 	}
 	if currentID != "" {
 		if _, exists := seen[currentID]; !exists {
@@ -201,7 +221,12 @@ func (driver *VPSReleaseDriver) ListReleases(ctx context.Context, sshConfig VPSS
 			return nil, fmt.Errorf("previous release pointer has no matching release directory")
 		}
 	}
-	sort.Slice(releases, func(i, j int) bool { return releases[i].ID > releases[j].ID })
+	sort.Slice(releases, func(i, j int) bool {
+		if releases[i].ModifiedAtUnix == releases[j].ModifiedAtUnix {
+			return releases[i].ID > releases[j].ID
+		}
+		return releases[i].ModifiedAtUnix > releases[j].ModifiedAtUnix
+	})
 	return releases, nil
 }
 

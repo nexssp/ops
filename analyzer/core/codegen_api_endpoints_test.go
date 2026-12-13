@@ -68,6 +68,7 @@ func TestMultipartEndpointOmitsAbsentOptionalFile(t *testing.T) {
 			{Name: "Certificate", Key: "certificate", Type: "File", Required: true, Multipart: true},
 			{Name: "PrivateKey", Key: "private_key", Type: "File", Multipart: true},
 			{Name: "Password", Key: "password", Type: "string", Required: true},
+			{Name: "Comment", Key: "comment", Type: "string"},
 		},
 	}
 	response := StructDefinition{
@@ -91,13 +92,55 @@ func TestMultipartEndpointOmitsAbsentOptionalFile(t *testing.T) {
 	for _, want := range []string{
 		`fd.append("certificate", req.certificate as unknown as Blob);`,
 		`if (req.private_key != null) fd.append("private_key", req.private_key as unknown as Blob);`,
+		`if (req.comment != null) fd.append("comment", String(req.comment));`,
 	} {
 		if !strings.Contains(generated, want) {
 			t.Errorf("multipart endpoint is missing %q:\n%s", want, generated)
 		}
 	}
 	if strings.Contains(generated, `
-    fd.append("private_key"`) {
+	    fd.append("private_key"`) {
 		t.Errorf("optional file was emitted unconditionally:\n%s", generated)
+	}
+	if strings.Contains(generated, `
+	    fd.append("comment"`) {
+		t.Errorf("optional text field was emitted unconditionally:\n%s", generated)
+	}
+}
+
+func TestArrayRequestValidationUsesArraySchemaAndFallback(t *testing.T) {
+	request := StructDefinition{
+		Name: "Item", Package: "items", Domain: "items", Qualified: "items.Item",
+		Fields: []FieldContract{{Key: "name", Type: "string", Required: true}},
+	}
+	response := StructDefinition{
+		Name: "Response", Package: "items", Domain: "items", Qualified: "items.Response",
+		Fields: []FieldContract{{Key: "ok", Type: "boolean", Required: true}},
+	}
+	var out bytes.Buffer
+	emitEndpointMethod(&out, ActionContract{
+		Name: "items.batch", Scope: "public", Method: "POST", Path: "/api/items/batch",
+		ReqTypeName: "[]Item", ResTypeName: "Response", ReqType: TypeRef{Package: "items", Name: "[]Item"},
+	}, map[string]StructDefinition{"Item": request, "Response": response}, map[string]StructDefinition{"items.Item": request, "items.Response": response}, map[string]bool{})
+	generated := out.String()
+	if !strings.Contains(generated, "itemsBatch: (req: Types.Item[]): Promise<Types.Response>") || !strings.Contains(generated, "Types.ItemSchema.array().parse(req ?? []);") {
+		t.Fatalf("array request was not validated as an array:\n%s", generated)
+	}
+}
+
+func TestRequestOptionalAppliesToJSONBodyContracts(t *testing.T) {
+	optional := true
+	request := StructDefinition{
+		Name: "CreateRequest", Package: "items", Domain: "items", Qualified: "items.CreateRequest",
+		Fields: []FieldContract{{Key: "name", Type: "string", Required: true}},
+	}
+	var out bytes.Buffer
+	emitEndpointMethod(&out, ActionContract{
+		Name: "items.create", Scope: "public", Method: "POST", Path: "/api/items",
+		ReqTypeName: "CreateRequest", ResTypeName: "string", RequestOptional: &optional,
+	}, map[string]StructDefinition{"CreateRequest": request}, map[string]StructDefinition{"items.CreateRequest": request}, map[string]bool{})
+	generated := out.String()
+	if !strings.Contains(generated, "itemsCreate: (req?: Types.CreateRequest): Promise<string>") || !strings.Contains(generated, "Types.CreateRequestSchema.parse(req ?? {});") {
+		t.Fatalf("explicit optional JSON request was ignored:\n%s", generated)
 	}
 }

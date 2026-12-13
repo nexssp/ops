@@ -77,8 +77,23 @@ func handleProjectStatus(args []string) error {
 }
 
 func takeOptionalReleaseID(args []string) (string, []string) {
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		return args[0], args[1:]
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		if argument == "--help" || argument == "-h" {
+			return "", args
+		}
+		if argument == "--project" {
+			if index+1 < len(args) {
+				index++
+			}
+			continue
+		}
+		if strings.HasPrefix(argument, "--project=") || strings.HasPrefix(argument, "-") {
+			continue
+		}
+		remaining := append([]string(nil), args[:index]...)
+		remaining = append(remaining, args[index+1:]...)
+		return argument, remaining
 	}
 	return "", args
 }
@@ -121,13 +136,17 @@ func handleProjectBackup(args []string) error {
 		releaseID, remaining := takeOptionalReleaseID(remaining)
 		return runProjectCommandWithLocalDestination("backup:download", releaseID, destination, remaining)
 	case "restore":
-		return fmt.Errorf("backup restore is not implemented by generic OPS; KSeF's menu does not offer database restore")
+		return fmt.Errorf("database restore is not implemented as a generic OPS lifecycle operation; no database changes were made")
 	default:
 		return fmt.Errorf("backup action must be create, list, download, or restore")
 	}
 }
 
 func handleProjectReleases(args []string) error {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Print("Usage: nexssp releases list [--project <folder>] | cleanup [--project <folder>]\n")
+		return nil
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("releases: action must be list or cleanup")
 	}
@@ -166,6 +185,10 @@ func handleProjectRollback(args []string) error {
 }
 
 func handleProjectEnv(args []string) error {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Print("Usage: nexssp env <review|edit|import|apply|undo> [--project <folder>]\n")
+		return nil
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("env: action must be review, edit, import, apply, or undo")
 	}
@@ -187,6 +210,10 @@ func handleProjectEnv(args []string) error {
 }
 
 func handleProjectDatabase(args []string) error {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Print("Usage: nexssp db <init|update|provision> [--project <folder>]\n")
+		return nil
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("db: action must be init, update, or provision")
 	}
@@ -198,6 +225,10 @@ func handleProjectDatabase(args []string) error {
 }
 
 func handleProjectProviders(args []string) error {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Print("Usage: nexssp providers list [--project <folder>] | info <category>/<id> | configure | disable\nThe built-in catalog is metadata; runtime behavior remains project-owned.\n")
+		return nil
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("providers: action must be list, info, configure, or disable")
 	}

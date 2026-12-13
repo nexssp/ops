@@ -170,13 +170,14 @@ func stripArrayTypePrefixes(typeName string) string {
 }
 
 func arrayTypeDepth(typeName string) int {
-	if idx := strings.LastIndexByte(typeName, '.'); idx >= 0 {
-		typeName = typeName[idx+1:]
-	}
+	typeName = strings.TrimSpace(typeName)
 	depth := 0
 	for strings.HasPrefix(typeName, "[]") {
 		depth++
 		typeName = strings.TrimSpace(strings.TrimPrefix(typeName, "[]"))
+	}
+	if idx := strings.LastIndexByte(typeName, '.'); idx >= 0 {
+		typeName = typeName[idx+1:]
 	}
 	return depth
 }
@@ -197,13 +198,18 @@ func findStructByAny(name string, tsStructs, raw map[string]StructDefinition) (S
 }
 
 func extractBaseType(tsType string) string {
-	t := strings.TrimSuffix(tsType, "[]")
+	t := strings.TrimSpace(tsType)
+	for strings.HasSuffix(t, "[]") {
+		t = strings.TrimSpace(strings.TrimSuffix(t, "[]"))
+	}
 	if strings.HasPrefix(t, "Record<") {
 		idx := strings.LastIndex(t, ", ")
 		if idx > 0 {
 			t = t[idx+2 : len(t)-1]
 		}
 	}
+	t = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(t, "("), ")"))
+	t = strings.TrimSpace(strings.TrimSuffix(t, " | null"))
 	return strings.TrimSpace(t)
 }
 
@@ -217,7 +223,7 @@ func mapGoTypeToTS(t string) string {
 		return "string"
 	case "string", "TaskStatus", "AgentRole", "EventType":
 		return "string"
-	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "time.Duration", "Duration":
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "duration", "time.Duration", "Duration":
 		return "number"
 	case "bool":
 		return "boolean"

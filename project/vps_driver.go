@@ -620,8 +620,8 @@ func (driver *VPSReleaseDriver) installEnvironment(ctx context.Context, sshConfi
 	temporary := targetPath + ".ops-new-" + path.Base(backupPath)
 	backupTemporary := backupPath + ".ops-new-" + path.Base(backupPath)
 	program := "set -eu; umask 077; mkdir -p -- " + shellQuote(parent) + "; " +
-		"if [ -L " + shellQuote(targetPath) + " ] || { [ -e " + shellQuote(targetPath) + " ] && [ ! -f " + shellQuote(targetPath) + "]; }; then exit 2; fi; " +
-		"if [ -L " + shellQuote(backupPath) + " ] || { [ -e " + shellQuote(backupPath) + " ] && [ ! -f " + shellQuote(backupPath) + "]; }; then exit 2; fi; " +
+		"if [ -L " + shellQuote(targetPath) + " ] || { [ -e " + shellQuote(targetPath) + " ] && [ ! -f " + shellQuote(targetPath) + " ]; }; then exit 2; fi; " +
+		"if [ -L " + shellQuote(backupPath) + " ] || { [ -e " + shellQuote(backupPath) + " ] && [ ! -f " + shellQuote(backupPath) + " ]; }; then exit 2; fi; " +
 		"if [ -e " + shellQuote(temporary) + " ] || [ -L " + shellQuote(temporary) + " ] || [ -e " + shellQuote(backupTemporary) + " ] || [ -L " + shellQuote(backupTemporary) + " ]; then exit 2; fi; " +
 		"trap " + shellQuote("rm -f -- "+shellQuote(temporary)+" "+shellQuote(backupTemporary)) + " 0; " +
 		"cat > " + shellQuote(temporary) + "; chmod " + mode + " " + shellQuote(temporary) + "; "

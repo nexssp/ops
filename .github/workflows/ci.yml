@@ -22,7 +22,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: analyzer/testdata/generated-sdk-typecheck/package-lock.json
+          cache-dependency-path: |
+            analyzer/testdata/generated-sdk-typecheck/package-lock.json
+            deploygen/studio/web/package-lock.json
+            flowstudio/web/package-lock.json
       - name: Setup Task
         uses: arduino/setup-task@v2
         with:

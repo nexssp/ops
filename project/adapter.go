@@ -220,9 +220,10 @@ type EnvironmentAdapter interface {
 // ReleaseRecord describes one immutable code release without exposing remote
 // file contents or environment values.
 type ReleaseRecord struct {
-	ID       string
-	Active   bool
-	Previous bool
+	ID             string
+	ModifiedAtUnix int64
+	Active         bool
+	Previous       bool
 }
 
 // ReleaseManagementClient exposes read-only release inventory and explicit

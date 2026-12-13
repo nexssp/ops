@@ -204,6 +204,14 @@ func handleSDKGen(args []string) {
 		apiOutputDir, args = parseSDKAPIArgs(args[1:])
 	}
 	opts := parseScanArgs(args, true)
+	if opts.Help {
+		if apiMode {
+			fmt.Print("Usage: nexssp sdk api [apiDir] [--api-manifest <file>] [--api-facade <file.ts>] [--scan <dir>] [--force] [--quiet]\n")
+		} else {
+			fmt.Print("Usage: nexssp sdk [<uiLibDir>] [--scan <dir>] [--force] [--quiet] [--api-only] [--contract-manifest <file>]\n")
+		}
+		return
+	}
 	if opts.ParseError != "" {
 		fmt.Fprintf(os.Stderr, "❌ %s\n", opts.ParseError)
 		os.Exit(2)
@@ -437,13 +445,24 @@ func pruneStaleGeneratedStoreFiles(uiLibDir string, generated []analyzer.Generat
 }
 
 func handleActionsList(args []string, enhanced bool) {
+	scanArgs := make([]string, 0, len(args))
 	for _, a := range args {
 		if a == "--enhanced" || a == "-e" || a == "--full" {
 			enhanced = true
+			continue
 		}
+		scanArgs = append(scanArgs, a)
 	}
 
-	opts := parseScanArgs(args, false)
+	opts := parseScanArgs(scanArgs, false)
+	if opts.Help {
+		fmt.Print("Usage: nexssp actions [--enhanced] [--scan <dir>] [<filter>] [--quiet]\n")
+		return
+	}
+	if opts.ParseError != "" {
+		fmt.Fprintf(os.Stderr, "❌ %s\n", opts.ParseError)
+		os.Exit(2)
+	}
 
 	report, err := analyzer.AnalyzeAll(opts.Roots...)
 	if err != nil {
@@ -469,6 +488,14 @@ func handleActionsList(args []string, enhanced bool) {
 
 func handleAnalyze(args []string) {
 	opts := parseScanArgs(args, false)
+	if opts.Help {
+		fmt.Print("Usage: nexssp analyze [--scan <dir>] [<filter>] [--quiet]\n")
+		return
+	}
+	if opts.ParseError != "" {
+		fmt.Fprintf(os.Stderr, "❌ %s\n", opts.ParseError)
+		os.Exit(2)
+	}
 
 	if !opts.Quiet {
 		fmt.Printf("🔍 Analyzing Go AST & action contracts in %v...\n", opts.Roots)

@@ -11,11 +11,33 @@ tasks:
   default:
     cmds: [task --list --sort none]
     silent: true
+  frontend:build:
+    desc: Build both Studio asset bundles required by Go embed
+    deps:
+      - frontend:build:action-studio
+      - frontend:build:flow-studio
+    run: once
+  frontend:build:action-studio:
+    desc: Build Action Studio assets required by Go embed
+    run: once
+    dir: deploygen/studio/web
+    cmds:
+      - npm ci
+      - npm run build
+  frontend:build:flow-studio:
+    desc: Build Flow Studio assets required by Go embed
+    run: once
+    dir: flowstudio/web
+    cmds:
+      - npm ci
+      - npm run build
   build:
     desc: 'go build [./...]'
+    deps: [frontend:build]
     cmds: ['go build {{.PKG}}']
   build:bin:
     desc: Build the user-facing binaries into bin/
+    deps: [frontend:build]
     cmds:
       - mkdir -p bin
       - go build -trimpath -o bin/nexssp ./cmd/nexssp
@@ -23,37 +45,46 @@ tasks:
       - go build -trimpath -o bin/local-nats ./cmd/local-nats
   install:
     desc: Install the nexssp and nexss commands
+    deps: [frontend:build]
     cmds:
       - go install ./cmd/nexssp
       - go install ./cmd/nexss
   tidy:
     desc: go mod tidy
+    deps: [frontend:build]
     cmds: [go mod tidy]
   clean:
-    desc: Remove build and coverage artifacts
-    cmds: [rm -rf bin coverage.out coverage.html]
+    desc: Remove Go, frontend, and coverage artifacts
+    cmds: [rm -rf bin coverage.out coverage.html deploygen/studio/web/dist flowstudio/web/dist]
   test:
     desc: '{{.GOTEST}} -short [./...]'
+    deps: [frontend:build]
     cmds: ['{{.GOTEST}} -short {{.PKG}}']
   test:nocache:
     desc: '{{.GOTEST}} -count=1 [./...]'
+    deps: [frontend:build]
     cmds: ['{{.GOTEST}} -count=1 {{.PKG}}']
   test:race:
     desc: '{{.GOTEST}} -race -short [./...]'
+    deps: [frontend:build]
     cmds: ['{{.GOTEST}} -race -short {{.PKG}}']
   test:race:nocache:
     desc: '{{.GOTEST}} -race -count=1 [./...]'
+    deps: [frontend:build]
     cmds: ['{{.GOTEST}} -race -count=1 {{.PKG}}']
   test:cover:
     desc: Run tests with coverage and print the coverage summary
+    deps: [frontend:build]
     cmds:
       - '{{.GOTEST}} -coverprofile=coverage.out -short {{.PKG}}'
       - go tool cover -func=coverage.out
   bench:
     desc: Run Go benchmarks
+    deps: [frontend:build]
     cmds: ["{{.GOTEST}} -run='^$' -bench=. -benchmem {{.PKG}}"]
   vet:
     desc: go vet [./...]
+    deps: [frontend:build]
     cmds: ['go vet {{.PKG}}']
   fmt:
     desc: Format Go code with golangci-lint formatters
@@ -63,15 +94,19 @@ tasks:
     cmds: [golangci-lint fmt --diff]
   lint:
     desc: golangci-lint run
+    deps: [frontend:build]
     cmds: [golangci-lint run]
   lint:new:
     desc: Lint changes since the merge base
+    deps: [frontend:build]
     cmds: ['golangci-lint run --new-from-rev="{{.BASE}}"']
   lint:fix:
     desc: Fix lint findings on changed code
+    deps: [frontend:build]
     cmds: ['golangci-lint run --fix --new-from-rev="{{.BASE}}"']
   vuln:
     desc: Run govulncheck against the selected packages
+    deps: [frontend:build]
     cmds: ['govulncheck -show=version {{.PKG}}']
   pre-commit:
     desc: '[format check, lint, test]'

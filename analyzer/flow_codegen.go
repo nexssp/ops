@@ -52,9 +52,9 @@ func flowSchemaStructs(report *Report, usage map[string]*flowSchemaSides) map[st
 			for i := range definition.Fields {
 				field := &definition.Fields[i]
 				if sides.request && !sides.response {
-					field.Required = core.HasValidatorRule(field.Validation, "required")
+					field.Required = field.Required || core.HasValidatorRule(field.Validation, "required")
 				} else if sides.response && !sides.request {
-					field.Required = core.HasValidatorRule(field.Validation, "required") || (!core.HasValidatorRule(field.Validation, "omitempty") && !field.JSONOmitEmpty)
+					field.Required = field.Required || core.HasValidatorRule(field.Validation, "required") || (!core.HasValidatorRule(field.Validation, "omitempty") && !field.JSONOmitEmpty)
 				}
 			}
 		}
@@ -180,12 +180,17 @@ func flowSchemaUsage(report *Report) map[string]*flowSchemaSides {
 }
 
 func flowBaseType(typeName string) string {
-	typeName = strings.TrimSpace(strings.TrimSuffix(typeName, "[]"))
+	typeName = strings.TrimSpace(typeName)
+	for strings.HasSuffix(typeName, "[]") {
+		typeName = strings.TrimSpace(strings.TrimSuffix(typeName, "[]"))
+	}
 	if strings.HasPrefix(typeName, "Record<") {
 		if idx := strings.LastIndex(typeName, ", "); idx > 0 && strings.HasSuffix(typeName, ">") {
 			typeName = typeName[idx+2 : len(typeName)-1]
 		}
 	}
+	typeName = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(typeName, "("), ")"))
+	typeName = strings.TrimSpace(strings.TrimSuffix(typeName, " | null"))
 	if idx := strings.LastIndexByte(typeName, '.'); idx >= 0 {
 		typeName = typeName[idx+1:]
 	}

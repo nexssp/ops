@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nexssp/ops/analyzer"
+	"github.com/nexssp/ops/analyzer/core"
 )
 
 //go:embed testdata/generated-sdk-typecheck/package.json testdata/generated-sdk-typecheck/package-lock.json
@@ -37,6 +38,22 @@ import (
 
 type CreateRequest struct {
 	Name string ` + "`json:\"name\" validate:\"required\"`" + `
+	Email string ` + "`json:\"email\" validate:\"email\"`" + `
+	URL string ` + "`json:\"url\" validate:\"url\"`" + `
+	UUID string ` + "`json:\"uuid\" validate:\"uuid\"`" + `
+	ULID string ` + "`json:\"ulid\" validate:\"ulid\"`" + `
+	Base64 string ` + "`json:\"base64\" validate:\"base64\"`" + `
+	Base64URL string ` + "`json:\"base64url\" validate:\"base64url\"`" + `
+	Address string ` + "`json:\"address\" validate:\"ip\"`" + `
+	IPv4 string ` + "`json:\"ipv4\" validate:\"ipv4\"`" + `
+	IPv6 string ` + "`json:\"ipv6\" validate:\"ipv6\"`" + `
+	Network string ` + "`json:\"network\" validate:\"cidr\"`" + `
+	Compatibility ZodCompat ` + "`json:\"compatibility\"`" + `
+}
+
+type ZodCompat struct {
+	Timestamp string ` + "`json:\"timestamp\"`" + `
+	Kind string ` + "`json:\"kind\"`" + `
 }
 
 type CreateResponse struct {
@@ -67,7 +84,13 @@ func Register() action.AnyAction {
 			Method: "GET", Path: "/api/sample/{id}/download", ReqTypeName: "struct{}", ResTypeName: "[]byte",
 			Raw: true,
 		},
-	}}); err != nil {
+	}, Types: []core.APISurfaceType{{
+		Name: "ZodCompat",
+		Fields: []core.FieldContract{
+			{Key: "timestamp", Name: "Timestamp", Type: "string", Required: true, Zod: &core.ZodFieldConfig{Base: "iso-datetime"}},
+			{Key: "kind", Name: "Kind", Type: "ErrorKind", Required: true},
+		},
+	}}}); err != nil {
 		t.Fatalf("apply SDK API-surface fixture: %v", err)
 	}
 	if diagnostics := analyzer.ValidatePublicAPI(report); len(diagnostics) != 0 {
@@ -78,6 +101,21 @@ func Register() action.AnyAction {
 	files := analyzer.GenerateTypeScriptAPISDK(report)
 	if len(files) == 0 {
 		t.Fatal("API-only SDK generator returned no files")
+	}
+	for _, file := range files {
+		if file.Path == "_gen/api/types.ts" {
+			for _, want := range []string{
+				"timestamp: z.string().refine(v => z.iso.datetime().safeParse(v).success),",
+				"kind: z.enum(ErrorKind),",
+				"ulid: z.string().refine(v => z.ulid().safeParse(v).success)",
+				"base64: z.string().refine(v => z.base64().safeParse(v).success)",
+				"base64url: z.string().refine(v => z.base64url().safeParse(v).success)",
+			} {
+				if !strings.Contains(string(file.Content), want) {
+					t.Errorf("generated Zod 4 schema is missing %q:\n%s", want, file.Content)
+				}
+			}
+		}
 	}
 	for _, file := range files {
 		path := filepath.Join(libDir, filepath.FromSlash(file.Path))

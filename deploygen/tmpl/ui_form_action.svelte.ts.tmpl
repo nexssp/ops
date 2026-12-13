@@ -1,4 +1,4 @@
-import type { ZodType } from 'zod';
+import { flattenError, type ZodType } from 'zod';
 
 type FormActionOptions<Req, Res> = { schema: ZodType<Req>; submit: (req: Req) => Promise<Res> };
 
@@ -12,7 +12,7 @@ export function createFormAction<Req extends Record<string, unknown>, Res>(opts:
     errors = {};
     const parsed = opts.schema.safeParse(form);
     if (!parsed.success) {
-      const fieldErrors = parsed.error.flatten().fieldErrors as Record<string, string[] | undefined>;
+      const fieldErrors = flattenError(parsed.error).fieldErrors as Record<string, string[] | undefined>;
       for (const [key, messages] of Object.entries(fieldErrors)) if (messages?.[0]) errors[key] = messages[0];
       return false;
     }

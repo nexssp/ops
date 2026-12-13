@@ -4,14 +4,18 @@
 
 ## Requirements
 
-- Go 1.27.3 or later
+- Go 1.27.5 or later
+- Node.js 22 or later and npm
 - [Task](https://taskfile.dev/) for the repository workflows
 
 ## Install the command-line tools
 
+The Go commands embed Flow Studio and Action Studio assets generated from their frontend sources. Install from a source checkout so both bundles are built before Go compiles the commands:
+
 ```sh
-go install github.com/nexssp/ops/cmd/nexssp@latest
-go install github.com/nexssp/ops/cmd/nexss@latest
+git clone https://github.com/nexssp/ops.git
+cd ops
+task install
 ```
 
 Ensure `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when `GOBIN` is unset) is on your `PATH`.
@@ -19,12 +23,15 @@ Ensure `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when `GOBIN` is unset) is on
 - `nexssp` provides OPS analysis, backend and SDK generation, and UI scaffolding.
 - `nexss` provides the Nexss Flow command-line runtime.
 
-To build from a checkout instead:
+To build binaries from a checkout:
 
 ```sh
-go build ./...
-go run ./cmd/nexssp help
+task build
+task build:bin
+./bin/nexssp help
 ```
+
+Raw `go build` and module-proxy `go install ...@version` do not run the frontend build. Use the Task targets, or run `task frontend:build` before a direct Go command.
 
 ## `nexssp` commands
 
@@ -80,6 +87,8 @@ The SDK generator inspects the selected source tree and preserves user-edited ex
 
 When an NFlow HTTP pipeline binds `:request-schema` or `:response-schema`, the public SDK types and endpoint signatures come from those NFlow `@schema` declarations rather than conflicting Go-AST DTOs. Response schemas may be a declared `@schema`, a supported scalar, or a top-level array such as `[]Widget` or `[]string`; the array is emitted as an array, not wrapped in an object. Bodyless routes stay argument-free, and unsupported or unresolved contracts—including untyped fields such as `any`—are reported before any files are written instead of being widened or silently omitted. Routes without explicit NFlow boundary schemas continue to use their analyzed action contracts.
 
+In an NFlow `@schema`, `Field! string` makes the property required in generated TypeScript and Zod, but still allows the empty string; add `validate:"required"` when the value must also be non-empty.
+
 For route factories or APIs whose public surface differs from the scanned server routes, `nexssp sdk api --api-manifest <file.json>` uses the manifest's `actions` array as the complete public API surface. Each entry uses the analyzer action-contract fields (`name`, `method`, `path`, `req_type`, `res_type`, and optional metadata such as `roles`, `features`, `raw`, and `multipart`); `sdk_method_name` can preserve an established TypeScript method name. The manifest may add routes that are created dynamically and omits scanned routes not intended for the public SDK. Raw routes marked with `blob_response: true` emit `Promise<Blob>` methods through the configurable blob fetcher; raw non-blob and streaming routes remain metadata-only. Request/response DTOs still need to be present in the selected source roots or supplied as explicit contract fields, and normal public-contract validation still applies.
 
 **Existing UI scaffolds:** `nexssp ui:init` now emits a generic SvelteKit shell and no longer generates the legacy login/auth/client/router templates. Existing files are preserved unless `--force` is used; migrate or remove obsolete files yourself, and back up local edits before forcing replacements.
@@ -104,12 +113,16 @@ task setup
 task
 ```
 
-To rebuild the standalone Flow Studio frontend before compiling the Go CLI:
+Task-managed Go build, test, lint, vet, and install commands build both embedded Studio bundles first. To build them explicitly:
 
 ```sh
-cd flowstudio/web
-npm ci
-npm run build
+task frontend:build
+```
+
+To rebuild only the Flow Studio bundle:
+
+```sh
+task frontend:build:flow-studio
 ```
 
 Common checks:

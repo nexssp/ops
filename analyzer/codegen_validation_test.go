@@ -39,13 +39,13 @@ type User struct {
 		field  string
 		expect string
 	}{
-		{"email", `email: z.string().min(1).email()`},
+		{"email", `email: z.string().min(1).refine(v => z.email().safeParse(v).success)`},
 		{"name", `name: z.string().min(2).max(64)`},
 		{"age", `age: z.number().gte(18).lte(120)`},
 		{"budget", `budget: z.number().refine(v => v === 0 || v >= 1).refine(v => v === 0 || v <= 500).optional()`},
 		{"country", `country: z.string().length(2)`},
 		{"tier", `tier: z.enum(["free", "pro", "enterprise"])`},
-		{"referrer", `referrer: z.string().url().optional()`},
+		{"referrer", `referrer: z.string().refine(v => z.url().safeParse(v).success).optional()`},
 		{"status", `status: z.string().refine(v => v === "" || ["queued", "running"].some(choice => choice.toLowerCase() === v.toLowerCase())).optional()`},
 		{"provider", `provider: z.string().refine(v => v === "" || ["openai", "ollama"].some(choice => choice.toLowerCase() === v.toLowerCase())).optional()`},
 		{"tags", `tags: z.array(z.string().min(2)).min(1)`},

@@ -41,7 +41,7 @@ func generateTypesFile(
 		aliases := append([]APIScalarAlias(nil), report.APIClientConfig.ScalarAliases...)
 		sort.Slice(aliases, func(i, j int) bool { return aliases[i].Name < aliases[j].Name })
 		for _, alias := range aliases {
-			if alias.Name == "" || !isSafeAliasName(alias.Name) || !isSafeAliasType(alias.Type) {
+			if alias.Name == "" || !isSafeAliasName(alias.Name) || !IsSafeAPIScalarAliasType(alias.Type) {
 				continue
 			}
 			fmt.Fprintf(&buf, "export type %s = %s;\n", alias.Name, alias.Type)
@@ -200,7 +200,8 @@ func isSafeAliasName(s string) bool {
 	return true
 }
 
-func isSafeAliasType(s string) bool {
+// IsSafeAPIScalarAliasType reports whether the SDK generator emits an alias type.
+func IsSafeAPIScalarAliasType(s string) bool {
 	switch strings.TrimSpace(s) {
 	case "string", "number", "boolean", "unknown", "Record<string, unknown>":
 		return true

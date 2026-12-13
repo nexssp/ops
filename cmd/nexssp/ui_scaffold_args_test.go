@@ -25,8 +25,16 @@ func TestUIScaffoldSDKArgsSelectsAPIOnlyForManifest(t *testing.T) {
 		if len(got) == 0 || got[0] != "api" {
 			t.Fatalf("uiScaffoldSDKArgs(%#v) = %#v, want API mode", input, got)
 		}
-		if len(got) != len(input)+1 {
+		if !reflect.DeepEqual(got[:len(input)+1], append([]string{"api"}, input...)) {
 			t.Fatalf("uiScaffoldSDKArgs(%#v) = %#v, want forwarded options", input, got)
 		}
+		if !reflect.DeepEqual(got[len(input)+1:], []string{"--api-facade", "ui/src/lib/api.ts"}) {
+			t.Fatalf("uiScaffoldSDKArgs(%#v) facade = %#v, want scaffold API facade", input, got[len(input)+1:])
+		}
+	}
+
+	input := []string{"--api-manifest=api.json", "--api-facade", "ui/src/lib/api.ts"}
+	if got := uiScaffoldSDKArgs(input); !reflect.DeepEqual(got, append([]string{"api"}, input...)) {
+		t.Fatalf("uiScaffoldSDKArgs() duplicated an explicit API facade: %#v", got)
 	}
 }
