@@ -24,6 +24,7 @@ import (
 const (
 	maxDeploymentArtifactBytes = 256 << 20
 	maxDeploymentArtifactFiles = 100000
+	maxCapturedSSHOutputBytes  = 1 << 20
 	defaultSSHCommandTimeout   = 30 * time.Minute
 )
 
@@ -697,14 +698,16 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	}
 	defer clear(input)
 	command.Stdin = bytes.NewReader(input)
-	var stdout bytes.Buffer
+	var stdout limitedBuffer
 	if capture {
+		stdout.limit = maxCapturedSSHOutputBytes
 		command.Stdout = &stdout
 	} else {
 		command.Stdout = io.Discard
 	}
 	command.Stderr = io.Discard
 	if err := command.Run(); err != nil {
+		clear(stdout.Bytes())
 		if commandContext.Err() != nil {
 			return nil, commandContext.Err()
 		}

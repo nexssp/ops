@@ -19,6 +19,7 @@ type VPSAdapterClient struct {
 	ProfilesPath          string
 	NewProjectSecretStore SecretStoreFactory
 	NewTargetSecretStore  func(string) (SecretStore, error)
+	GitHubReleaseSource   GitHubReleaseRemote
 	Driver                *VPSReleaseDriver
 }
 

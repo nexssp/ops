@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,42 @@ func TestImportSourceArchiveRejectsOuterChecksumMismatch(t *testing.T) {
 	}
 }
 
+func TestImportSourceArchiveRejectsMissingAndMalformedOuterChecksumSidecar(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		sidecar     string
+		missing     bool
+		wantInError string
+	}{
+		{name: "missing", missing: true, wantInError: "read source archive checksum sidecar"},
+		{name: "malformed digest", sidecar: "not-a-digest", wantInError: "invalid format"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			projectDir := t.TempDir()
+			commitID := strings.Repeat("f", 40)
+			archivePath := makeSourceArchiveFixture(t, projectDir, commitID, commitID, "")
+			if testCase.missing {
+				if err := os.Remove(archivePath + ".sha256"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				sidecar := fmt.Sprintf("%s  %s\n", testCase.sidecar, filepath.Base(archivePath))
+				if err := os.WriteFile(archivePath+".sha256", []byte(sidecar), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := importSourceArchive(context.Background(), projectDir, ArtifactSpec{Path: "dist/ops-artifact"}, archivePath, commitID)
+			if err == nil || !strings.Contains(err.Error(), testCase.wantInError) {
+				t.Fatalf("importSourceArchive() error = %v, want %q", err, testCase.wantInError)
+			}
+			if _, err := os.Stat(filepath.Join(projectDir, "dist", "ops-artifact")); !os.IsNotExist(err) {
+				t.Fatalf("artifact was staged despite invalid sidecar: err = %v", err)
+			}
+		})
+	}
+}
+
 func TestImportSourceArchiveRejectsInnerChecksumMismatch(t *testing.T) {
 	projectDir := t.TempDir()
 	commitID := strings.Repeat("c", 40)
@@ -112,6 +149,66 @@ func TestExtractSourceArchiveRejectsTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(parent, "outside")); !os.IsNotExist(err) {
 		t.Fatalf("traversal wrote outside staging directory: err = %v", err)
+	}
+}
+
+func TestNormalizeTarEntryPathAllowsOnlyHarmlessDirectorySyntax(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		typeflag byte
+		want     string
+	}{
+		{name: "./bin/", typeflag: tar.TypeDir, want: "bin"},
+		{name: "./bin", typeflag: tar.TypeDir, want: "bin"},
+		{name: "./bin/invoicerx", typeflag: tar.TypeReg, want: "bin/invoicerx"},
+	} {
+		got, err := normalizeTarEntryPath(testCase.name, testCase.typeflag)
+		if err != nil || got != testCase.want {
+			t.Errorf("normalizeTarEntryPath(%q) = %q, %v; want %q", testCase.name, got, err, testCase.want)
+		}
+	}
+	for _, testCase := range []struct {
+		name     string
+		typeflag byte
+	}{
+		{name: "/absolute/path", typeflag: tar.TypeDir},
+		{name: "../outside/", typeflag: tar.TypeDir},
+		{name: "./../outside/", typeflag: tar.TypeDir},
+		{name: "bin/", typeflag: tar.TypeReg},
+		{name: "././bin/", typeflag: tar.TypeDir},
+		{name: "bin//", typeflag: tar.TypeDir},
+	} {
+		if got, err := normalizeTarEntryPath(testCase.name, testCase.typeflag); err == nil {
+			t.Errorf("normalizeTarEntryPath(%q) = %q, want rejection", testCase.name, got)
+		}
+	}
+}
+
+func TestExtractSourceArchiveRejectsDuplicateNormalizedDirectoryPaths(t *testing.T) {
+	archiveData := makeTarGzip(t, []tarEntry{
+		{name: "./bin/", kind: tar.TypeDir},
+		{name: "bin", kind: tar.TypeDir},
+	})
+	staging := filepath.Join(t.TempDir(), "stage")
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := extractSourceArchive(context.Background(), archiveData, staging)
+	if err == nil || !strings.Contains(err.Error(), "duplicate path") {
+		t.Fatalf("extractSourceArchive() error = %v, want duplicate normalized path rejection", err)
+	}
+}
+
+func TestExtractSourceArchiveRejectsAbsolutePaths(t *testing.T) {
+	archiveData := makeTarGzip(t, []tarEntry{{name: "/absolute/path", body: []byte("nope")}})
+	parent := t.TempDir()
+	staging := filepath.Join(parent, "stage")
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := extractSourceArchive(context.Background(), archiveData, staging)
+	if err == nil || !strings.Contains(err.Error(), "unsafe path") {
+		t.Fatalf("extractSourceArchive() error = %v, want absolute-path rejection", err)
 	}
 }
 
@@ -186,7 +283,7 @@ func makeSourceArchiveFixture(t *testing.T, projectDir, pathCommit, releaseID, t
 		files[tamperFile] = []byte("modified after checksum generation")
 	}
 
-	entries := []tarEntry{{name: "./", kind: tar.TypeDir}, {name: "./bin", kind: tar.TypeDir}}
+	entries := []tarEntry{{name: "./", kind: tar.TypeDir}, {name: "./bin/", kind: tar.TypeDir}}
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -269,4 +366,44 @@ func initSourceArchiveGitRepo(t *testing.T, projectDir string) string {
 		t.Fatalf("resolve test commit: %v", err)
 	}
 	return strings.TrimSpace(string(output))
+}
+
+func rewriteSourceArchiveFixture(t *testing.T, archivePath string, mutate func([]tarEntry) []tarEntry) {
+	t.Helper()
+	archiveData, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzipReader, err := gzip.NewReader(bytes.NewReader(archiveData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tarReader := tar.NewReader(gzipReader)
+	entries := make([]tarEntry, 0)
+	for {
+		header, err := tarReader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(tarReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, tarEntry{name: header.Name, body: body, kind: header.Typeflag})
+	}
+	if err := gzipReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archiveData = makeTarGzip(t, mutate(entries))
+	if err := os.WriteFile(archivePath, archiveData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(archiveData)
+	sidecar := fmt.Sprintf("%s  %s\n", hex.EncodeToString(digest[:]), filepath.Base(archivePath))
+	if err := os.WriteFile(archivePath+".sha256", []byte(sidecar), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

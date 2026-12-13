@@ -58,6 +58,25 @@ The selected artifact directory's contents unpack into each immutable release. A
 
 Runtime environment content is streamed over the strict-host-key SSH connection, not copied with plaintext SCP. On the target, OPS applies a private `umask 077`, creates an incoming file in the destination directory, applies the configured mode, retains the prior file, and atomically renames the new file into place; temporary files are removed on failure. The default VPS fallback is a normal owner-only environment file with mode `0600`: it is permission-protected, not encrypted at rest. Use only a private path writable by the service account, keep it outside the repository and web root, and do not enable group-readable mode unless the application's runtime group specifically requires it.
 
+## GitHub Releases as an optional source
+
+A project can opt into remote discovery and local fetch by declaring `ops.deployment.artifact.github_release`. The source identifies one `OWNER/REPO`, a setup setting with `secret: true` for `token_setting`, and a single archive filename pattern containing exactly one `{commit}` placeholder:
+
+```yaml
+artifact:
+  path: dist/ops-artifact
+  github_release:
+    repository: OWNER/REPO
+    token_setting: GITHUB_RELEASE_TOKEN
+    archive_asset_pattern: app-{commit}.tar.gz
+```
+
+The referenced setting is read only from the platform-native secret store. OPS rejects binding it to build or runtime environments; do not expose it through project action providers. Remote listings are separate from the VPS's installed-release inventory. The source supports published GitHub Releases with one unambiguous commit-addressed archive plus its `<archive>.sha256` sidecar. Before download, OPS resolves the Git tag (including annotated tags) through GitHub's Git database and requires it to point to the commit named by the asset. The sidecar must name the expected archive and contain a matching 64-character SHA-256 digest. After extraction, the embedded `release-id` must match the tag commit and every packaged file must match `SHA256SUMS`. GitHub Actions workflow artifacts are a different source type and are not listed or fetched by this capability.
+
+Archive path normalization is limited to one harmless `./` prefix and a trailing slash on directory entries; regular-file paths are not given the directory-slash exception. Normalized names are checked for duplicates. Absolute paths, parent traversal, repeated dot segments, backslashes, control characters, duplicate normalized paths, unsupported entry types, missing or malformed checksum data, and checksum mismatches are rejected before packaging.
+
+The project menu offers distinct remote-list and fetch actions. Fetch requires interactive selection and confirmation, stages and verifies the archive in a private temporary directory, and saves the packaged result plus source provenance in the private local OPS cache. It leaves the project artifact directory untouched and refuses to overwrite an existing commit-addressed cache entry. Provenance records the repository, tag, asset name, commit, source SHA-256, and fetch time, but no credential. Fetch is local-only: it does not upload or activate the release; use the separate deployment workflow when ready.
+
 ## Environment-only updates
 
 For a systemd project with an external runtime environment file, use:

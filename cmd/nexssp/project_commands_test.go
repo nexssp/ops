@@ -64,7 +64,6 @@ func TestUnimplementedAcceptanceVerbsAreReportedExplicitly(t *testing.T) {
 		want string
 	}{
 		{name: "backup restore", run: func() error { return handleProjectBackup([]string{"restore"}) }, want: "not implemented"},
-		{name: "environment import", run: func() error { return handleProjectEnv([]string{"import"}) }, want: "not implemented"},
 		{name: "database provisioning", run: func() error { return handleProjectDatabase([]string{"provision"}) }, want: "no declared shared OPS lifecycle hook"},
 		{name: "provider configure", run: func() error { return handleProjectProviders([]string{"configure"}) }, want: "not a generic runtime operation"},
 	}
@@ -130,6 +129,15 @@ func TestCleanupPreviewAndEnvironmentApplyCommandAliases(t *testing.T) {
 	}
 	if err := handleProjectEnv([]string{"apply", "--help"}); err != nil {
 		t.Fatalf("environment apply help error = %v", err)
+	}
+	if err := handleProjectEnv([]string{"review", "--help"}); err != nil {
+		t.Fatalf("environment review help error = %v", err)
+	}
+	if err := handleProjectEnv([]string{"import", "--help"}); err != nil {
+		t.Fatalf("environment import help error = %v", err)
+	}
+	if err := handleProjectEnv([]string{"edit", "--help"}); err != nil {
+		t.Fatalf("environment edit help error = %v", err)
 	}
 	if err := handleProjectEnv([]string{"undo", "--help"}); err != nil {
 		t.Fatalf("environment undo help error = %v", err)

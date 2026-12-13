@@ -237,7 +237,7 @@ func extractSourceArchive(ctx context.Context, archiveData []byte, destination s
 		if err != nil {
 			return fmt.Errorf("read source archive entry: %w", err)
 		}
-		name, err := normalizeTarPath(header.Name)
+		name, err := normalizeTarEntryPath(header.Name, header.Typeflag)
 		if err != nil {
 			return fmt.Errorf("source archive contains an unsafe path")
 		}
@@ -310,6 +310,13 @@ func normalizeTarPath(value string) (string, error) {
 		return "", fmt.Errorf("archive path escapes the package root")
 	}
 	return clean, nil
+}
+
+func normalizeTarEntryPath(value string, typeflag byte) (string, error) {
+	if typeflag == tar.TypeDir && strings.HasSuffix(value, "/") {
+		value = strings.TrimSuffix(value, "/")
+	}
+	return normalizeTarPath(value)
 }
 
 func verifyImportedRelease(root, commitID string) error {

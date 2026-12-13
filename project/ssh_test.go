@@ -31,6 +31,18 @@ func TestSSHEnforcesHardPerCommandTimeout(t *testing.T) {
 	}
 }
 
+func TestSSHCapturedOutputIsBounded(t *testing.T) {
+	sshPath := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\nexec head -c 1048577 /dev/zero\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	driver := &VPSReleaseDriver{SSHPath: sshPath}
+	output, err := driver.ssh(context.Background(), VPSSSHConfig{Host: "ssh.example.invalid", User: "deploy", Port: 22}, "true", nil, nil, true)
+	if err == nil || len(output) != 0 {
+		t.Fatalf("ssh() returned %d output bytes with error %v; want a bounded-output failure", len(output), err)
+	}
+}
+
 func TestActivateVerifiesChecksumBeforeReusingExistingRemoteRelease(t *testing.T) {
 	root := t.TempDir()
 	projectDir := t.TempDir()

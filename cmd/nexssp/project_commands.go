@@ -171,12 +171,16 @@ func handleProjectEnv(args []string) error {
 	}
 	action := args[0]
 	switch action {
+	case "review":
+		return runProjectCommand("env:review", args[1:])
+	case "import":
+		return runProjectCommand("env:import", args[1:])
+	case "edit":
+		return runProjectCommand("settings", args[1:])
 	case "apply", "update":
 		return runProjectCommand("env:update", args[1:])
 	case "undo":
 		return runProjectCommand("env:undo", args[1:])
-	case "review", "edit", "import":
-		return fmt.Errorf("env %s is not implemented as a generic VPS import/editor; use nexssp settings for declared settings or the native project workflow", action)
 	default:
 		return fmt.Errorf("env: action must be review, edit, import, apply, or undo")
 	}
@@ -394,6 +398,10 @@ func runProjectCommandWithLocalDestination(command, releaseID, destination strin
 		return project.RunRollbackToRelease(ctx, projectContext, client, ui)
 	case "env:update":
 		return project.RunEnvironmentUpdate(ctx, projectContext, client, ui)
+	case "env:review":
+		return project.RunEnvironmentReview(ctx, projectContext, client, ui)
+	case "env:import":
+		return project.RunEnvironmentImport(ctx, projectContext, client, ui)
 	case "env:undo":
 		return project.RunEnvironmentUndo(ctx, projectContext, client, ui)
 	case "project":
@@ -418,7 +426,7 @@ func runNativeMenuCommand(ctx context.Context, command string, projectContext pr
 		return true, project.RunNativeMenu(ctx, projectContext, stdin, stdout, stderr)
 	}
 	switch command {
-	case "setup", "settings", "build", "upload", "activate", "deploy", "backup", "backup:list", "backup:download", "releases:list", "releases:cleanup", "rollback", "env:update", "env:undo", "target", "target:trust-host-key":
+	case "setup", "settings", "build", "upload", "activate", "deploy", "backup", "backup:list", "backup:download", "releases:list", "releases:cleanup", "rollback", "env:update", "env:review", "env:import", "env:undo", "target", "target:trust-host-key":
 		return true, fmt.Errorf("this project keeps lifecycle actions in its native workflow; run nexssp project --project %q", projectContext.Dir)
 	default:
 		return false, nil
@@ -521,6 +529,19 @@ This does not restore a database or application data.
 Apply configured settings to the external runtime environment file and restart
 the existing systemd runtime after confirmation and verify health. Does not
 build or switch code; static build settings require a new release.
+`)
+	case "env:review":
+		fmt.Print(`Usage: nexssp env review [--project <folder>]
+
+Read the bounded external runtime environment over strict-host SSH and show
+declared settings. Secret values and undeclared runtime values are hidden.
+`)
+	case "env:import":
+		fmt.Print(`Usage: nexssp env import [--project <folder>]
+
+Import declared values from the external runtime environment into local OPS
+settings after preview and confirmation. Matching local values are replaced;
+absent settings, other local settings, and the VPS file are unchanged.
 `)
 	case "env:undo":
 		fmt.Print(`Usage: nexssp env undo [--project <folder>]

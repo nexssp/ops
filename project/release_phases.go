@@ -432,6 +432,10 @@ mv -f -- "$sum.new" "$sum"`
 }
 
 func saveBuiltArtifact(project ProjectContext, releaseID string, artifact []byte) error {
+	return saveBuiltArtifactWithPlan(project, releaseID, artifact, nil)
+}
+
+func saveBuiltArtifactWithPlan(project ProjectContext, releaseID string, artifact []byte, provenance *GitHubReleaseProvenance) error {
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
@@ -447,16 +451,26 @@ func saveBuiltArtifact(project ProjectContext, releaseID string, artifact []byte
 	}
 	archivePath := filepath.Join(directory, releaseID+".tar.gz")
 	sumPath := archivePath + ".sha256"
-	if _, err := os.Lstat(archivePath); err == nil {
-		return fmt.Errorf("local release identifier already exists")
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect local release cache")
+	planPath, err := releasePlanPath(project, releaseID)
+	if err != nil {
+		return err
+	}
+	for _, cachePath := range []string{archivePath, sumPath, planPath} {
+		if _, err := os.Lstat(cachePath); err == nil {
+			return fmt.Errorf("local release identifier already exists or has an incomplete cache entry")
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect local release cache")
+		}
 	}
 	digest := sha256.Sum256(artifact)
 	checksum := hex.EncodeToString(digest[:]) + "  " + filepath.Base(archivePath) + "\n"
 	plan, err := newReleasePlan(project, artifact)
 	if err != nil {
 		return err
+	}
+	if provenance != nil {
+		copy := *provenance
+		plan.GitHubRelease = &copy
 	}
 	archiveTemp, err := os.CreateTemp(directory, ".release-*.tmp")
 	if err != nil {
@@ -498,12 +512,21 @@ func saveBuiltArtifact(project ProjectContext, releaseID string, artifact []byte
 	if err := sumTemp.Close(); err != nil {
 		return fmt.Errorf("close local release checksum")
 	}
-	if err := os.Rename(archiveTempName, archivePath); err != nil {
+	if err := os.Link(archiveTempName, archivePath); err != nil {
 		return fmt.Errorf("publish local release archive")
 	}
-	if err := os.Rename(sumTempName, sumPath); err != nil {
+	if err := os.Remove(archiveTempName); err != nil {
+		_ = os.Remove(archivePath)
+		return fmt.Errorf("finish publishing local release archive")
+	}
+	if err := os.Link(sumTempName, sumPath); err != nil {
 		_ = os.Remove(archivePath)
 		return fmt.Errorf("publish local release checksum")
+	}
+	if err := os.Remove(sumTempName); err != nil {
+		_ = os.Remove(archivePath)
+		_ = os.Remove(sumPath)
+		return fmt.Errorf("finish publishing local release checksum")
 	}
 	if err := writeReleasePlan(project, releaseID, plan); err != nil {
 		_ = os.Remove(archivePath)

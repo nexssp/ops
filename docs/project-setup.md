@@ -102,6 +102,9 @@ nexssp dev setup
 nexssp dev
 nexssp deploy
 nexssp deploy --project ./path/to/project
+nexssp env review
+nexssp env import
+nexssp env edit
 nexssp env update
 nexssp env undo
 nexssp project
@@ -112,7 +115,7 @@ nexssp rollback
 
 Without `--project`, OPS reads `_nexss.yml` from the current folder only; it does not search parent folders. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssp project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
 
-`deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssp deploy` action. For a VPS project with an external systemd environment, `nexssp env update` writes the configured runtime environment, restarts the existing service, and verifies health without building or switching code. `nexssp env undo` restores the one-step previous environment and likewise leaves code unchanged. Static build-time settings need a new release. Both commands accept `--help`.
+`deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssp deploy` action. For a VPS project with an external systemd environment, `nexssp env review` reads the bounded remote file over strict-host SSH and displays only declared runtime settings; secret values and undeclared variables are omitted. `nexssp env import` previews and, after confirmation, imports only present manifest-bound values into local OPS settings. Matching local values are replaced, while absent or undeclared settings and the VPS file are unchanged. Secret values are stored in native credential storage. Import is local-only: it does not update or restart the service; a later environment update or deploy remains a separate confirmed action and may trigger project-specific startup behavior. `nexssp env edit` opens the local declared-settings workflow; it does not edit the remote file. `nexssp env update` writes the configured runtime environment, restarts the existing service, and verifies health without building or switching code. `nexssp env undo` restores the one-step previous environment and likewise leaves code unchanged. Static build-time settings need a new release. These commands accept `--help`.
 
 An optional `ops.development` section declares local `setup` commands and one `start` command. Run them with `nexssp dev setup` and `nexssp dev`; they execute as argument arrays from within the project tree and do not contact a deployment target.
 

@@ -141,6 +141,10 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 		}
 		deployment := project.Manifest.OPS.Deployment
 		if hasRuntimeEnvironment(deployment) {
+			if _, supportsRemoteEnvironmentRead := client.(RuntimeEnvironmentReader); supportsRemoteEnvironmentRead {
+				options = append(options, "Review remote runtime environment", "Import remote settings into local OPS storage")
+				actions = append(actions, "env:review", "env:import")
+			}
 			options = append(options, "Update runtime environment only", "Undo the previous runtime environment change")
 			actions = append(actions, "env:update", "env:undo")
 		}
@@ -157,6 +161,12 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 		if _, supportsReleaseManagement := client.(ReleaseManagementClient); supportsReleaseManagement {
 			options = append(options, "List code releases", "Clean up old inactive releases")
 			actions = append(actions, "releases:list", "releases:cleanup")
+		}
+		if deployment != nil && deployment.Artifact.GitHubRelease != nil {
+			if _, supportsGitHubReleaseSource := client.(GitHubReleaseSourceClient); supportsGitHubReleaseSource {
+				options = append(options, "List remote GitHub Releases", "Fetch a GitHub Release to the local OPS cache")
+				actions = append(actions, "github-releases:list", "github-releases:fetch")
+			}
 		}
 		if spec := project.Manifest.OPS.MenuActions; spec != nil {
 			if defaultProjectMenuActionSubmenu(spec) {
@@ -257,10 +267,18 @@ func RunProjectMenu(ctx context.Context, project ProjectContext, client AdapterC
 			operationErr = RunReleaseList(ctx, project, client, ui)
 		case "releases:cleanup":
 			operationErr = RunReleaseCleanup(ctx, project, client, ui)
+		case "github-releases:list":
+			operationErr = RunRemoteGitHubReleaseList(ctx, project, client.(GitHubReleaseSourceClient), ui)
+		case "github-releases:fetch":
+			operationErr = RunRemoteGitHubReleaseFetch(ctx, project, client.(GitHubReleaseSourceClient), ui)
 		case "rollback":
 			operationErr = RunRollbackToRelease(ctx, project, client, ui)
 		case "env:update":
 			operationErr = RunEnvironmentUpdate(ctx, project, client, ui)
+		case "env:review":
+			operationErr = RunEnvironmentReview(ctx, project, client, ui)
+		case "env:import":
+			operationErr = RunEnvironmentImport(ctx, project, client, ui)
 		case "env:undo":
 			operationErr = RunEnvironmentUndo(ctx, project, client, ui)
 		case "exit":

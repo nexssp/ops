@@ -343,13 +343,18 @@ func hasBlockingChecks(checks []Check) bool {
 }
 
 type limitedBuffer struct {
-	bytes.Buffer
+	data  []byte
 	limit int
 }
 
 func (buffer *limitedBuffer) Write(data []byte) (int, error) {
-	if buffer.Len()+len(data) > buffer.limit {
+	if len(buffer.data)+len(data) > buffer.limit {
 		return 0, fmt.Errorf("buffer limit exceeded")
 	}
-	return buffer.Buffer.Write(data)
+	buffer.data = append(buffer.data, data...)
+	return len(data), nil
+}
+
+func (buffer *limitedBuffer) Bytes() []byte {
+	return buffer.data
 }

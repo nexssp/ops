@@ -65,10 +65,19 @@ type PostgresBackupSpec struct {
 // SourceArchive imports a verified archive whose path contains {commit}; the
 // imported source package must include release-id and SHA256SUMS files.
 type ArtifactSpec struct {
-	Path            string   `yaml:"path" json:"path"`
-	SourceArchive   string   `yaml:"source_archive,omitempty" json:"source_archive,omitempty"`
-	Exclude         []string `yaml:"exclude,omitempty" json:"exclude,omitempty"`
-	ExecutableFiles []string `yaml:"executable_files,omitempty" json:"executable_files,omitempty"`
+	Path            string                   `yaml:"path" json:"path"`
+	SourceArchive   string                   `yaml:"source_archive,omitempty" json:"source_archive,omitempty"`
+	GitHubRelease   *GitHubReleaseSourceSpec `yaml:"github_release,omitempty" json:"github_release,omitempty"`
+	Exclude         []string                 `yaml:"exclude,omitempty" json:"exclude,omitempty"`
+	ExecutableFiles []string                 `yaml:"executable_files,omitempty" json:"executable_files,omitempty"`
+}
+
+// GitHubReleaseSourceSpec opts into importing commit-addressed, checksum-verified
+// GitHub Release assets. Access tokens come only from native secret storage.
+type GitHubReleaseSourceSpec struct {
+	Repository          string `yaml:"repository" json:"repository"`
+	TokenSetting        string `yaml:"token_setting" json:"token_setting"`
+	ArchiveAssetPattern string `yaml:"archive_asset_pattern" json:"archive_asset_pattern"`
 }
 
 // CommandSpec is an argument vector. It is never interpreted by a shell.
@@ -335,6 +344,21 @@ func ValidateDeployment(manifest Manifest) error {
 	settings := make(map[string]Setting, len(manifest.OPS.Setup.Settings))
 	for _, setting := range manifest.OPS.Setup.Settings {
 		settings[setting.ID] = setting
+	}
+	if err := validateGitHubReleaseSource(deployment.Artifact.GitHubRelease, settings); err != nil {
+		return err
+	}
+	if source := deployment.Artifact.GitHubRelease; source != nil {
+		for _, binding := range deployment.Environment {
+			if binding.Setting == source.TokenSetting {
+				return fmt.Errorf("GitHub Release access token must not be bound to the runtime environment")
+			}
+		}
+		for _, binding := range deployment.BuildEnvironment {
+			if binding.Setting == source.TokenSetting {
+				return fmt.Errorf("GitHub Release access token must not be bound to the build environment")
+			}
+		}
 	}
 	buildBindings := make(map[string]struct{}, len(deployment.BuildEnvironment))
 	for _, binding := range deployment.BuildEnvironment {
