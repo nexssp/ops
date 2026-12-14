@@ -52,9 +52,7 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		}
 	}
 	ui.Info(fmt.Sprintf("Setup for %s (%s)", project.Manifest.Project.Name, project.Manifest.OPS.Adapter))
-	providerByID := make(map[string]Provider, len(project.Manifest.OPS.Setup.Providers))
 	for _, provider := range project.Manifest.OPS.Setup.Providers {
-		providerByID[provider.ID] = provider
 		ui.Info(fmt.Sprintf("Provider: %s — %s", providerDisplayName(provider), provider.URL))
 	}
 	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, false) {
@@ -75,24 +73,14 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		values[setting.ID] = SettingInput{Action: SetupKeep}
 	}
 
+	groups := setupSettingGroups(settings, project.Manifest.OPS.Setup.Providers)
 	for {
-		type settingGroup struct {
-			label  string
-			secret bool
-		}
-		groups := make([]settingGroup, 0, 2)
-		if hasSetupSettingClass(settings, false) {
-			groups = append(groups, settingGroup{label: "Edit ordinary settings (readable local values)"})
-		}
-		if hasSetupSettingClass(settings, true) {
-			groups = append(groups, settingGroup{label: "Edit secrets (OS credential service; values hidden)", secret: true})
-		}
 		choices := make([]string, 0, len(groups)+1)
 		for _, group := range groups {
 			choices = append(choices, group.label)
 		}
 		choices = append(choices, "Review and apply changes")
-		choice, err := ui.Select("Choose which settings to edit", choices)
+		choice, err := ui.Select("Choose a setup item", choices)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -107,47 +95,51 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		}
 		if choice <= len(groups) {
 			group := groups[choice-1]
-			groupSettings := make([]Setting, 0)
-			for _, setting := range settings {
-				if setting.Secret == group.secret {
-					groupSettings = append(groupSettings, setting)
+			for {
+				settingChoices := make([]string, 0, len(group.settings)+1)
+				statusByID := checkStatusMap(checks)
+				for _, setting := range group.settings {
+					qualifier := "optional"
+					if settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks)) {
+						qualifier = "required"
+					}
+					status := statusByID[setting.ID]
+					if status == "" {
+						status = "not reported"
+					}
+					operation := values[setting.ID].Action
+					switch operation {
+					case SetupSet:
+						status = "new value entered"
+					case SetupClear:
+						status = "clear scheduled"
+					}
+					kind := "setting"
+					if setting.Secret {
+						kind = "secret"
+					}
+					settingChoices = append(settingChoices, fmt.Sprintf("%s [%s; %s; %s]", setting.Label, qualifier, status, kind))
 				}
-			}
-			settingChoices := make([]string, 0, len(groupSettings)+1)
-			statusByID := checkStatusMap(checks)
-			for _, setting := range groupSettings {
-				qualifier := "optional"
-				if settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks)) {
-					qualifier = "required"
+				settingChoices = append(settingChoices, "Back to setup items")
+				settingChoice, err := ui.Select(group.label, settingChoices)
+				if errors.Is(err, io.EOF) {
+					return nil
 				}
-				status := statusByID[setting.ID]
-				if status == "" {
-					status = "not reported"
+				if err != nil {
+					return fmt.Errorf("read setting choice: %w", err)
 				}
-				operation := values[setting.ID].Action
-				switch operation {
-				case SetupSet:
-					status = "new value entered"
-				case SetupClear:
-					status = "clear scheduled"
+				if settingChoice == 0 || settingChoice == len(settingChoices) {
+					break
 				}
-				settingChoices = append(settingChoices, fmt.Sprintf("%s [%s; %s]", setupSettingLabel(setting, providerByID), qualifier, status))
-			}
-			settingChoices = append(settingChoices, "Back to setting categories")
-			settingChoice, err := ui.Select(group.label, settingChoices)
-			if errors.Is(err, io.EOF) || settingChoice == 0 && err == nil || settingChoice == len(settingChoices) && err == nil {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("read setting choice: %w", err)
-			}
-			if settingChoice < 1 || settingChoice > len(groupSettings) {
-				return fmt.Errorf("setup UI returned an invalid setting choice")
-			}
-			setting := groupSettings[settingChoice-1]
-			required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
-			if err := editSetting(ctx, ui, setting, setupSettingLabel(setting, providerByID), required, values, checks); err != nil {
-				return err
+				if settingChoice < 1 || settingChoice > len(group.settings) {
+					return fmt.Errorf("setup UI returned an invalid setting choice")
+				}
+				setting := group.settings[settingChoice-1]
+				required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
+				displayLabel := group.label + " — " + setting.Label
+				if err := editSetting(ctx, ui, setting, displayLabel, required, values, checks); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -193,24 +185,49 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 	}
 }
 
-func providerDisplayName(provider Provider) string {
-	parts := make([]string, 0, 3)
-	if provider.Category != "" {
-		parts = append(parts, provider.Category)
-	}
-	if provider.Type != "" {
-		parts = append(parts, provider.Type)
-	}
-	parts = append(parts, provider.Name)
-	return strings.Join(parts, " / ")
+type setupSettingGroup struct {
+	label    string
+	settings []Setting
 }
 
-func setupSettingLabel(setting Setting, providers map[string]Provider) string {
-	provider, found := providers[setting.Provider]
-	if !found {
-		return setting.Label
+func setupSettingGroups(settings []Setting, providers []Provider) []setupSettingGroup {
+	groups := make([]setupSettingGroup, len(providers))
+	providerIndexes := make(map[string]int, len(providers))
+	for index, provider := range providers {
+		groups[index].label = providerDisplayName(provider)
+		providerIndexes[provider.ID] = index
 	}
-	return providerDisplayName(provider) + " — " + setting.Label
+
+	unlinked := make([]Setting, 0)
+	for _, setting := range settings {
+		if index, found := providerIndexes[setting.Provider]; setting.Provider != "" && found {
+			groups[index].settings = append(groups[index].settings, setting)
+			continue
+		}
+		unlinked = append(unlinked, setting)
+	}
+
+	result := make([]setupSettingGroup, 0, len(groups)+1)
+	for _, group := range groups {
+		if len(group.settings) > 0 {
+			result = append(result, group)
+		}
+	}
+	if len(unlinked) > 0 {
+		result = append(result, setupSettingGroup{label: "Project settings", settings: unlinked})
+	}
+	return result
+}
+
+func providerDisplayName(provider Provider) string {
+	if provider.Category == "" {
+		return provider.Name
+	}
+	category := strings.ToUpper(provider.Category[:1]) + provider.Category[1:]
+	if provider.Category == "ai" {
+		category = "AI"
+	}
+	return category + " / " + provider.Name
 }
 
 func hasSetupSettingClass(settings []Setting, secret bool) bool {

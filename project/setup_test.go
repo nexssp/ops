@@ -34,20 +34,17 @@ func TestRunSetupShowsProviderTypesAndSettingsStorage(t *testing.T) {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	message := strings.Join(ui.messages, "\n")
-	for _, want := range []string{"login / google-oauth / Google", "Ordinary settings file (readable JSON, mode 0600)", "Secret settings are stored separately in the OS credential service"} {
+	for _, want := range []string{"Login / Google", "Ordinary settings file (readable JSON, mode 0600)", "Secret settings are stored separately in the OS credential service"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("setup output missing %q: %s", want, message)
 		}
 	}
 }
 
-func TestSetupSettingLabelIncludesProviderTypeAndCategory(t *testing.T) {
-	setting := Setting{Label: "API key", Provider: "openai_compatible_1"}
-	providers := map[string]Provider{
-		"openai_compatible_1": {ID: "openai_compatible_1", Name: "OpenAI-compatible endpoint (instance 1)", Category: "ai", Type: "openai-compatible"},
-	}
-	if got, want := setupSettingLabel(setting, providers), "ai / openai-compatible / OpenAI-compatible endpoint (instance 1) — API key"; got != want {
-		t.Fatalf("setupSettingLabel() = %q, want %q", got, want)
+func TestProviderDisplayNameUsesCategoryAndName(t *testing.T) {
+	provider := Provider{ID: "openai_compatible_1", Name: "OpenAI-compatible endpoint (instance 1)", Category: "ai", Type: "openai-compatible"}
+	if got, want := providerDisplayName(provider), "AI / OpenAI-compatible endpoint (instance 1)"; got != want {
+		t.Fatalf("providerDisplayName() = %q, want %q", got, want)
 	}
 }
 
@@ -57,7 +54,7 @@ func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
 		{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}},
 		{{ID: "DATABASE_URL", Status: CheckReady, Required: true}},
 	}}
-	ui := &fakeSetupUI{selects: []int{2, 1, 1, 3}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 1, 0, 2}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -76,7 +73,7 @@ func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
 func TestRunSetupDeclinedConfirmationDoesNotApply(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
-	ui := &fakeSetupUI{selects: []int{2, 1, 1, 3, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 1, 0, 2, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -92,7 +89,7 @@ func TestRunSetupClearsOptionalValueExplicitly(t *testing.T) {
 	manifest.OPS.Setup.Settings = []Setting{{ID: "DATA_DIR", Label: "Data directory", Type: SettingString}}
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{}, {}}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 3, 2}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 3, 0, 2}, confirms: []bool{true}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -237,7 +234,7 @@ func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 		readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}},
 		callErrors:     map[AdapterAction]error{AdapterConfigure: AdapterError{Code: "apply_partial"}},
 	}
-	ui := &fakeSetupUI{selects: []int{2, 1, 1, 3}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 1, 0, 2}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
 
 	err := RunSetup(context.Background(), project, client, ui)
 	if err == nil || !strings.Contains(err.Error(), "recovery guidance") {
@@ -248,18 +245,76 @@ func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 	}
 }
 
-func TestRunSetupSeparatesOrdinaryAndSecretEditCategories(t *testing.T) {
+func TestRunSetupGroupsUnlinkedOrdinaryAndSecretSettingsTogether(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{ID: "PUBLIC_URL", Label: "Service URL", Type: SettingURL})
+	manifest.OPS.Setup.Catalog = nil
+	manifest.OPS.Setup.Settings = []Setting{
+		{ID: "PUBLIC_URL", Label: "Service URL", Type: SettingURL},
+		{ID: "API_TOKEN", Label: "API token", Type: SettingString, Secret: true},
+	}
 	project := testProjectContext(t, manifest)
-	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
-	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{}}}
+	ui := &fakeSetupUI{selects: []int{1, 0, 0}, interactive: true}
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
-	output := strings.Join(ui.menus, "\n")
-	if !strings.Contains(output, "Edit ordinary settings (readable local values)") || !strings.Contains(output, "Edit secrets (OS credential service; values hidden)") {
-		t.Fatalf("setup did not announce distinct setting categories: %s", output)
+	if !strings.Contains(ui.menus[0], "Project settings") || strings.Contains(ui.menus[0], "Edit secrets") || strings.Contains(ui.menus[0], "Edit ordinary settings") {
+		t.Fatalf("top-level setup menu did not group project settings: %s", ui.menus[0])
+	}
+	if !strings.Contains(ui.menus[1], "Service URL") || !strings.Contains(ui.menus[1], "API token") {
+		t.Fatalf("ordinary and secret fields were not shown together: %s", ui.menus[1])
+	}
+}
+
+func TestRunSetupGroupsProviderFieldsAndStaysInProviderMenu(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Catalog["login"] = []string{"google"}
+	project := testProjectContext(t, manifest)
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	ui := &fakeSetupUI{
+		selects:     []int{2, 2, 2, 1, 2, 0, 0},
+		prompts:     []string{"private-google-secret", "public-google-client-id"},
+		interactive: true,
+	}
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if !strings.Contains(ui.menus[0], "Login / Google") || strings.Contains(ui.menus[0], "Edit secrets") {
+		t.Fatalf("provider was not one top-level setup item: %s", ui.menus[0])
+	}
+	if !strings.Contains(ui.menus[1], "GOOGLE_CLIENT_ID") || !strings.Contains(ui.menus[1], "GOOGLE_CLIENT_SECRET") {
+		t.Fatalf("public and secret Google fields were not grouped: %s", ui.menus[1])
+	}
+	if strings.SplitN(ui.menus[1], "\n", 2)[0] != strings.SplitN(ui.menus[3], "\n", 2)[0] {
+		t.Fatalf("editing a provider field left its menu before the user backed out:\nfirst: %s\nafter edit: %s", ui.menus[1], ui.menus[3])
+	}
+	if !strings.Contains(ui.menus[3], "GOOGLE_CLIENT_ID") || !strings.Contains(ui.menus[3], "GOOGLE_CLIENT_SECRET") {
+		t.Fatalf("provider menu no longer contains all its fields after an edit: %s", ui.menus[3])
+	}
+	if strings.Contains(strings.Join(ui.messages, "\n")+strings.Join(ui.menus, "\n"), "private-google-secret") {
+		t.Fatal("setup UI displayed a secret value")
+	}
+}
+
+func TestRunSetupShowsTurnstileAsOneSecuritySetupItem(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Catalog["security"] = []string{"turnstile"}
+	project := testProjectContext(t, manifest)
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{
+		{ID: "DATABASE_URL", Status: CheckReady, Required: true},
+		{ID: "TURNSTILE_SITE_KEY", Status: CheckReady, Required: true},
+		{ID: "TURNSTILE_SECRET_KEY", Status: CheckReady, Required: true},
+	}}}
+	ui := &fakeSetupUI{selects: []int{2, 0, 0}, interactive: true}
+
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if !strings.Contains(ui.menus[0], "Security / Cloudflare Turnstile") || strings.Contains(ui.menus[0], "TURNSTILE_SITE_KEY") || strings.Contains(ui.menus[0], "TURNSTILE_SECRET_KEY") {
+		t.Fatalf("Turnstile was not presented as one top-level setup item: %s", ui.menus[0])
+	}
+	if !strings.Contains(ui.menus[1], "TURNSTILE_SITE_KEY") || !strings.Contains(ui.menus[1], "TURNSTILE_SECRET_KEY") {
+		t.Fatalf("Turnstile site and secret keys were not grouped under the provider: %s", ui.menus[1])
 	}
 }
 
