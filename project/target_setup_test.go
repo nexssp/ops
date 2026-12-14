@@ -3,8 +3,21 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func TestPathsOnDifferentVolumes(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows paths have volume names only on Windows")
+	}
+	if !pathsOnDifferentVolumes(`D:\Desktop\project`, `C:\Users\operator\AppData\Roaming\nexss\ops\targets.yml`) {
+		t.Fatal("expected project and user config on different drives to be treated as separate volumes")
+	}
+	if pathsOnDifferentVolumes(`D:\Desktop\project`, `d:\private\targets.yml`) {
+		t.Fatal("paths on the same drive should not be treated as different volumes")
+	}
+}
 
 func TestEnsureTargetProfilesPathOutsideProject(t *testing.T) {
 	temp := t.TempDir()

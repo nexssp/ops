@@ -260,6 +260,15 @@ func TestBackupAndTargetTrustCLIEntryPoints(t *testing.T) {
 	}
 }
 
+func TestTargetSetupAcceptsPositionalProjectDirectory(t *testing.T) {
+	output := captureProviderCommandOutput(t, func() error {
+		return handleTargetSetup([]string{".", "--help"})
+	})
+	if !strings.Contains(output, "Usage: nexssops target [<project-folder> | --project <folder>]") {
+		t.Fatalf("target help = %q, want positional project-folder usage", output)
+	}
+}
+
 func TestNativeMenuProjectRejectsGenericLifecycleCommandWithGuidance(t *testing.T) {
 	projectDir := t.TempDir()
 	manifest := `project:

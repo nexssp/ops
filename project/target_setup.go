@@ -283,12 +283,20 @@ func ensureTargetProfilesPathOutsideProject(profilesPath, projectDir string) err
 	}
 	relative, err := filepath.Rel(projectRoot, resolvedPath)
 	if err != nil {
+		if pathsOnDifferentVolumes(projectRoot, resolvedPath) {
+			return nil
+		}
 		return fmt.Errorf("compare private target profile destination with project directory")
 	}
 	if relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
 		return fmt.Errorf("private target profile must be stored outside the project repository")
 	}
 	return nil
+}
+
+func pathsOnDifferentVolumes(first, second string) bool {
+	firstVolume, secondVolume := filepath.VolumeName(first), filepath.VolumeName(second)
+	return firstVolume != "" && secondVolume != "" && !strings.EqualFold(firstVolume, secondVolume)
 }
 
 func defaultLocalBackupDirectory(profilesPath, projectName string) string {

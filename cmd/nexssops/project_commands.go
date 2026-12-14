@@ -345,6 +345,9 @@ func handleTargetSetup(args []string) error {
 	if len(args) > 0 && args[0] == "trust-host-key" {
 		return runProjectCommand("target:trust-host-key", args[1:])
 	}
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		args = append([]string{"--project", args[0]}, args[1:]...)
+	}
 	return runProjectCommand("target", args)
 }
 
@@ -588,9 +591,10 @@ undo, and code rollback menu when those actions apply to the manifest. If the
 manifest declares ops.native_menu, launch that project-owned workflow instead.
 `)
 	case "target":
-		fmt.Print(`Usage: nexssops target [--project <folder>]
+		fmt.Print(`Usage: nexssops target [<project-folder> | --project <folder>]
 
 Configure this project's private VPS target profile outside its repository.
+Uses the current directory by default; pass a project folder directly or with --project.
 `)
 	case "target:trust-host-key":
 		fmt.Print(`Usage: nexssops target trust-host-key [--project <folder>]

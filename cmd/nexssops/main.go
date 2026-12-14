@@ -594,78 +594,129 @@ func handleStudioScaffold(args []string) {
 }
 
 func printHelp() {
-	fmt.Print(`
-⚡ Nexss Operations CLI (nexssops)
+	fmt.Print(`⚡ Nexss Operations CLI (nexssops)
 
-	Usage:
-		  nexssops ui:init [--force] [--api-manifest <file>] [--scan <dir>...]
-	                                  Scaffold SvelteKit 3 + Svelte 5 and generate its API client
-		  nexssops backend [flags] [root...] Generate a Flow/Kernel HTTP backend from action routes
-	  nexssops sdk [flags] [root...]    Generate TypeScript + Zod SDK from action contracts
-		nexssops sdk api [apiDir] [--scan <dir>...]
-		                                  Generate API modules; optional surface/contract manifest/facade
-	  nexssops actions [flags] [root...] [filter]
-	                                  List all registered actions and HTTP routes
-	nexssops analyze [flags] [root...]
-                                  Run static AST analysis & contract diagnostics
-	nexssops studio [file.nflow]      Open a local Svelte Studio for a Flow file
-	nexssops ui:studio [--force]      Emit the app-embedded Studio SPA route
-			nexssops setup [--project <folder>] Collect project settings and validate readiness
-			nexssops settings [--project <folder>] Open project settings and readiness
-			nexssops status [--project <folder>] Show readiness checks without changing state
-				nexssops build [--project <folder>] Build a private local release artifact
-				nexssops upload [<release>] [--project <folder>] Resume upload of a built artifact
-					nexssops activate <release> [--project <folder>] Activate a selected uploaded release
-					nexssops dev [setup|start] [--project <folder>] Prepare or start local development
-					nexssops deploy [--project <folder>] For release-capable adapters: build, upload, then activate
-				nexssops backup create|list|download [--project <folder>] Run/list/download verified PostgreSQL snapshots
-					nexssops env <review|edit|import|apply|undo> [--project <folder>] Apply/undo are supported; others remain project-owned
-					nexssops releases list [--project <folder>] List OPS-managed immutable releases
-					nexssops releases cleanup [--project <folder>] Preview candidates and request confirmation
-			nexssops cleanup --preview [--project <folder>] Preview candidates, then request interactive confirmation
-			nexssops rollback [--project <folder>] Roll back code only; application data is unchanged
-				nexssops db <init|update|provision> Project-specific; no shared DB hook yet
-				nexssops providers list [--project <folder>] List the embedded OPS provider catalog or selected providers
-				nexssops providers info <category>/<id> Show provider fields from the same embedded catalog
-				nexssops providers <configure|disable> [--project <folder>] Runtime operations remain project-owned
-			nexssops project [--project <folder>] Open the guided or native project menu
-		nexssops target [--project <folder>] Configure a private VPS target profile
-		nexssops target trust-host-key [--project <folder>] Verify and explicitly trust one SSH host key
-	nexssops help                     Show this help
+Usage:
+  nexssops ui:init [--force] [--api-manifest <file>] [--scan <dir>...]
+    Scaffold SvelteKit 3 + Svelte 5 and generate its API client
+  nexssops backend [flags] [root...]
+    Generate a Flow/Kernel HTTP backend from action routes
+  nexssops sdk [flags] [root...]
+    Generate TypeScript + Zod SDK from action contracts
+  nexssops sdk api [apiDir] [--scan <dir>...]
+    Generate API modules; optional surface/contract manifest/facade
+  nexssops actions [flags] [root...] [filter]
+    List all registered actions and HTTP routes
+  nexssops analyze [flags] [root...]
+    Run static AST analysis & contract diagnostics
+  nexssops studio [file.nflow]
+    Open a local Svelte Studio for a Flow file
+  nexssops ui:studio [--force]
+    Emit the app-embedded Studio SPA route
+  nexssops setup [--project <folder>]
+    Collect project settings and validate readiness
+  nexssops settings [--project <folder>]
+    Open project settings and readiness
+  nexssops status [--project <folder>]
+    Show readiness checks without changing state
+  nexssops build [--project <folder>]
+    Build a private local release artifact
+  nexssops upload [<release>] [--project <folder>]
+    Resume upload of a built artifact
+  nexssops activate <release> [--project <folder>]
+    Activate a selected uploaded release
+  nexssops dev [setup|start] [--project <folder>]
+    Prepare or start local development
+  nexssops deploy [--project <folder>]
+    For release-capable adapters: build, upload, then activate
+  nexssops backup create|list|download [--project <folder>]
+    Run/list/download verified PostgreSQL snapshots
+  nexssops env <review|edit|import|apply|undo> [--project <folder>]
+    Apply/undo are supported; others remain project-owned
+  nexssops releases list [--project <folder>]
+    List OPS-managed immutable releases
+  nexssops releases cleanup [--project <folder>]
+    Preview candidates and request confirmation
+  nexssops cleanup --preview [--project <folder>]
+    Preview candidates, then request interactive confirmation
+  nexssops rollback [--project <folder>]
+    Roll back code only; application data is unchanged
+  nexssops db <init|update|provision>
+    Project-specific; no shared DB hook yet
+  nexssops providers list [--project <folder>]
+    List the embedded OPS provider catalog or selected providers
+  nexssops providers info <category>/<id>
+    Show provider fields from the same embedded catalog
+  nexssops providers <configure|disable> [--project <folder>]
+    Runtime operations remain project-owned
+  nexssops project [--project <folder>]
+    Open the guided or native project menu
+  nexssops target [<project-folder> | --project <folder>]
+    Configure a private VPS target profile
+  nexssops target trust-host-key [--project <folder>]
+    Verify and explicitly trust one SSH host key
+  nexssops help
+    Show this help
 
-	Scan flags (backend / sdk / actions / analyze):
-  --scan <dir>   Add a source root to the AST scan (repeatable)
-  --scan=<dir>   Same as above, single-token form
-  <dir>          Positional root (also repeatable)
-  <file.go>      Single-file root
+Scan flags (backend / sdk / actions / analyze):
+  --scan <dir>
+    Add a source root to the AST scan (repeatable)
+  --scan=<dir>
+    Same as above, single-token form
+  <dir>
+    Positional root (also repeatable)
+  <file.go>
+    Single-file root
 
-	Output flags:
-	  --quiet / -q   Suppress everything except diagnostics and errors
-	  backend: --out <file.go> --package <name> --function <name>
-	           --exclude-pipeline <name>, --exclude-action <name> (repeatable)
-	           --force to overwrite
+Output flags:
+  --quiet / -q
+    Suppress everything except diagnostics and errors
+  Backend:
+    --out <file.go> --package <name> --function <name>
+    --exclude-pipeline <name>, --exclude-action <name> (repeatable)
+    --force
+      Overwrite existing output files
 
 SDK flags:
-	--force / -f   Bypass regular diagnostics and overwrite write-once files.
-	                 Unsafe public TypeScript contracts are never force-generated.
-		--prune-generated  Remove stale generated files only under _gen/stores/{entities,forms,streams,system}
-		--exclude-pipeline <name>  Omit an NFlow pipeline from SDK output (repeatable)
-		--contract-manifest <file>  Supply explicit request/response wire types by action name
-		--api-manifest <file>       sdk api only: select public routes and supply complete API contracts
-		--api-facade <file.ts>      sdk api only: emit a stable single-file re-export facade
-		--api-only  Legacy full-SDK mode: limit DTOs to routed public actions
-		sdk api [apiDir]  Write only the API client files directly into apiDir (default: ui/src/lib/_gen/api)
-		<uiLibDir>     Output root (default: ui/src/lib)
-		<out.ts>       Legacy: use its containing directory as the output root
+  --force / -f
+    Bypass regular diagnostics and overwrite write-once files.
+    Unsafe public TypeScript contracts are never force-generated.
+  --prune-generated
+    Remove stale generated files only under _gen/stores/{entities,forms,streams,system}
+  --exclude-pipeline <name>
+    Omit an NFlow pipeline from SDK output (repeatable)
+  --contract-manifest <file>
+    Supply explicit request/response wire types by action name
+  --api-manifest <file>
+    sdk api only: select public routes and supply complete API contracts
+  --api-facade <file.ts>
+    sdk api only: emit a stable single-file re-export facade
+  --api-only
+    Legacy full-SDK mode: limit DTOs to routed public actions
+
+SDK paths:
+  sdk api [apiDir]
+    Write only the API client files directly into apiDir (default: ui/src/lib/_gen/api)
+  <uiLibDir>
+    Output root (default: ui/src/lib)
+  <out.ts>
+    Legacy: use its containing directory as the output root
 
 Generated tree (under <uiLibDir>):
-  _gen/api/           Always overwritten — client, types, endpoints
-  _gen/stores/        Always overwritten — entities/forms/streams/system
-  _gen/stores/runtime Write-once — editable entity/form/stream primitives
-  _gen/index.ts       Always overwritten
-  api.ts              Write-once — merge barrel
-  custom/             Write-once — your extension points
-  stores/index.ts     Write-once — merge barrel for app + generated stores
+  _gen/api/
+    Always overwritten — client, types, endpoints
+  _gen/stores/
+    Always overwritten — entities/forms/streams/system
+  _gen/stores/runtime
+    Write-once — editable entity/form/stream primitives
+  _gen/index.ts
+    Always overwritten
+  api.ts
+    Write-once — merge barrel
+  custom/
+    Write-once — your extension points
+  stores/index.ts
+    Write-once — merge barrel for app + generated stores
 
 Write-once behavior:
   • First run: file is created.
@@ -673,20 +724,20 @@ Write-once behavior:
   • You edit the file: it is preserved on every subsequent run.
   • 'nexssops sdk --force': overrides the preservation and rewrites.
 
-		Examples:
-	  nexssops backend --scan . --out app/backend_server_gen.go --package app
-	  nexssops backend --scan . --exclude-pipeline chaos_retry_probe
-	  nexssops backend --scan . --exclude-action catalog.rebuild
-	  nexssops sdk
-	  nexssops sdk api ./src/lib/_gen/api
-	  nexssops sdk --scan . --scan ../ai/agent/docker
+Examples:
+  nexssops backend --scan . --out app/backend_server_gen.go --package app
+  nexssops backend --scan . --exclude-pipeline chaos_retry_probe
+  nexssops backend --scan . --exclude-action catalog.rebuild
+  nexssops sdk
+  nexssops sdk api ./src/lib/_gen/api
+  nexssops sdk --scan . --scan ../ai/agent/docker
   nexssops sdk --force
   nexssops sdk -q --scan=. --scan=../ai/agent/sandbox
-	  nexssops actions --enhanced .
+  nexssops actions --enhanced .
   nexssops analyze -q --scan . --scan ../ai/agent/docker
 
 💡 Contract rule: a struct that crosses a module boundary into a wire
-   format must exist as a struct in exactly one module. Everywhere else,
-   use a type alias:  type Foo = otherpkg.Foo
+  format must exist as a struct in exactly one module. Everywhere else,
+  use a type alias:  type Foo = otherpkg.Foo
 `)
 }

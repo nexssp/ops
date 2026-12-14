@@ -51,6 +51,8 @@ func TestScanCommandHelpPrintsUsage(t *testing.T) {
 		{name: "sdk", run: func() { handleSDKGen([]string{"--help"}) }, want: "Usage: nexssops sdk"},
 		{name: "actions", run: func() { handleActionsList([]string{"--help"}, false) }, want: "Usage: nexssops actions"},
 		{name: "analyze", run: func() { handleAnalyze([]string{"--help"}) }, want: "Usage: nexssops analyze"},
+		{name: "root command layout", run: printHelp, want: "\n  nexssops sdk api [apiDir] [--scan <dir>...]\n    Generate API modules; optional surface/contract manifest/facade"},
+		{name: "root SDK option layout", run: printHelp, want: "\n  --force / -f\n    Bypass regular diagnostics and overwrite write-once files."},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
