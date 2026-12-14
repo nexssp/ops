@@ -2,7 +2,9 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 )
 
 // RunBuild creates a local release artifact and never contacts the target.
@@ -22,7 +24,7 @@ func RunBuild(ctx context.Context, project ProjectContext, client AdapterClient,
 	return nil
 }
 
-// RunUpload resumes the newest local build unless a release ID is supplied.
+// RunUpload resumes a selected local build unless a release ID is supplied.
 func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI) error {
 	if err := validateRunInputs(project, client, ui); err != nil {
 		return err
@@ -33,9 +35,12 @@ func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient
 	}
 	if releaseID == "" {
 		var err error
-		releaseID, err = LatestBuiltRelease(project)
+		releaseID, err = selectBuiltReleaseForUpload(ctx, project, client, ui)
 		if err != nil {
 			return err
+		}
+		if releaseID == "" {
+			return nil
 		}
 	}
 	if !safeReleaseIDPattern.MatchString(releaseID) {
@@ -54,6 +59,99 @@ func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient
 	}
 	ui.Success("Release " + releaseID + " is verified in the target staging area.")
 	return nil
+}
+
+func selectBuiltReleaseForUpload(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) (string, error) {
+	releases, err := ListBuiltReleases(project)
+	if err != nil {
+		return "", err
+	}
+	if !ui.Interactive() && len(releases) > 1 {
+		return "", fmt.Errorf("multiple local builds are available; run upload in an interactive terminal or specify a release ID")
+	}
+	statuses, err := builtReleaseTargetStatuses(ctx, project, client, releases)
+	if err != nil {
+		return "", err
+	}
+	options := make([]string, len(releases))
+	for index, release := range releases {
+		options[index] = fmt.Sprintf("%s — built %s — %s", release.ID, release.BuiltAt.Local().Format("2006-01-02 15:04:05 MST"), statuses[release.ID])
+	}
+	if !ui.Interactive() {
+		ui.Info("Using local release " + options[0] + ".")
+		return releases[0].ID, nil
+	}
+	choice, err := ui.Select("Choose a local build to upload (newest build first)", options)
+	if errors.Is(err, io.EOF) || choice == 0 && err == nil {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read local release choice: %w", err)
+	}
+	if choice < 1 || choice > len(releases) {
+		return "", fmt.Errorf("setup UI returned an invalid local release choice")
+	}
+	return releases[choice-1].ID, nil
+}
+
+func builtReleaseTargetStatuses(ctx context.Context, project ProjectContext, client AdapterClient, releases []BuiltReleaseRecord) (map[string]string, error) {
+	installed := make(map[string]bool)
+	staged := make(map[string]bool)
+	installedKnown, stagedKnown := false, false
+	if inventory, ok := client.(ReleaseManagementClient); ok {
+		records, err := inventory.ListReleases(ctx, project)
+		if err != nil {
+			return nil, fmt.Errorf("check installed target releases before upload: %w", err)
+		}
+		for _, record := range records {
+			if !safeReleaseIDPattern.MatchString(record.ID) {
+				return nil, fmt.Errorf("target release inventory contains an invalid release ID")
+			}
+			installed[record.ID] = true
+		}
+		installedKnown = true
+	}
+	if inventory, ok := client.(StagedReleaseClient); ok {
+		records, err := inventory.ListStagedReleases(ctx, project)
+		if err != nil {
+			return nil, fmt.Errorf("check staged target releases before upload: %w", err)
+		}
+		for _, record := range records {
+			if !safeReleaseIDPattern.MatchString(record.ID) {
+				return nil, fmt.Errorf("target staged inventory contains an invalid release ID")
+			}
+			staged[record.ID] = true
+		}
+		stagedKnown = true
+	}
+	statuses := make(map[string]string, len(releases))
+	for _, release := range releases {
+		isInstalled, isStaged := installed[release.ID], staged[release.ID]
+		switch {
+		case installedKnown && stagedKnown:
+			switch {
+			case isInstalled && isStaged:
+				statuses[release.ID] = "installed and staged on target"
+			case isInstalled:
+				statuses[release.ID] = "already installed on target"
+			case isStaged:
+				statuses[release.ID] = "already staged on target"
+			default:
+				statuses[release.ID] = "not on target"
+			}
+		case installedKnown && isInstalled:
+			statuses[release.ID] = "already installed on target"
+		case installedKnown:
+			statuses[release.ID] = "not installed; staged status unavailable"
+		case stagedKnown && isStaged:
+			statuses[release.ID] = "already staged on target"
+		case stagedKnown:
+			statuses[release.ID] = "not staged; installed status unavailable"
+		default:
+			statuses[release.ID] = "target status unavailable"
+		}
+	}
+	return statuses, nil
 }
 
 // RunActivate switches to one already uploaded release after an explicit confirmation.

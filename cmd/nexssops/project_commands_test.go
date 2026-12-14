@@ -191,6 +191,89 @@ func TestProviderCatalogCLIListAndInfoUseEmbeddedCatalog(t *testing.T) {
 	}
 }
 
+func TestProjectCommandsUseWorkspaceSelectorAndExplicitProjectWins(t *testing.T) {
+	workspace := t.TempDir()
+	selected := filepath.Join(workspace, "selected")
+	explicit := filepath.Join(workspace, "explicit")
+	for _, directory := range []string{selected, explicit} {
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nativeManifest := `project:
+  name: native-sample
+ops:
+  version: 1
+  native_menu:
+    run: ["powershell.exe", "-File", "ops.ps1"]
+`
+	for _, directory := range []string{selected, explicit} {
+		if err := os.WriteFile(filepath.Join(directory, project.ManifestFileName), []byte(nativeManifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workspace, project.ProjectSelectorFileName), []byte("project_dir: ./missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workspace); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(originalDir); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
+
+	if err := runProjectCommand("project", []string{"--project", explicit}); err == nil || !strings.Contains(err.Error(), "native project operations menu requires an interactive terminal") {
+		t.Fatalf("explicit --project error = %v, want explicit project loaded instead of broken workspace selection", err)
+	}
+	if err := runProjectCommand("project", nil); err == nil || !strings.Contains(err.Error(), filepath.Join(workspace, "missing")) {
+		t.Fatalf("default project selection error = %v, want workspace selector target error", err)
+	}
+}
+
+func TestProvidersListUsesWorkspaceSelectedProject(t *testing.T) {
+	workspace := t.TempDir()
+	selected := filepath.Join(workspace, "selected")
+	if err := os.Mkdir(selected, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `project:
+  name: selected-project
+ops:
+  version: 1
+  adapter: sample
+`
+	if err := os.WriteFile(filepath.Join(selected, project.ManifestFileName), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, project.ProjectSelectorFileName), []byte("project_dir: ./selected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workspace); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(originalDir); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
+	output := captureProviderCommandOutput(t, func() error {
+		return handleProjectProviders([]string{"list"})
+	})
+	if !strings.Contains(output, "No providers are selected in this project manifest") || strings.Contains(output, "OPS built-in provider catalog") {
+		t.Fatalf("providers list output = %q, want selected project provider metadata", output)
+	}
+}
+
 func captureProviderCommandOutput(t *testing.T, run func() error) string {
 	t.Helper()
 	original := os.Stdout

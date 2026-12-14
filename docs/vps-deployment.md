@@ -115,6 +115,8 @@ Alternatively, a project can declare a backup hook for data or provider-specific
 
 `nexssops rollback` lists inactive installed retained releases, marks the previous release, and asks the operator to select and confirm the target. OPS then switches code, restarts the selected runtime, and checks health. It does not restore a database or application data. A red readiness check does not itself block a separately confirmed backup or code rollback, but the adapter still validates the target when the action runs. Database restore is a separate, deliberate, project-specific operation.
 
+`nexssops upload` without a release ID offers verified local builds in newest-first numbered order and shows whether each is already installed or staged on the target. Target inventory is read-only; the selected upload still requires confirmation. `nexssops releases cleanup` previews exact inactive release directories and, after confirmation, rechecks the active and previous pointers plus the three newest releases on the target before deleting anything. The active/previous releases and at least the three newest releases are never cleanup candidates.
+
 OpenObserve is optional and is not installed by OPS. When configured, OPS supplies endpoint, auth header, service name, and a short exporter timeout. Application initialization and export must themselves be bounded and best-effort so telemetry cannot block startup or availability.
 
 The VPS adapter writes both the standard `OTEL_EXPORTER_OTLP_*` variables and the Nexss observability variables `OTLP_ENDPOINT`, `OTLP_HEADERS`, and `OTLP_INSECURE`. The latter uses the target profile's shared endpoint and authorization secret; HTTP endpoints set `OTLP_INSECURE=true`, while HTTPS endpoints set it to `false`.

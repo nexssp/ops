@@ -296,15 +296,19 @@ func handleProjectProviders(args []string) error {
 		return fmt.Errorf("providers %s is not a generic runtime operation; use project settings only for provider behavior supported by the application", action)
 	}
 	if options.ProjectDir == "" {
-		entries, err := project.ListProviderCatalog()
+		hasSelection, err := hasCurrentProjectSelection()
 		if err != nil {
 			return fmt.Errorf("providers: %w", err)
 		}
-		fmt.Println("OPS built-in provider catalog (metadata only; runtime support is project-owned):")
-		for _, entry := range entries {
-			fmt.Printf("%s/%s — %s — %s (%d standard fields)\n", entry.Category, entry.ID, entry.Name, entry.Purpose, len(entry.Fields))
+		if hasSelection {
+			projectContext, err := project.DiscoverContext()
+			if err != nil {
+				return fmt.Errorf("providers: discover project: %w", err)
+			}
+			printProjectProviders(projectContext)
+			return nil
 		}
-		return nil
+		return printProviderCatalog()
 	}
 	projectDir := options.ProjectDir
 	projectDir, err = filepath.Abs(projectDir)
@@ -315,16 +319,43 @@ func handleProjectProviders(args []string) error {
 	if err != nil {
 		return fmt.Errorf("providers: %w", err)
 	}
+	printProjectProviders(projectContext)
+	return nil
+}
+
+func hasCurrentProjectSelection() (bool, error) {
+	for _, name := range []string{project.ManifestFileName, project.ProjectSelectorFileName} {
+		if _, err := os.Lstat(name); err == nil {
+			return true, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func printProviderCatalog() error {
+	entries, err := project.ListProviderCatalog()
+	if err != nil {
+		return fmt.Errorf("providers: %w", err)
+	}
+	fmt.Println("OPS built-in provider catalog (metadata only; runtime support is project-owned):")
+	for _, entry := range entries {
+		fmt.Printf("%s/%s — %s — %s (%d standard fields)\n", entry.Category, entry.ID, entry.Name, entry.Purpose, len(entry.Fields))
+	}
+	return nil
+}
+
+func printProjectProviders(projectContext project.ProjectContext) {
 	providers := projectContext.Manifest.OPS.Setup.Providers
 	if len(providers) == 0 {
 		fmt.Println("No providers are selected in this project manifest.")
-		return nil
+		return
 	}
 	fmt.Println("Selected provider metadata from the OPS catalog (not proof of application runtime support):")
 	for _, provider := range providers {
 		fmt.Printf("%s/%s — %s — %s — %s\n", provider.Category, provider.ID, provider.Name, provider.Purpose, provider.URL)
 	}
-	return nil
 }
 
 func handleProjectDev(args []string) error {
@@ -369,20 +400,21 @@ func runProjectCommandWithLocalDestination(command, releaseID, destination strin
 		return nil
 	}
 
-	projectDir := options.ProjectDir
-	if projectDir == "" {
-		projectDir, err = os.Getwd()
+	var projectContext project.ProjectContext
+	if options.ProjectDir == "" {
+		projectContext, err = project.DiscoverContext()
 		if err != nil {
-			return fmt.Errorf("%s: determine current project directory: %w", command, err)
+			return fmt.Errorf("%s: discover project: %w", command, err)
 		}
-	}
-	projectDir, err = filepath.Abs(projectDir)
-	if err != nil {
-		return fmt.Errorf("%s: resolve project directory: %w", command, err)
-	}
-	projectContext, err := project.LoadContext(projectDir)
-	if err != nil {
-		return fmt.Errorf("%s: %w", command, err)
+	} else {
+		projectDir, err := filepath.Abs(options.ProjectDir)
+		if err != nil {
+			return fmt.Errorf("%s: resolve project directory: %w", command, err)
+		}
+		projectContext, err = project.LoadContext(projectDir)
+		if err != nil {
+			return fmt.Errorf("%s: %w", command, err)
+		}
 	}
 
 	ui := project.NewTerminalUI(os.Stdin, os.Stdout)
@@ -479,7 +511,8 @@ This command does not contact a deployment target.
 		fmt.Print(`Usage: nexssops upload [<release>] [--project <folder>]
 
 Upload a local release artifact with resumable offset checks and target checksum
-verification. If <release> is omitted, the newest locally built release is used.
+verification. If <release> is omitted, choose a verified local build from a
+newest-first numbered list that shows installed and staged target presence.
 `)
 	case "activate":
 		fmt.Print(`Usage: nexssops activate [<release>] [--project <folder>]
@@ -502,7 +535,7 @@ Show declared project readiness checks without changing state.
 		fmt.Print(`Usage: nexssops setup [--project <folder>]
 
 Collect project settings, validate them, and show readiness before applying.
-With no --project, nexss.ops.yml is read from the current folder only.
+With no --project, use nexss.ops.yml here or nexss.ops.config.yml's project_dir.
 Values are applied only after explicit confirmation.
 `)
 	case "dev:start", "dev:setup":
@@ -515,7 +548,7 @@ With no action, 'start' is used. This does not contact a deployment target.
 		fmt.Print(`Usage: nexssops deploy [--project <folder>]
 
 Check required readiness and run the selected project's deploy adapter.
-With no --project, nexss.ops.yml is read from the current folder only.
+With no --project, use nexss.ops.yml here or nexss.ops.config.yml's project_dir.
 `)
 	case "backup":
 		fmt.Print(`Usage: nexssops backup create [--project <folder>]
@@ -594,7 +627,7 @@ manifest declares ops.native_menu, launch that project-owned workflow instead.
 		fmt.Print(`Usage: nexssops target [<project-folder> | --project <folder>]
 
 Configure this project's private VPS target profile outside its repository.
-Uses the current directory by default; pass a project folder directly or with --project.
+Uses the current project selection by default; pass a project folder directly or with --project.
 `)
 	case "target:trust-host-key":
 		fmt.Print(`Usage: nexssops target trust-host-key [--project <folder>]

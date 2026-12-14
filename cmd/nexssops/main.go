@@ -665,6 +665,11 @@ Usage:
   nexssops help
     Show this help
 
+Project selection:
+  Without --project, a nexss.ops.yml in the current folder takes precedence;
+  otherwise nexss.ops.config.yml can select a relative project_dir. No parent
+  folders are searched. An explicit --project always takes precedence.
+
 Scan flags (backend / sdk / actions / analyze):
   --scan <dir>
     Add a source root to the AST scan (repeatable)

@@ -40,6 +40,72 @@ func TestReleaseCleanupCandidatesUseModificationTimeForCommitIDs(t *testing.T) {
 	}
 }
 
+func TestReleaseCleanupCandidatesNeverIncludesThreeNewestReleases(t *testing.T) {
+	releases := []ReleaseRecord{
+		{ID: "20261212T120000Z-aaaaaaaa", ModifiedAtUnix: 10, Active: true},
+		{ID: "20261212T130000Z-bbbbbbbb", ModifiedAtUnix: 20, Previous: true},
+		{ID: "20261212T140000Z-cccccccc", ModifiedAtUnix: 30},
+		{ID: "20261212T150000Z-dddddddd", ModifiedAtUnix: 40},
+		{ID: "20261212T160000Z-eeeeeeee", ModifiedAtUnix: 50},
+		{ID: "20261212T170000Z-ffffffff", ModifiedAtUnix: 60},
+	}
+	candidates := releaseCleanupCandidates(releases, 3)
+	protected := map[string]bool{
+		"20261212T150000Z-dddddddd": true,
+		"20261212T160000Z-eeeeeeee": true,
+		"20261212T170000Z-ffffffff": true,
+	}
+	for _, candidate := range candidates {
+		if protected[candidate] {
+			t.Errorf("releaseCleanupCandidates() included one of the three newest releases: %s", candidate)
+		}
+	}
+}
+
+func TestCleanupReleasesRefusesNewestReleaseEvenWhenPassedDirectly(t *testing.T) {
+	root := t.TempDir()
+	releasesDir := filepath.Join(root, "releases")
+	if err := os.Mkdir(releasesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{
+		"20261212T140000Z-cccccccc",
+		"20261212T150000Z-dddddddd",
+		"20261212T160000Z-eeeeeeee",
+		"20261212T170000Z-ffffffff",
+	}
+	for index, id := range ids {
+		directory := filepath.Join(releasesDir, id)
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		instant := time.Unix(int64(index+1), 0)
+		if err := os.Chtimes(directory, instant, instant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	sshConfig := VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}
+	err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[3]})
+	if err == nil {
+		t.Fatal("CleanupReleases() removed a release in the protected newest three")
+	}
+	if _, err := os.Stat(filepath.Join(releasesDir, ids[3])); err != nil {
+		t.Fatalf("protected newest release was removed: %v", err)
+	}
+	if err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[0]}); err != nil {
+		t.Fatalf("CleanupReleases() rejected the oldest eligible release: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(releasesDir, ids[0])); !os.IsNotExist(err) {
+		t.Fatalf("eligible older release still exists or stat failed unexpectedly: %v", err)
+	}
+	for _, id := range ids[1:] {
+		if _, err := os.Stat(filepath.Join(releasesDir, id)); err != nil {
+			t.Errorf("one of the three newest releases %q was removed: %v", id, err)
+		}
+	}
+}
+
 func TestListReleasesReturnsModificationTimeForCommitIDs(t *testing.T) {
 	root := t.TempDir()
 	releasesDir := filepath.Join(root, "releases")

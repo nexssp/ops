@@ -18,6 +18,8 @@ import (
 const (
 	// ManifestFileName is the canonical project manifest used by nexssops setup and deploy.
 	ManifestFileName = "nexss.ops.yml"
+	// ProjectSelectorFileName optionally selects a project from a workspace directory.
+	ProjectSelectorFileName = "nexss.ops.config.yml"
 
 	// ManifestVersion is the current version of the OPS project-setup contract.
 	ManifestVersion = 1
@@ -190,13 +192,80 @@ func Discover() (Manifest, error) {
 	return project.Manifest, nil
 }
 
-// DiscoverContext loads the current folder without searching parent directories.
+// DiscoverContext loads a project from the current folder or its optional selector.
+// It never searches parent directories. A project manifest in the current folder
+// takes precedence over a selector beside it.
 func DiscoverContext() (ProjectContext, error) {
 	workingDir, err := os.Getwd()
 	if err != nil {
 		return ProjectContext{}, fmt.Errorf("get current directory: %w", err)
 	}
+	manifestPath := filepath.Join(workingDir, ManifestFileName)
+	if _, err := os.Lstat(manifestPath); err == nil {
+		return LoadContext(workingDir)
+	} else if !os.IsNotExist(err) {
+		return ProjectContext{}, fmt.Errorf("inspect project manifest %q: %w", manifestPath, err)
+	}
+	selectorPath := filepath.Join(workingDir, ProjectSelectorFileName)
+	if _, err := os.Lstat(selectorPath); err == nil {
+		return loadSelectedProject(workingDir, selectorPath)
+	} else if !os.IsNotExist(err) {
+		return ProjectContext{}, fmt.Errorf("inspect project selector %q: %w", selectorPath, err)
+	}
 	return LoadContext(workingDir)
+}
+
+func loadSelectedProject(workspaceDir, selectorPath string) (ProjectContext, error) {
+	file, err := os.Open(selectorPath)
+	if err != nil {
+		return ProjectContext{}, fmt.Errorf("open project selector %q: %w", selectorPath, err)
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		return ProjectContext{}, fmt.Errorf("inspect project selector %q: %w", selectorPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return ProjectContext{}, fmt.Errorf("project selector %q must be a regular file", selectorPath)
+	}
+	if info.Size() > maxManifestSize {
+		return ProjectContext{}, fmt.Errorf("project selector %q exceeds the %d-byte size limit", selectorPath, maxManifestSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestSize+1))
+	if err != nil {
+		return ProjectContext{}, fmt.Errorf("read project selector %q: %w", selectorPath, err)
+	}
+	if len(data) > maxManifestSize {
+		return ProjectContext{}, fmt.Errorf("project selector %q exceeds the %d-byte size limit", selectorPath, maxManifestSize)
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var selector struct {
+		ProjectDir string `yaml:"project_dir"`
+	}
+	if err := decoder.Decode(&selector); err != nil {
+		return ProjectContext{}, fmt.Errorf("parse project selector %q: %w", selectorPath, err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return ProjectContext{}, fmt.Errorf("project selector %q contains multiple YAML documents", selectorPath)
+		}
+		return ProjectContext{}, fmt.Errorf("parse project selector %q: %w", selectorPath, err)
+	}
+	if strings.TrimSpace(selector.ProjectDir) == "" || hasControlCharacters(selector.ProjectDir) {
+		return ProjectContext{}, fmt.Errorf("project selector %q requires a non-empty project_dir without control characters", selectorPath)
+	}
+	projectDir := selector.ProjectDir
+	if !filepath.IsAbs(projectDir) {
+		projectDir = filepath.Join(workspaceDir, projectDir)
+	}
+	selected, err := LoadContext(projectDir)
+	if err != nil {
+		return ProjectContext{}, fmt.Errorf("load selected project from %q: %w", projectDir, err)
+	}
+	return selected, nil
 }
 
 func decodeManifest(data []byte) (Manifest, error) {

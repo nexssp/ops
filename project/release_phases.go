@@ -10,11 +10,18 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
 const releaseUploadChunkSize = 8 << 20
+
+// BuiltReleaseRecord describes one verified release artifact in the private local cache.
+type BuiltReleaseRecord struct {
+	ID      string
+	BuiltAt time.Time
+}
 
 // ReleasePhasesClient exposes the distinct build, upload, and activation phases.
 type ReleasePhasesClient interface {
@@ -648,18 +655,20 @@ func builtArtifactDirectory(project ProjectContext) (string, error) {
 	return filepath.Join(root, "nexss-ops", "artifacts", hex.EncodeToString(identity[:12])), nil
 }
 
-// LatestBuiltRelease returns the most recently built local release.
-func LatestBuiltRelease(project ProjectContext) (string, error) {
+// ListBuiltReleases returns verified local release artifacts, newest first.
+func ListBuiltReleases(project ProjectContext) ([]BuiltReleaseRecord, error) {
 	directory, err := builtArtifactDirectory(project)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
-		return "", fmt.Errorf("no local built release is available")
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("no local built release is available")
+		}
+		return nil, fmt.Errorf("list local built releases: %w", err)
 	}
-	var newest string
-	var newestModTime time.Time
+	releases := make([]BuiltReleaseRecord, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".tar.gz.sha256") {
@@ -669,21 +678,38 @@ func LatestBuiltRelease(project ProjectContext) (string, error) {
 		if !safeReleaseIDPattern.MatchString(releaseID) {
 			continue
 		}
-		info, err := entry.Info()
+		path := filepath.Join(directory, name)
+		info, err := os.Lstat(path)
 		if err != nil {
-			return "", fmt.Errorf("inspect local built release %q: %w", releaseID, err)
+			return nil, fmt.Errorf("inspect local built release %q: %w", releaseID, err)
 		}
-		modTime := info.ModTime()
-		if newest == "" || modTime.After(newestModTime) || modTime.Equal(newestModTime) && releaseID > newest {
-			newest = releaseID
-			newestModTime = modTime
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("local built release %q has an unsafe checksum file", releaseID)
 		}
+		artifact, err := loadBuiltArtifact(project, releaseID)
+		if err != nil {
+			return nil, fmt.Errorf("verify local built release %q: %w", releaseID, err)
+		}
+		clear(artifact)
+		releases = append(releases, BuiltReleaseRecord{ID: releaseID, BuiltAt: info.ModTime()})
 	}
-	if newest == "" {
-		return "", fmt.Errorf("no local built release is available")
+	if len(releases) == 0 {
+		return nil, fmt.Errorf("no local built release is available")
 	}
-	if _, err := loadBuiltArtifact(project, newest); err != nil {
+	sort.Slice(releases, func(i, j int) bool {
+		if releases[i].BuiltAt.Equal(releases[j].BuiltAt) {
+			return releases[i].ID > releases[j].ID
+		}
+		return releases[i].BuiltAt.After(releases[j].BuiltAt)
+	})
+	return releases, nil
+}
+
+// LatestBuiltRelease returns the most recently built local release.
+func LatestBuiltRelease(project ProjectContext) (string, error) {
+	releases, err := ListBuiltReleases(project)
+	if err != nil {
 		return "", err
 	}
-	return newest, nil
+	return releases[0].ID, nil
 }

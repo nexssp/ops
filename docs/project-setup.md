@@ -116,7 +116,14 @@ nexssops backup
 nexssops rollback
 ```
 
-Without `--project`, OPS reads `nexss.ops.yml` from the current folder only; it does not search parent folders or fall back to `_nexss.yml`. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssops project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
+To avoid repeating `--project`, place a selector in a workspace folder beside the project folder:
+
+```yaml
+# nexss.ops.config.yml
+project_dir: ./nexss_invoicerx
+```
+
+The selected project still keeps its normal `nexss.ops.yml` inside `nexss_invoicerx`. With no `--project`, OPS uses `nexss.ops.yml` in the current folder when present; otherwise it reads `nexss.ops.config.yml` and resolves `project_dir` relative to that folder. An explicit `--project` always wins, and OPS does not search parent folders or fall back to `_nexss.yml`. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssops project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
 
 Run `nexssops vps:init` in a project folder to create or extend a project-specific VPS `nexss.ops.yml`; it fills only missing or blank VPS fields and preserves existing values and unrelated YAML. It is separate from `ui:init`, does not edit `_nexss.yml`, and does not provision or deploy a VPS. See [Create a project-specific scaffold](vps-deployment.md#create-a-project-specific-scaffold).
 

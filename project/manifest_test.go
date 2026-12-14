@@ -35,6 +35,101 @@ ops:
 	}
 }
 
+func TestDiscoverContextUsesWorkspaceSelectorAndPrefersDirectManifest(t *testing.T) {
+	workspaceDir := t.TempDir()
+	selectedDir := filepath.Join(workspaceDir, "nexss_invoicerx")
+	if err := os.Mkdir(selectedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, selectedDir, `project:
+  name: selected-project
+ops:
+  version: 1
+  adapter: sample
+`)
+	selectorPath := filepath.Join(workspaceDir, ProjectSelectorFileName)
+	if err := os.WriteFile(selectorPath, []byte("project_dir: ./nexss_invoicerx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workspaceDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(originalDir); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
+
+	selected, err := DiscoverContext()
+	if err != nil || selected.Manifest.Project.Name != "selected-project" || selected.Dir != selectedDir {
+		t.Fatalf("DiscoverContext() = %+v, %v; want relative selector target %q", selected, err, selectedDir)
+	}
+
+	writeManifest(t, workspaceDir, `project:
+  name: current-folder-project
+ops:
+  version: 1
+  adapter: sample
+`)
+	selected, err = DiscoverContext()
+	if err != nil || selected.Manifest.Project.Name != "current-folder-project" || selected.Dir != workspaceDir {
+		t.Fatalf("DiscoverContext() = %+v, %v; want current-folder manifest to take precedence", selected, err)
+	}
+}
+
+func TestDiscoverContextRejectsInvalidSelectorAndDoesNotSearchParents(t *testing.T) {
+	workspaceDir := t.TempDir()
+	subdirectory := filepath.Join(workspaceDir, "nested")
+	if err := os.Mkdir(subdirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(originalDir); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
+	if err := os.Chdir(workspaceDir); err != nil {
+		t.Fatal(err)
+	}
+	selectorPath := filepath.Join(workspaceDir, ProjectSelectorFileName)
+	missingManifestDir := filepath.Join(workspaceDir, "missing")
+	if err := os.Mkdir(missingManifestDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "empty project directory", data: "project_dir: ''\n", want: "requires a non-empty project_dir"},
+		{name: "unknown field", data: "project_dir: ./app\nunknown: true\n", want: "field unknown not found"},
+		{name: "missing target manifest", data: "project_dir: ./missing\n", want: ManifestFileName},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(selectorPath, []byte(test.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DiscoverContext(); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("DiscoverContext() error = %v, want substring %q", err, test.want)
+			}
+		})
+	}
+	if err := os.Chdir(subdirectory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverContext(); err == nil || !strings.Contains(err.Error(), ManifestFileName) {
+		t.Fatalf("DiscoverContext() from child directory error = %v, want no-parent-search manifest error", err)
+	}
+}
+
 func TestLoadReadsOPSManifestAndNormalizesCatalogSettings(t *testing.T) {
 	projectDir := t.TempDir()
 	manifestYAML := `project:

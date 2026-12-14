@@ -98,12 +98,12 @@ func RunReleaseCleanup(ctx context.Context, project ProjectContext, client Adapt
 	}
 	candidates := releaseCleanupCandidates(releases, retainedInactiveReleases)
 	if len(candidates) == 0 {
-		ui.Info("No inactive releases qualify for cleanup; active and previous releases are protected, and at least three other releases are retained.")
+		ui.Info("No inactive releases qualify for cleanup; active and previous releases are protected, and the three newest releases are retained.")
 		return nil
 	}
 	ui.Warn("Exact inactive release directories proposed for deletion: " + strings.Join(candidates, ", "))
-	ui.Info("Cleanup retains the active release, the previous release, and the three newest other releases.")
-	confirmed, err := ui.Confirm("Delete exactly the listed inactive release directories? The target will recheck active/previous pointers before removing them.")
+	ui.Info("Cleanup retains the active release, the previous release, and at least the three newest releases.")
+	confirmed, err := ui.Confirm("Delete exactly the listed inactive release directories? The target will recheck active/previous pointers and protect the three newest releases before removing them.")
 	if errors.Is(err, io.EOF) || !confirmed && err == nil {
 		return nil
 	}
@@ -240,7 +240,34 @@ func (driver *VPSReleaseDriver) CleanupReleases(ctx context.Context, sshConfig V
 		"if [ -L \"$releases\" ] || { [ -e \"$releases\" ] && [ ! -d \"$releases\" ]; }; then exit 2; fi; " +
 		"if [ -e \"$current_path\" ] && [ ! -L \"$current_path\" ]; then exit 2; fi; " +
 		"if [ -e \"$previous_path\" ] && [ ! -L \"$previous_path\" ]; then exit 2; fi; " +
-		"current=; previous=; if [ -L \"$current_path\" ]; then current=$(readlink -- \"$current_path\"); fi; if [ -L \"$previous_path\" ]; then previous=$(readlink -- \"$previous_path\"); fi; "
+		`inventory_file=$(mktemp); sorted_file=$inventory_file.sorted; protected_file=$inventory_file.protected; trap 'rm -f -- "$inventory_file" "$sorted_file" "$protected_file"' EXIT
+refresh_protected() {
+  : > "$inventory_file"
+  if [ -d "$releases" ]; then
+    for entry in "$releases"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+      id=${entry##*/}; case "$id" in *[!A-Za-z0-9_-]*|'') continue ;; esac
+      case "${#id}" in 25|40|64) ;; *) continue ;; esac
+      modified=$(stat -c '%Y' -- "$entry") || exit 2
+      case "$modified" in ''|*[!0-9]*) exit 2 ;; esac
+      printf '%s\t%s\n' "$modified" "$id" >> "$inventory_file"
+    done
+  fi
+  sort -k1,1nr -k2,2r "$inventory_file" > "$sorted_file" || exit 2
+  awk 'NR <= 3 {print $2}' "$sorted_file" > "$protected_file" || exit 2
+}
+check_candidate() {
+  candidate_id=$1; current=; previous=
+  if [ -L "$current_path" ]; then current=$(readlink -- "$current_path"); case "$current" in /*) ;; *) exit 2 ;; esac; fi
+  if [ -L "$previous_path" ]; then previous=$(readlink -- "$previous_path"); case "$previous" in /*) ;; *) exit 2 ;; esac; fi
+  refresh_protected
+  while IFS= read -r protected_id; do [ "$protected_id" != "$candidate_id" ] || exit 3; done < "$protected_file"
+  target="$releases/$candidate_id"
+  [ "$current" != "$target" ] && [ "$previous" != "$target" ] || exit 2
+  [ -d "$target" ] && [ ! -L "$target" ] || exit 2
+}
+`
 	paths := make([]string, 0, len(releaseIDs))
 	seen := make(map[string]struct{}, len(releaseIDs))
 	for _, id := range releaseIDs {
@@ -253,13 +280,10 @@ func (driver *VPSReleaseDriver) CleanupReleases(ctx context.Context, sshConfig V
 		seen[id] = struct{}{}
 		releasePath := path.Join(releasesDir, id)
 		paths = append(paths, releasePath)
-		quoted := shellQuote(releasePath)
-		program += "target=" + quoted + "; [ \"$current\" != \"$target\" ] && [ \"$previous\" != \"$target\" ] || exit 2; " +
-			"if [ -e \"$target\" ] || [ -L \"$target\" ]; then [ -d \"$target\" ] && [ ! -L \"$target\" ] || exit 2; fi; "
+		program += "check_candidate " + shellQuote(id) + "; "
 	}
-	for _, releasePath := range paths {
-		quoted := shellQuote(releasePath)
-		program += "target=" + quoted + "; if [ -d \"$target\" ]; then rm -rf -- \"$target\"; fi; "
+	for index, releasePath := range paths {
+		program += "check_candidate " + shellQuote(releaseIDs[index]) + "; target=" + shellQuote(releasePath) + "; rm -rf -- \"$target\"; "
 	}
 	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
 }

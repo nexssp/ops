@@ -71,6 +71,8 @@ nexssops env undo --project ./path/to/project
 nexssops project --project ./path/to/native-project
 ```
 
+To avoid repeating `--project`, add `nexss.ops.config.yml` beside your project folder with `project_dir: ./path/to/project`. Project commands then use that selection from the workspace folder; a local `nexss.ops.yml` takes precedence and OPS does not search parent folders.
+
 The [project setup and adapter contract](docs/project-setup.md) documents the v1 `nexss.ops.yml` setup metadata, generic terminal flow, native secret-store boundary, adapter protocol, and optional native-menu launcher. The [shared VPS deployment guide](docs/vps-deployment.md) covers the built-in deploy adapter, environment-only update/undo, verified PostgreSQL backup, external public-root switching, code rollback, and example project manifests. KSeF continues to use its native operations menu. Boost uses its `nexss.ops.yml` manifest for shared release deployment; Boost-specific environment, database-provisioning/schema, and pricing procedures remain in Boost.
 
 `ops.development.setup` and `ops.development.start` are optional local commands in the same manifest. `nexssops dev setup` prepares dependencies and `nexssops dev` runs the start command from the project directory; neither contacts a deployment target.

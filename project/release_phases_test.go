@@ -80,6 +80,13 @@ func TestLatestBuiltReleaseUsesArtifactModificationTimeForCommitIDs(t *testing.T
 	if got != newerID {
 		t.Fatalf("LatestBuiltRelease() = %q, want most recently built commit ID %q", got, newerID)
 	}
+	listed, err := ListBuiltReleases(project)
+	if err != nil {
+		t.Fatalf("ListBuiltReleases() error = %v", err)
+	}
+	if len(listed) != 2 || listed[0].ID != newerID || listed[1].ID != olderID {
+		t.Fatalf("ListBuiltReleases() = %+v, want newest-first inventory", listed)
+	}
 }
 
 func TestUploadPrefixScriptVerifiesPartialContents(t *testing.T) {
