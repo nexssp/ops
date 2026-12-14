@@ -119,6 +119,40 @@ func TestValidateDeploymentExecutableArtifactPaths(t *testing.T) {
 	}
 }
 
+func TestDeploymentRootTemplateIsSafeAndUsesSupportedPlaceholders(t *testing.T) {
+	decoded, err := decodeManifest([]byte("project:\n  name: project-example\nops:\n  version: 1\n  adapter: vps\n  deployment:\n    root_template: /home/{username}/apps/{project}\n"))
+	if err != nil {
+		t.Fatalf("decodeManifest() with root_template error = %v", err)
+	}
+	if got := decoded.OPS.Deployment.RootTemplate; got != "/home/{username}/apps/{project}" {
+		t.Fatalf("decoded root template = %q", got)
+	}
+
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with root template error = %v", err)
+	}
+	resolved, err := resolveRemoteRootTemplate(manifest.OPS.Deployment.RootTemplate, "nexss-boost", manifest.Project.Name)
+	if err != nil {
+		t.Fatalf("resolveRemoteRootTemplate() error = %v", err)
+	}
+	if want := "/home/nexss-boost/apps/project-example"; resolved != want {
+		t.Fatalf("resolved root = %q, want %q", resolved, want)
+	}
+
+	for _, template := range []string{
+		"home/{username}/apps/{project}",
+		"/home/{username}/../apps/{project}",
+		"/home/{username}/apps/{unknown}",
+	} {
+		manifest.OPS.Deployment.RootTemplate = template
+		if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "root_template") {
+			t.Errorf("Validate() with root_template %q error = %v, want template validation error", template, err)
+		}
+	}
+}
+
 func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 	projectDir := t.TempDir()
 	outputPath := filepath.Join(projectDir, "build-env.txt")

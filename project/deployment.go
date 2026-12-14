@@ -32,12 +32,13 @@ var (
 )
 
 // DeploymentSpec describes portable release behavior. Server addresses,
-// usernames, remote paths, and credentials are deliberately resolved from a
-// private target profile outside the project repository.
+// usernames, concrete remote paths, and credentials are resolved from a private
+// target profile. RootTemplate is only a manifest-provided setup default.
 type DeploymentSpec struct {
 	Version                 int                       `yaml:"version" json:"version"`
 	Driver                  string                    `yaml:"driver" json:"driver"`
 	Profile                 string                    `yaml:"profile" json:"profile"`
+	RootTemplate            string                    `yaml:"root_template,omitempty" json:"root_template,omitempty"`
 	Artifact                ArtifactSpec              `yaml:"artifact" json:"artifact"`
 	Build                   []CommandSpec             `yaml:"build,omitempty" json:"build,omitempty"`
 	BuildEnvironmentValues  map[string]string         `yaml:"build_environment_values,omitempty" json:"build_environment_values,omitempty"`
@@ -308,6 +309,9 @@ func ValidateDeployment(manifest Manifest) error {
 	}
 	if !deploymentNamePattern.MatchString(deployment.Profile) {
 		return fmt.Errorf("ops.deployment.profile must be a lowercase profile identifier")
+	}
+	if _, err := resolveRemoteRootTemplate(deployment.RootTemplate, "ops-user", "ops-project"); err != nil {
+		return fmt.Errorf("ops.deployment.root_template: %w", err)
 	}
 	if err := validateProjectRelativePath(deployment.Artifact.Path, false); err != nil {
 		return fmt.Errorf("ops.deployment.artifact.path: %w", err)
@@ -766,4 +770,21 @@ func validateRemoteAbsolutePath(value string) error {
 		return fmt.Errorf("must be normalized and contain no traversal segments")
 	}
 	return nil
+}
+
+func resolveRemoteRootTemplate(template, username, projectName string) (string, error) {
+	if template == "" {
+		return "", nil
+	}
+	resolved := strings.NewReplacer(
+		"{username}", username,
+		"{project}", projectName,
+	).Replace(template)
+	if strings.ContainsAny(resolved, "{}") {
+		return "", fmt.Errorf("only {username} and {project} placeholders are supported")
+	}
+	if err := validateRemoteAbsolutePath(resolved); err != nil {
+		return "", fmt.Errorf("must resolve to a normalized absolute remote path")
+	}
+	return resolved, nil
 }

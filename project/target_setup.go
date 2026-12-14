@@ -120,7 +120,11 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		}
 	}
 	if binding.Root == "" {
-		if binding.Root, err = promptTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", true, ""); err != nil {
+		rootDefault, err := resolveRemoteRootTemplate(project.Manifest.OPS.Deployment.RootTemplate, profile.SSH.User, projectName)
+		if err != nil {
+			return fmt.Errorf("resolve remote release-root template: %w", err)
+		}
+		if binding.Root, err = promptTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", true, rootDefault); err != nil {
 			return targetPromptError(err)
 		}
 	}
@@ -346,10 +350,13 @@ func promptTargetValue(ui SetupUI, label, description string, required bool, def
 	}
 	value = strings.TrimSpace(value)
 	if value == "" {
+		if defaultValue != "" {
+			return defaultValue, nil
+		}
 		if required {
 			return "", fmt.Errorf("%s is required", label)
 		}
-		return defaultValue, nil
+		return "", nil
 	}
 	if hasControlCharacters(value) {
 		return "", fmt.Errorf("%s must not contain control characters", label)

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,36 @@ func TestPathsOnDifferentVolumes(t *testing.T) {
 	}
 	if pathsOnDifferentVolumes(`D:\Desktop\project`, `d:\private\targets.yml`) {
 		t.Fatal("paths on the same drive should not be treated as different volumes")
+	}
+}
+
+func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static"}
+	manifest.OPS.Deployment.Environment = nil
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Setup.Settings = nil
+	project := testProjectContext(t, manifest)
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	ui := &fakeSetupUI{
+		interactive: true,
+		prompts:     []string{"vps.example.test", "nexss-boost", "", "", "", "", "https://boost.example.test"},
+		confirms:    []bool{true},
+	}
+
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	profiles, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	got := profiles.Profiles["production"].Projects[project.Manifest.Project.Name].Root
+	if want := "/home/nexss-boost/apps/project-example"; got != want {
+		t.Fatalf("saved release root = %q, want %q", got, want)
 	}
 }
 

@@ -1,6 +1,6 @@
 # Shared VPS deployment
 
-OPS provides a reusable `vps` adapter for projects that opt into its manifest-driven release workflow. `nexss.ops.yml` declares build, runtime, health, environment, backup, and hook behavior. Remote driver commands target Linux VPSes with `sh`, GNU core utilities, and `base64 -d`; systemd runtimes require the corresponding systemd service manager. SSH routing, remote paths, service names, Redis endpoints, and environment-file paths live in a private target profile outside the repository; secrets live in the platform-native secret store.
+OPS provides a reusable `vps` adapter for projects that opt into its manifest-driven release workflow. `nexss.ops.yml` declares build, runtime, health, environment, backup, and hook behavior. Remote driver commands target Linux VPSes with `sh`, GNU core utilities, and `base64 -d`; systemd runtimes require the corresponding systemd service manager. SSH routing, concrete remote paths, service names, Redis endpoints, and environment-file paths live in a private target profile outside the repository; an optional manifest root template can provide the target setup's release-root default. Secrets live in the platform-native secret store.
 
 The driver assumes the VPS is already provisioned. It does not install PostgreSQL, Redis, nginx, PHP-FPM, systemd units, or OpenObserve. The SSH account needs write access to the declared release and backup locations and strict host-key trust. System-level services require non-interactive permission to restart only the declared unit; user-level services run as the SSH account through its existing systemd user manager.
 
@@ -32,7 +32,7 @@ Target setup stores operator-specific configuration under the OS user config dir
 
 ## Target profile
 
-Set up a profile once, then add a binding for each project. Keep these values out of `nexss.ops.yml` and tracked examples:
+Set up a profile once, then add a binding for each project. Keep SSH connection details and concrete remote paths out of `nexss.ops.yml` and tracked examples. A manifest may declare an optional non-secret `ops.deployment.root_template` for setup; its resolved value is saved only in the private profile:
 
 - SSH host, account, port, and optional identity/known-hosts file.
 - Per-project release root, optional external `public_root`, existing systemd unit when needed, external environment-file path and permissions, health-check origin, and optional backup root.
@@ -47,6 +47,7 @@ Each SSH invocation also has a hard 30-minute process deadline; a shorter caller
 `ops.adapter` is `vps`, and `ops.deployment` uses schema version `1`. The manifest can declare:
 
 - An artifact directory, optional project-relative exclusions, and an `executable_files` list for files that must retain mode `0755` when packaging on platforms such as Windows. Local build commands are argument arrays (no shell interpretation). Artifacts reject symlinks and special files and are size/count limited.
+- An optional `root_template` for target setup. `{username}` expands to the configured SSH account and `{project}` to `project.name`; the resolved path is shown as an editable default and stored only in the private target profile.
 - `runtime.kind: systemd` for a declared existing service, or `runtime.kind: static` when a preconfigured web server serves the `current` release pointer without a shared-service restart. Static deployments do not restart a service during activation, rollback, or environment-only update/undo. Systemd uses the existing system-level default; set `runtime.systemd_scope: user` to operate the SSH account's existing `systemctl --user` manager without `sudo`.
 - `runtime.public_directory` to expose a project-relative directory through the target profile's private `public_root`. OPS atomically switches that external document-root path to `current/<public_directory>` during activation and selected-release rollback. When the existing public path is a real directory, the first switch preserves it at `<public_root>.nexss-ops-backup`; an existing backup, unsafe path, or redirection stops the operation without replacing the destination.
 - An optional `runtime.environment_file_link` to link a private external environment file into a release.
