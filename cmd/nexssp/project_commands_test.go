@@ -101,6 +101,60 @@ func TestRootCommandHelpShowsUsage(t *testing.T) {
 	}
 }
 
+func TestDatabaseHelpDoesNotAdvertiseProjectOption(t *testing.T) {
+	output := captureProviderCommandOutput(t, func() error {
+		return handleProjectDatabase([]string{"--help"})
+	})
+	if strings.Contains(output, "--project") {
+		t.Fatalf("database help advertises unsupported --project option: %q", output)
+	}
+
+	rootHelp := captureProviderCommandOutput(t, func() error {
+		printHelp()
+		return nil
+	})
+	if strings.Contains(rootHelp, "nexssp db <init|update|provision> [--project") {
+		t.Fatalf("root help advertises unsupported db --project option")
+	}
+}
+
+func TestUIScaffoldHelpDoesNotCreateScaffold(t *testing.T) {
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDir := t.TempDir()
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(originalDir); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
+
+	output := captureProviderCommandOutput(t, func() error {
+		handleUIScaffold([]string{"--help"})
+		return nil
+	})
+	if !strings.Contains(output, "Usage: nexssp ui:init") {
+		t.Fatalf("ui:init help output = %q, want usage", output)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, "ui")); !os.IsNotExist(err) {
+		t.Fatalf("ui:init --help created a scaffold or returned unexpected stat error: %v", err)
+	}
+}
+
+func TestRollbackHelpDescribesRetainedReleaseSelection(t *testing.T) {
+	output := captureProviderCommandOutput(t, func() error {
+		printProjectCommandHelp("rollback")
+		return nil
+	})
+	if !strings.Contains(output, "Choose an installed inactive retained code release") {
+		t.Fatalf("rollback help = %q, want retained-release selection guidance", output)
+	}
+}
+
 func TestUnimplementedAcceptanceVerbsAreReportedExplicitly(t *testing.T) {
 	tests := []struct {
 		name string
@@ -215,7 +269,7 @@ ops:
   native_menu:
     run: ["powershell.exe", "-File", "ops.ps1"]
 `
-	if err := os.WriteFile(filepath.Join(projectDir, "_nexss.yml"), []byte(manifest), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, project.ManifestFileName), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

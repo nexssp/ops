@@ -91,6 +91,7 @@ type RuntimeSpec struct {
 	Kind                string `yaml:"kind" json:"kind"`                                       // systemd or static
 	SystemdScope        string `yaml:"systemd_scope,omitempty" json:"systemd_scope,omitempty"` // system or user; empty keeps the system default
 	EnvironmentFileLink string `yaml:"environment_file_link,omitempty" json:"environment_file_link,omitempty"`
+	PublicDirectory     string `yaml:"public_directory,omitempty" json:"public_directory,omitempty"`
 }
 
 // EnvironmentBinding maps a project setup setting into the external runtime
@@ -181,6 +182,7 @@ type VPSSSHConfig struct {
 // bindings. These values belong only in the private target profile.
 type VPSProjectTarget struct {
 	Root                 string `yaml:"root" json:"root"`
+	PublicRoot           string `yaml:"public_root,omitempty" json:"public_root,omitempty"`
 	BackupRoot           string `yaml:"backup_root,omitempty" json:"backup_root,omitempty"`
 	LocalBackupDirectory string `yaml:"local_backup_directory,omitempty" json:"local_backup_directory,omitempty"`
 	Service              string `yaml:"service,omitempty" json:"service,omitempty"`
@@ -393,6 +395,11 @@ func ValidateDeployment(manifest Manifest) error {
 			return fmt.Errorf("ops.deployment.runtime.environment_file_link: %w", err)
 		}
 	}
+	if deployment.Runtime.PublicDirectory != "" {
+		if err := validateProjectRelativePath(deployment.Runtime.PublicDirectory, false); err != nil {
+			return fmt.Errorf("ops.deployment.runtime.public_directory: %w", err)
+		}
+	}
 	if deployment.Health.Kind != "liveness" && deployment.Health.Kind != "readiness" {
 		return fmt.Errorf("ops.deployment.health.kind must be liveness or readiness")
 	}
@@ -416,6 +423,9 @@ func ValidateDeployment(manifest Manifest) error {
 	for _, binding := range deployment.Environment {
 		if !environmentNamePattern.MatchString(binding.Name) {
 			return fmt.Errorf("invalid environment variable name %q", binding.Name)
+		}
+		if isSetupOnlySecretSetting(manifest, binding.Setting) {
+			return fmt.Errorf("setup-only secret setting %q must not be bound to the runtime environment", binding.Setting)
 		}
 		if _, exists := bindings[binding.Name]; exists {
 			return fmt.Errorf("duplicate environment variable binding %q", binding.Name)
@@ -526,8 +536,27 @@ func hasConfiguredBackup(deployment *DeploymentSpec) bool {
 }
 
 func hasRuntimeEnvironment(deployment *DeploymentSpec) bool {
-	return deployment != nil && deployment.Runtime.Kind == "systemd" &&
+	return deployment != nil &&
 		(len(deployment.Environment) > 0 || len(deployment.EnvironmentValues) > 0 || deployment.RedisACL != nil || deployment.Runtime.EnvironmentFileLink != "" || deployment.Observability.Provider == "openobserve")
+}
+
+func publicRootPaths(runtime RuntimeSpec, binding VPSProjectTarget) (publicRoot, target, backup string, err error) {
+	if runtime.PublicDirectory == "" {
+		if binding.PublicRoot != "" {
+			return "", "", "", fmt.Errorf("target profile configures public_root but the manifest has no runtime.public_directory")
+		}
+		return "", "", "", nil
+	}
+	if binding.PublicRoot == "" {
+		return "", "", "", fmt.Errorf("target profile must configure public_root for the declared runtime.public_directory")
+	}
+	if err := validateRemoteAbsolutePath(binding.PublicRoot); err != nil {
+		return "", "", "", fmt.Errorf("target profile public_root must be an absolute remote path")
+	}
+	publicRoot = path.Clean(binding.PublicRoot)
+	target = path.Join(binding.Root, "current", filepath.ToSlash(runtime.PublicDirectory))
+	backup = publicRoot + ".nexss-ops-backup"
+	return publicRoot, target, backup, nil
 }
 
 // ValidateTargetProfiles checks the private target-profile schema without
@@ -618,6 +647,22 @@ func (config VPSSSHConfig) Validate() error {
 func (binding VPSProjectTarget) Validate() error {
 	if err := validateRemoteAbsolutePath(binding.Root); err != nil {
 		return fmt.Errorf("release root must be an absolute remote path")
+	}
+	if binding.PublicRoot != "" {
+		if err := validateRemoteAbsolutePath(binding.PublicRoot); err != nil {
+			return fmt.Errorf("public_root must be an absolute remote path")
+		}
+		for _, privatePath := range []string{binding.Root, binding.BackupRoot, binding.EnvironmentFile} {
+			if privatePath != "" && remotePathTreesOverlap(binding.PublicRoot, privatePath) {
+				return fmt.Errorf("public_root must not overlap the private release, backup, or environment paths")
+			}
+		}
+		backupPath := binding.PublicRoot + ".nexss-ops-backup"
+		for _, privatePath := range []string{binding.Root, binding.BackupRoot, binding.EnvironmentFile} {
+			if privatePath != "" && remotePathTreesOverlap(backupPath, privatePath) {
+				return fmt.Errorf("public_root backup path must not overlap private release, backup, or environment paths")
+			}
+		}
 	}
 	if binding.LocalBackupDirectory != "" && (hasControlCharacters(binding.LocalBackupDirectory) || !filepath.IsAbs(binding.LocalBackupDirectory)) {
 		return fmt.Errorf("local_backup_directory must be an absolute local path without control characters")

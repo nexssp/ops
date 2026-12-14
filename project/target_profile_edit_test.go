@@ -66,7 +66,7 @@ func TestEditSavedTargetProfilePersistsLocalBackupDirectory(t *testing.T) {
 		Projects: map[string]VPSProjectTarget{manifest.Project.Name: binding},
 	}
 	destination := filepath.Join(t.TempDir(), "postgres-snapshots")
-	ui := &fakeSetupUI{interactive: true, prompts: []string{"", "", "", "", "", "", "", destination, "", ""}}
+	ui := &fakeSetupUI{interactive: true, prompts: []string{"", "", "", "", "", "", "", destination, "", "", ""}}
 	updatedProfile, updatedBinding, err := editSavedTargetProfile(ui, project, profile, binding)
 	if err != nil {
 		t.Fatalf("editSavedTargetProfile() error = %v", err)

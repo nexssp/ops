@@ -141,6 +141,11 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		}
 	}
 	deployment := project.Manifest.OPS.Deployment
+	if deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
+		if binding.PublicRoot, err = promptTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.", true, ""); err != nil {
+			return targetPromptError(err)
+		}
+	}
 	if binding.EnvironmentFile == "" && (len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != "") {
 		if binding.EnvironmentFile, err = promptTargetValue(ui, "Environment file", "Absolute external path outside the repository; default mode is 0600.", true, ""); err != nil {
 			return targetPromptError(err)

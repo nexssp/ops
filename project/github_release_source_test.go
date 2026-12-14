@@ -62,8 +62,17 @@ func TestValidateGitHubReleaseSourceRequiresNativeSecretAndRejectsEnvironmentBin
 
 	manifest = githubReleaseTestManifest()
 	manifest.OPS.Deployment.EnvironmentFromSettings = true
-	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "runtime environment") {
-		t.Fatalf("Validate(bulk runtime binding) error = %v, want token isolation rejection", err)
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate(bulk runtime inference) error = %v, want setup-only token omitted", err)
+	}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest(bulk runtime inference) error = %v", err)
+	}
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		if binding.Setting == "GH_RELEASE_TOKEN" {
+			t.Fatal("GitHub Release access token was inferred into the runtime environment")
+		}
 	}
 }
 

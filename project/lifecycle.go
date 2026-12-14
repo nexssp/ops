@@ -61,7 +61,7 @@ func RunRollback(ctx context.Context, project ProjectContext, client AdapterClie
 }
 
 // RunEnvironmentUpdate applies the configured environment to the external
-// runtime file, then restarts and health-checks the existing runtime only.
+// runtime file, then restarts systemd runtimes and health-checks the endpoint.
 func RunEnvironmentUpdate(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) error {
 	if err := validateRunInputs(project, client, ui); err != nil {
 		return err
@@ -78,7 +78,11 @@ func RunEnvironmentUpdate(ctx context.Context, project ProjectContext, client Ad
 		ui.Warn("Environment was not changed because required settings are not ready.")
 		return ErrReadinessBlocked
 	}
-	confirmed, err := ui.Confirm("Apply the configured values to the external runtime environment file and restart the existing runtime? This will not build or switch code.")
+	confirmation := "Apply the configured values to the external runtime environment file and restart the existing runtime? This will not build or switch code."
+	if project.Manifest.OPS.Deployment != nil && project.Manifest.OPS.Deployment.Runtime.Kind == "static" {
+		confirmation = "Apply the configured values to the external runtime environment file and health-check the site? A static runtime is not restarted; code will not be built or switched."
+	}
+	confirmed, err := ui.Confirm(confirmation)
 	if errors.Is(err, io.EOF) || !confirmed && err == nil {
 		return nil
 	}
@@ -93,7 +97,7 @@ func RunEnvironmentUpdate(ctx context.Context, project ProjectContext, client Ad
 }
 
 // RunEnvironmentUndo restores the one-step runtime environment snapshot without
-// changing the active code release.
+// changing the active code release; static runtimes are not restarted.
 func RunEnvironmentUndo(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) error {
 	if err := validateRunInputs(project, client, ui); err != nil {
 		return err
@@ -101,7 +105,11 @@ func RunEnvironmentUndo(ctx context.Context, project ProjectContext, client Adap
 	if project.Manifest.OPS.Deployment != nil && !hasRuntimeEnvironment(project.Manifest.OPS.Deployment) {
 		return fmt.Errorf("this deployment has no external systemd runtime environment to undo")
 	}
-	confirmed, err := ui.Confirm("Restore the previous external runtime environment file and restart the existing runtime? This will not change code.")
+	confirmation := "Restore the previous external runtime environment file and restart the existing runtime? This will not change code."
+	if project.Manifest.OPS.Deployment != nil && project.Manifest.OPS.Deployment.Runtime.Kind == "static" {
+		confirmation = "Restore the previous external runtime environment file and health-check the site? A static runtime is not restarted, and code will not change."
+	}
+	confirmed, err := ui.Confirm(confirmation)
 	if errors.Is(err, io.EOF) || !confirmed && err == nil {
 		return nil
 	}

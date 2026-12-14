@@ -22,15 +22,12 @@ ops:
       - id: REDIS_ADMIN
         label: Redis provisioning credential
         description: Target administrator credential used only to provision the project's restricted Redis ACL account.
-        type: string
-        required: true
         secret: true
         provider: redis
       - id: AUTH_PUBLIC_ORIGIN
         label: Public UI and API origin
         description: Exact HTTPS origin serving both the UI and the Auth API.
         type: url
-        required: true
       - id: AUTH_TURNSTILE_ENABLED
         label: Turnstile protection
         description: API runtime variable AUTH_TURNSTILE_ENABLED; defaults to true and also controls the UI's PUBLIC_TURNSTILE_ENABLED build variable. Set false only when intentionally disabling the challenge.
@@ -40,7 +37,6 @@ ops:
       - id: AUTH_TURNSTILE_HOSTNAME
         label: Turnstile hostname
         description: Hostname authorized for the server-side Turnstile verification; required only while enabled.
-        type: string
         required: false
         provider: turnstile
         required_when:
@@ -49,26 +45,19 @@ ops:
       - id: AUTH_MFA_PEPPER
         label: MFA pepper
         description: At least 32 random bytes, stable across replicas and restarts.
-        type: string
-        required: true
         secret: true
       - id: AUTH_RATE_LIMIT_HMAC_KEY
         label: Rate-limit HMAC key
         description: At least 32 random bytes, stable across replicas and restarts.
-        type: string
-        required: true
         secret: true
       - id: AUTH_SMTP_FROM
         label: SMTP sender address
         type: email
-        required: true
         provider: smtp
 
       - id: AUTH_SMTP_TLS_MODE
         label: SMTP TLS mode
         description: Use starttls or implicit.
-        type: string
-        required: true
         provider: smtp
 
   development:
@@ -138,7 +127,6 @@ ops:
     observability:
       provider: openobserve
       auth_secret_setting: OTEL_AUTH
-      service_name: nflow-backend-api
       best_effort: true
     redis_acl:
       username: nflow_backend_demo

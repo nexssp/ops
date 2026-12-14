@@ -344,6 +344,9 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 				if manifest.OPS.Deployment == nil {
 					continue
 				}
+				if isSetupOnlySecretSetting(manifest, settingID) {
+					continue
+				}
 				if _, exists := bindingSettings[setting.ID]; exists {
 					continue
 				}
@@ -377,6 +380,46 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 		setup.Settings[index] = setting
 	}
 	return manifest, nil
+}
+
+func isObservabilityAuthSetting(manifest Manifest, settingID string) bool {
+	if settingID == "" {
+		return false
+	}
+	if manifest.OPS.Deployment != nil && manifest.OPS.Deployment.Observability.AuthSecretSetting == settingID {
+		return true
+	}
+	if settingID != "OTEL_AUTH" {
+		return false
+	}
+	for _, provider := range manifest.OPS.Setup.Providers {
+		if provider.Category != "observability" {
+			continue
+		}
+		for _, setting := range manifest.OPS.Setup.Settings {
+			if setting.ID == settingID && setting.Provider == provider.ID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSetupOnlySecretSetting(manifest Manifest, settingID string) bool {
+	if settingID == "" {
+		return false
+	}
+	if isObservabilityAuthSetting(manifest, settingID) {
+		return true
+	}
+	deployment := manifest.OPS.Deployment
+	if deployment == nil {
+		return false
+	}
+	if deployment.RedisACL != nil && deployment.RedisACL.AdminSecretSetting == settingID {
+		return true
+	}
+	return deployment.Artifact.GitHubRelease != nil && deployment.Artifact.GitHubRelease.TokenSetting == settingID
 }
 
 func catalogInstance(catalogID string, definition catalogProviderDefinition, total, occurrence int) (string, string, string, error) {

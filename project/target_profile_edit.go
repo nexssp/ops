@@ -48,6 +48,11 @@ func editSavedTargetProfile(ui SetupUI, project ProjectContext, profile VPSProfi
 			return profile, binding, err
 		}
 	}
+	publicRootRequired := project.Manifest.OPS.Deployment.Runtime.PublicDirectory != ""
+	binding.PublicRoot, err = promptEditableTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.", binding.PublicRoot, publicRootRequired)
+	if err != nil {
+		return profile, binding, err
+	}
 	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" {
 		binding.Service, err = promptEditableTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation.", binding.Service, true)
 		if err != nil {

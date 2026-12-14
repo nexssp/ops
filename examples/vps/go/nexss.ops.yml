@@ -16,8 +16,6 @@ ops:
       - id: REDIS_ADMIN
         label: Redis provisioning credential
         description: Target administrator credential used only to provision this project's ACL account.
-        type: string
-        required: true
         secret: true
         provider: redis
 
@@ -48,7 +46,6 @@ ops:
     observability:
       provider: openobserve
       auth_secret_setting: OTEL_AUTH
-      service_name: go-app-example
       best_effort: true
     redis_acl:
       username: go-app-example

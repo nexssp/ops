@@ -98,6 +98,11 @@ func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
 
 func TestValidateDeploymentExecutableArtifactPaths(t *testing.T) {
 	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Runtime.PublicDirectory = "../public"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "public_directory") {
+		t.Fatalf("Validate() error = %v, want unsafe public directory rejection", err)
+	}
+	manifest = deploymentTestManifest()
 	manifest.OPS.Deployment.Artifact.ExecutableFiles = []string{"bin/app"}
 	if err := Validate(manifest); err != nil {
 		t.Fatalf("Validate() with executable artifact path error = %v", err)
@@ -213,6 +218,24 @@ func TestTargetProfileBackupRootMayBeInsideAppRootOutsideLiveReleasePaths(t *tes
 		binding.BackupRoot = backupRoot
 		if err := binding.Validate(); err == nil {
 			t.Errorf("Validate(backup_root=%q) error = nil, want overlap with live release paths rejected", backupRoot)
+		}
+	}
+}
+
+func TestTargetProfilePublicRootMustStayOutsidePrivateDeploymentPaths(t *testing.T) {
+	binding := VPSProjectTarget{
+		Root:            "/srv/apps/example",
+		BackupRoot:      "/srv/apps/example/backups/postgres",
+		EnvironmentFile: "/srv/apps/example/shared/.env",
+		PublicRoot:      "/srv/htdocs/example",
+	}
+	if err := binding.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v, want separated public root accepted", err)
+	}
+	for _, candidate := range []string{"/srv/apps", "/srv/apps/example/public", "/srv/apps/example/backups", "/srv/apps/example/shared"} {
+		binding.PublicRoot = candidate
+		if err := binding.Validate(); err == nil || !strings.Contains(err.Error(), "public_root") {
+			t.Errorf("Validate(public_root=%q) error = %v, want private-path overlap rejected", candidate, err)
 		}
 	}
 }
@@ -450,6 +473,7 @@ func TestRuntimeValuesIncludeTrackedValuesAndSkipMissingOptionalBindings(t *test
 func TestRuntimeValuesConfigureNexssOTLPAndStandardOpenTelemetry(t *testing.T) {
 	manifest := deploymentTestManifest()
 	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment, EnvironmentBinding{Name: "OTEL_AUTH", Setting: "OTEL_AUTH"})
 	projectStore := newMemorySecretStore()
 	projectStore.values["DATABASE_URL"] = "postgres://example.invalid/db"
 	targetStore := newMemorySecretStore()
@@ -478,6 +502,9 @@ func TestRuntimeValuesConfigureNexssOTLPAndStandardOpenTelemetry(t *testing.T) {
 		if values[name] != want {
 			t.Errorf("runtime value %s = %q, want %q", name, values[name], want)
 		}
+	}
+	if _, found := values["OTEL_AUTH"]; found {
+		t.Fatal("raw OpenObserve auth secret leaked into the runtime environment")
 	}
 }
 
@@ -999,6 +1026,69 @@ func TestRecoveryFailureIsReturnedToTheCaller(t *testing.T) {
 	adapterErr, ok := err.(AdapterError)
 	if !ok || adapterErr.Code != "recovery_failed" {
 		t.Fatalf("recoverRuntime() error = %v, want recovery_failed", err)
+	}
+}
+
+func TestRecoverRuntimeRestoresPublicRootBeforeHealthCheck(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "apps", "example")
+	currentPath := filepath.Join(root, "current")
+	activeRelease := filepath.Join(root, "releases", "new")
+	if err := os.MkdirAll(filepath.Join(activeRelease, "public"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(activeRelease, currentPath); err != nil {
+		t.Fatal(err)
+	}
+	publicParent := filepath.Join(base, "htdocs")
+	publicRoot := filepath.Join(publicParent, "public")
+	backup := publicRoot + ".nexss-ops-backup"
+	if err := os.MkdirAll(backup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "legacy.html"), []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "current", "public"), publicRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	var probeSawRestoredRoot bool
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		info, statErr := os.Lstat(publicRoot)
+		contents, readErr := os.ReadFile(filepath.Join(publicRoot, "legacy.html"))
+		probeSawRestoredRoot = statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && readErr == nil && string(contents) == "legacy"
+		if !probeSawRestoredRoot {
+			http.Error(writer, "public root has not been restored", http.StatusServiceUnavailable)
+			return
+		}
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t), HTTPClient: server.Client(), HealthAttempts: 1}
+	pointerRestored, err := driver.recoverRuntime(
+		context.Background(),
+		VPSSSHConfig{Host: "localhost", User: "tester", Port: 22},
+		RuntimeSpec{Kind: "static", PublicDirectory: "public"},
+		HealthCheckSpec{Path: "/health", TimeoutSeconds: 2},
+		VPSProjectTarget{Root: root, PublicRoot: publicRoot, HealthBaseURL: server.URL},
+		currentPath,
+		"",
+		"",
+		false,
+	)
+	if err != nil || !pointerRestored {
+		t.Fatalf("recoverRuntime() = (%t, %v), want restored pointer state and successful recovery", pointerRestored, err)
+	}
+	if !probeSawRestoredRoot {
+		t.Fatal("recovery health check ran before the original public root was restored")
+	}
+	if _, err := os.Lstat(currentPath); !os.IsNotExist(err) {
+		t.Fatalf("initial-deployment current pointer remains after recovery: %v", err)
+	}
+	if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+		t.Fatalf("public-root preservation backup remains after recovery: %v", err)
 	}
 }
 

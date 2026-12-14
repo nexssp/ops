@@ -17,7 +17,7 @@ import (
 
 const (
 	// ManifestFileName is the canonical project manifest used by nexssp setup and deploy.
-	ManifestFileName = "_nexss.yml"
+	ManifestFileName = "nexss.ops.yml"
 
 	// ManifestVersion is the current version of the OPS project-setup contract.
 	ManifestVersion = 1
@@ -38,9 +38,8 @@ const (
 	SettingBoolean SettingType = "boolean"
 )
 
-// Manifest contains the portion of _nexss.yml owned by the OPS setup contract.
-// Other existing workspace sections, such as sdk and deploy, are intentionally
-// left to their current consumers.
+// Manifest is the complete OPS project manifest. Nexss Programmer configuration
+// remains in its separate _nexss.yml file.
 type Manifest struct {
 	Project ProjectMetadata `yaml:"project" json:"project"`
 	OPS     OPSMetadata     `yaml:"ops" json:"ops"`
@@ -216,6 +215,20 @@ func decodeManifest(data []byte) (Manifest, error) {
 	}
 
 	root := document.Content[0]
+	seenTopLevel := make(map[string]struct{}, 2)
+	for index := 0; index+1 < len(root.Content); index += 2 {
+		key := root.Content[index]
+		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+			return Manifest{}, fmt.Errorf("manifest top-level keys must be strings")
+		}
+		if _, exists := seenTopLevel[key.Value]; exists {
+			return Manifest{}, fmt.Errorf("duplicate top-level manifest field %q", key.Value)
+		}
+		seenTopLevel[key.Value] = struct{}{}
+		if key.Value != "project" && key.Value != "ops" {
+			return Manifest{}, fmt.Errorf("unknown top-level manifest field %q; only project and ops are supported", key.Value)
+		}
+	}
 	projectNode, hasProject := mappingValue(root, "project")
 	opsNode, hasOPS := mappingValue(root, "ops")
 	if !hasProject {
@@ -226,7 +239,13 @@ func decodeManifest(data []byte) (Manifest, error) {
 	}
 
 	var manifest Manifest
-	if err := projectNode.Decode(&manifest.Project); err != nil {
+	projectYAML, err := yaml.Marshal(projectNode)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("encode project section: %w", err)
+	}
+	projectDecoder := yaml.NewDecoder(bytes.NewReader(projectYAML))
+	projectDecoder.KnownFields(true)
+	if err := projectDecoder.Decode(&manifest.Project); err != nil {
 		return Manifest{}, fmt.Errorf("decode project section: %w", err)
 	}
 	opsYAML, err := yaml.Marshal(opsNode)
@@ -365,6 +384,9 @@ func normalizeEnvironmentFromSettings(manifest Manifest) (Manifest, error) {
 	bindings := make([]EnvironmentBinding, 0, len(deployment.Environment)+len(manifest.OPS.Setup.Settings))
 	bindingSettings := make(map[string]struct{}, len(deployment.Environment)+len(manifest.OPS.Setup.Settings))
 	for _, binding := range deployment.Environment {
+		if isSetupOnlySecretSetting(manifest, binding.Setting) {
+			return Manifest{}, fmt.Errorf("setup-only secret setting %q must not be bound to the runtime environment", binding.Setting)
+		}
 		if _, skip := excluded[binding.Setting]; skip {
 			continue
 		}
@@ -372,6 +394,9 @@ func normalizeEnvironmentFromSettings(manifest Manifest) (Manifest, error) {
 		bindingSettings[binding.Setting] = struct{}{}
 	}
 	for _, setting := range manifest.OPS.Setup.Settings {
+		if isSetupOnlySecretSetting(manifest, setting.ID) {
+			continue
+		}
 		if _, skip := excluded[setting.ID]; skip {
 			continue
 		}
@@ -386,8 +411,8 @@ func normalizeEnvironmentFromSettings(manifest Manifest) (Manifest, error) {
 	return manifest, nil
 }
 
-// Validate checks the versioned OPS section without rejecting unrelated
-// sections in the existing workspace manifest.
+// Validate checks the versioned OPS metadata and its cross-references. Manifest
+// decoding accepts only the project and ops top-level sections.
 func Validate(manifest Manifest) error {
 	var err error
 	manifest, err = normalizeManifest(manifest)

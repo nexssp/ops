@@ -42,6 +42,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 	for id, category := range map[string]string{
 		"resend": "email", "smtp": "email", "turnstile": "security", "openobserve": "observability", "redis": "cache",
+		"google": "login", "github": "login", "facebook": "login", "apple": "login", "stripe": "payments", "paypal": "payments",
 	} {
 		if providers[id].Category != category {
 			t.Errorf("provider %q category = %q, want %q", id, providers[id].Category, category)
@@ -53,8 +54,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		}
 	}
 
-	if len(normalized.OPS.Setup.Settings) != 50 {
-		t.Fatalf("generated setting count = %d, want 50", len(normalized.OPS.Setup.Settings))
+	if len(normalized.OPS.Setup.Settings) != 51 {
+		t.Fatalf("generated setting count = %d, want 51", len(normalized.OPS.Setup.Settings))
 	}
 	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
 	for _, setting := range normalized.OPS.Setup.Settings {
@@ -63,7 +64,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	for _, id := range []string{
 		"DATABASE_URL", "DB_MAX_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME",
 		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
-		"FACEBOOK_CLIENT_ID", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64",
+		"FACEBOOK_CLIENT_ID", "FACEBOOK_CLIENT_SECRET", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64",
 		"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_WEBHOOK_ID",
 		"OLLAMA_CLOUD_API_KEY", "OLLAMA_CLOUD_MODEL", "OLLAMA_LOCAL_BASE_URL", "OLLAMA_LOCAL_MODEL",
 		"DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL",
@@ -93,7 +94,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		"GEMINI_API_KEY": true, "OPENAI_COMPATIBLE_1_API_KEY": true, "OPENAI_COMPATIBLE_2_API_KEY": true,
 		"RESEND_API_KEY": true, "SMTP_USER": true, "SMTP_PASS": true, "TURNSTILE_SECRET_KEY": true,
 		"S3_ACCESS_KEY": true, "S3_SECRET_KEY": true, "OTEL_AUTH": true,
-		"FACEBOOK_CLIENT_ID": false, "OPENAI_COMPATIBLE_1_BASE_URL": false, "OPENAI_COMPATIBLE_2_BASE_URL": false,
+		"FACEBOOK_CLIENT_ID": false, "FACEBOOK_CLIENT_SECRET": true,
+		"OPENAI_COMPATIBLE_1_BASE_URL": false, "OPENAI_COMPATIBLE_2_BASE_URL": false,
 	} {
 		if got := settings[id].Secret; got != wantSecret {
 			t.Errorf("setting %q Secret = %t, want %t", id, got, wantSecret)
@@ -116,11 +118,14 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
 	}
 	if len(normalized.OPS.Deployment.Environment) != 51 {
-		t.Fatalf("runtime binding count = %d, want BASE_URL plus 50 generated bindings", len(normalized.OPS.Deployment.Environment))
+		t.Fatalf("runtime binding count = %d, want BASE_URL plus 50 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
 	}
 	for _, binding := range normalized.OPS.Deployment.Environment {
 		if binding.Name != binding.Setting {
 			t.Errorf("runtime binding = %+v, want identical name and setting", binding)
+		}
+		if binding.Setting == "OTEL_AUTH" {
+			t.Fatal("OpenObserve auth setting was bound to the application runtime environment")
 		}
 	}
 
@@ -130,6 +135,76 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 	if !reflect.DeepEqual(again, normalized) {
 		t.Fatal("normalization is not idempotent")
+	}
+}
+
+func TestOpenObserveAuthSettingIsExcludedFromInferenceAndExplicitBindings(t *testing.T) {
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "openobserve-auth"},
+		OPS: OPSMetadata{
+			Version: ManifestVersion,
+			Adapter: "vps",
+			Setup:   SetupSpec{Catalog: ProviderCatalogSpec{"observability": {"openobserve"}}},
+			Deployment: &DeploymentSpec{
+				Version:                 DeploymentSchemaVersion,
+				Driver:                  "vps",
+				Profile:                 "production",
+				EnvironmentFromSettings: true,
+				Observability:           OpenObserveSpec{Provider: "openobserve", AuthSecretSetting: "OTEL_AUTH", BestEffort: true},
+			},
+		},
+	}
+
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		if binding.Setting == "OTEL_AUTH" {
+			t.Fatal("inferred OpenObserve auth setting was exposed to the runtime")
+		}
+	}
+
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "OTEL_AUTH", Setting: "OTEL_AUTH"}}
+	if _, err := normalizeManifest(manifest); err == nil || !strings.Contains(err.Error(), "must not be bound to the runtime environment") {
+		t.Fatalf("normalizeManifest(explicit OTEL_AUTH) error = %v, want unsafe binding rejected", err)
+	}
+}
+
+func TestEnvironmentInferenceExcludesOPSControlSecrets(t *testing.T) {
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "control-secrets"},
+		OPS: OPSMetadata{
+			Setup: SetupSpec{Settings: []Setting{
+				{ID: "REDIS_ADMIN", Secret: true},
+				{ID: "GITHUB_RELEASE_TOKEN", Secret: true},
+				{ID: "APP_SECRET", Secret: true},
+			}},
+			Deployment: &DeploymentSpec{
+				EnvironmentFromSettings: true,
+				Artifact:                ArtifactSpec{GitHubRelease: &GitHubReleaseSourceSpec{TokenSetting: "GITHUB_RELEASE_TOKEN"}},
+				RedisACL:                &RedisACLSpec{AdminSecretSetting: "REDIS_ADMIN"},
+			},
+		},
+	}
+
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	got := make(map[string]bool, len(normalized.OPS.Deployment.Environment))
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		got[binding.Setting] = true
+	}
+	if !reflect.DeepEqual(got, map[string]bool{"APP_SECRET": true}) {
+		t.Fatalf("inferred bindings = %#v, want only app secret", got)
+	}
+
+	for _, settingID := range []string{"REDIS_ADMIN", "GITHUB_RELEASE_TOKEN"} {
+		manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: settingID, Setting: settingID}}
+		if _, err := normalizeManifest(manifest); err == nil || !strings.Contains(err.Error(), "must not be bound to the runtime environment") {
+			t.Errorf("normalizeManifest(%s) error = %v, want setup-only secret rejected", settingID, err)
+		}
 	}
 }
 

@@ -144,6 +144,13 @@ func handleFlow(args []string) {
 }
 
 func handleUIScaffold(args []string) {
+	for _, argument := range args {
+		if argument == "--help" || argument == "-h" {
+			fmt.Print("Usage: nexssp ui:init [--force] [SDK/API generation flags]\n")
+			return
+		}
+	}
+
 	force := false
 	for _, a := range args {
 		if a == "--force" || a == "-f" {
@@ -617,7 +624,7 @@ func printHelp() {
 					nexssp releases cleanup [--project <folder>] Preview candidates and request confirmation
 			nexssp cleanup --preview [--project <folder>] Preview candidates, then request interactive confirmation
 			nexssp rollback [--project <folder>] Roll back code only; application data is unchanged
-				nexssp db <init|update|provision> [--project <folder>] Project-specific; no shared DB hook yet
+				nexssp db <init|update|provision> Project-specific; no shared DB hook yet
 				nexssp providers list [--project <folder>] List the embedded OPS provider catalog or selected providers
 				nexssp providers info <category>/<id> Show provider fields from the same embedded catalog
 				nexssp providers <configure|disable> [--project <folder>] Runtime operations remain project-owned

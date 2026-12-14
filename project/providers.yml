@@ -60,13 +60,18 @@ providers:
         conditional_notes: Set together with GITHUB_CLIENT_ID to enable GitHub sign-in.
   facebook:
     name: Facebook
-    purpose: Configure the Facebook application ID used by OAuth sign-in.
+    purpose: Configure Facebook OAuth client credentials.
     docs_url: https://developers.facebook.com/docs/facebook-login/
     category: login
     type: facebook-oauth
     fields:
       - name: FACEBOOK_CLIENT_ID
         type: string
+        conditional_notes: Set together with FACEBOOK_CLIENT_SECRET to enable Facebook sign-in.
+      - name: FACEBOOK_CLIENT_SECRET
+        type: string
+        secret: true
+        conditional_notes: Set together with FACEBOOK_CLIENT_ID to enable Facebook sign-in.
   apple:
     name: Apple
     purpose: Configure Sign in with Apple credentials.

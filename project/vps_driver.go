@@ -791,9 +791,17 @@ func (driver *VPSReleaseDriver) recoverRuntime(ctx context.Context, sshConfig VP
 	if !pointerRestored {
 		failed = true
 	}
+	publicRootRestored := false
+	if pointerRestored {
+		if err := driver.recoverPublicRoot(ctx, sshConfig, runtime, binding, oldCurrent != ""); err != nil {
+			failed = true
+		} else {
+			publicRootRestored = true
+		}
+	}
 	if err := driver.restartRuntime(ctx, sshConfig, runtime, binding.Service); err != nil {
 		failed = true
-	} else if health.Path != "" {
+	} else if health.Path != "" && publicRootRestored {
 		if err := driver.waitRuntimeHealth(ctx, sshConfig, health, binding.HealthBaseURL); err != nil {
 			failed = true
 		}

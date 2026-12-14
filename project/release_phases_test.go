@@ -232,6 +232,13 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project.Dir, "cmd", "app", "main.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	publicDirectory := filepath.Join(project.Dir, "dist", "public")
+	if err := os.MkdirAll(publicDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(publicDirectory, "index.html"), []byte("new-site"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(project.Dir, "known_hosts"), []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -248,9 +255,17 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	}))
 	defer server.Close()
 	root := filepath.Join(project.Dir, "remote")
+	publicRoot := filepath.Join(project.Dir, "cloudpanel", "public")
+	if err := os.MkdirAll(publicRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(publicRoot, "legacy.html"), []byte("preserve-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Runtime.PublicDirectory = "public"
 	profile := VPSProfile{
 		SSH:      VPSSSHConfig{Host: "localhost", User: "tester", Port: 22, KnownHostsFile: filepath.Join(project.Dir, "known_hosts")},
-		Projects: map[string]VPSProjectTarget{"project-example": {Root: root, HealthBaseURL: server.URL}},
+		Projects: map[string]VPSProjectTarget{"project-example": {Root: root, PublicRoot: publicRoot, HealthBaseURL: server.URL}},
 	}
 	profile.profileName = "test-profile"
 	binding := profile.Projects["project-example"]
@@ -274,8 +289,17 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	if current != filepath.Join(root, "releases", releaseID) {
 		t.Fatalf("current release = %q, want %q", current, filepath.Join(root, "releases", releaseID))
 	}
+	if got, err := os.Readlink(publicRoot); err != nil || got != filepath.Join(root, "current", "public") {
+		t.Fatalf("public root target = %q, err=%v; want current/public", got, err)
+	}
+	if preserved, err := os.ReadFile(publicRoot + ".nexss-ops-backup/legacy.html"); err != nil || string(preserved) != "preserve-me" {
+		t.Fatalf("pre-existing public root content = %q, err=%v", preserved, err)
+	}
 	if _, err := os.Stat(filepath.Join(current, "app")); err != nil {
 		t.Fatalf("activated app artifact is missing: %v", err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(publicRoot, "index.html")); err != nil || string(contents) != "new-site" {
+		t.Fatalf("new release public content = %q, err=%v", contents, err)
 	}
 	marker, err := os.ReadFile(filepath.Join(current, ".nexss-ops-release.sha256"))
 	if err != nil {
@@ -289,5 +313,80 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	clear(artifact)
 	if string(marker) != hex.EncodeToString(digest[:])+"\n" {
 		t.Fatalf("activated release marker = %q, want local archive SHA-256", marker)
+	}
+}
+
+func TestActivateRestoresEnvironmentWhenHookInvalidatesPublicDirectory(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	if err := os.MkdirAll(filepath.Join(project.Dir, "cmd", "app"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project.Dir, "go.mod"), []byte("module example.test/release\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project.Dir, "cmd", "app", "main.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	publicDirectory := filepath.Join(project.Dir, "dist", "public")
+	if err := os.MkdirAll(publicDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(publicDirectory, "index.html"), []byte("new-site"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	deployment := project.Manifest.OPS.Deployment
+	deployment.Runtime = RuntimeSpec{Kind: "static", PublicDirectory: "public"}
+	deployment.Environment = nil
+	deployment.Hooks.BeforeActivate = []CommandSpec{{Run: []string{"sh", "-c", "rm -rf public"}}}
+	deployment.Hooks.Backup = nil
+	deployment.Observability = OpenObserveSpec{}
+	deployment.RedisACL = nil
+	root := filepath.Join(project.Dir, "remote")
+	publicRoot := filepath.Join(project.Dir, "cloudpanel", "public")
+	if err := os.MkdirAll(publicRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	environmentFile := filepath.Join(project.Dir, "remote", "runtime.env")
+	if err := os.MkdirAll(filepath.Dir(environmentFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const originalEnvironment = "RUNTIME_VALUE=old\n"
+	if err := os.WriteFile(environmentFile, []byte(originalEnvironment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := VPSProfile{
+		SSH:      VPSSSHConfig{Host: "localhost", User: "tester", Port: 22, KnownHostsFile: knownHosts},
+		Projects: map[string]VPSProjectTarget{"project-example": {Root: root, PublicRoot: publicRoot, EnvironmentFile: environmentFile}},
+	}
+	profile.profileName = "test-profile"
+	binding := profile.Projects["project-example"]
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	releaseID, err := driver.Build(ctx, project, nil)
+	if err != nil {
+		t.Fatalf("Build() error = %v", err)
+	}
+	if err := driver.Upload(ctx, project, profile, binding, releaseID); err != nil {
+		t.Fatalf("Upload(%q) error = %v", releaseID, err)
+	}
+	err = driver.Activate(ctx, project, profile, binding, map[string]string{"RUNTIME_VALUE": "new"}, releaseID)
+	if err == nil || !strings.Contains(err.Error(), "pre-activation hook removed or invalidated") {
+		t.Fatalf("Activate() error = %v, want public-directory validation failure", err)
+	}
+	restored, err := os.ReadFile(environmentFile)
+	if err != nil || string(restored) != originalEnvironment {
+		t.Fatalf("environment after failed activation = %q, err=%v; want original %q", restored, err, originalEnvironment)
+	}
+	if _, err := os.Lstat(environmentFile + ".ops-previous"); !os.IsNotExist(err) {
+		t.Fatalf("environment backup remains after failed activation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "releases", releaseID)); !os.IsNotExist(err) {
+		t.Fatalf("failed staged release remains after activation abort: %v", err)
 	}
 }

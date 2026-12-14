@@ -345,6 +345,9 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 	if profileErr == nil && deployment.Runtime.Kind == "systemd" && strings.TrimSpace(binding.Service) == "" {
 		checks = append(checks, Check{ID: "runtime_service", Status: CheckMissing, Message: "configure the project service binding in the private target profile", Required: true})
 	}
+	if profileErr == nil && deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
+		checks = append(checks, Check{ID: "public_root", Status: CheckMissing, Message: "configure the external public-root path in the private target profile", Required: true})
+	}
 	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Runtime.EnvironmentFileLink != ""
 	if profileErr == nil && profile.OpenObserve != nil && profile.OpenObserve.Endpoint != "" {
 		needsEnvironmentFile = true
@@ -580,6 +583,9 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 	}
 	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
 	for _, binding := range project.Manifest.OPS.Deployment.Environment {
+		if isSetupOnlySecretSetting(project.Manifest, binding.Setting) || (binding.Setting != "" && binding.Setting == openObserveSecretSetting(project.Manifest, profile)) {
+			continue
+		}
 		setting := settings[binding.Setting]
 		required, requirementErr := settingRequiredFromStore(ctx, projectSecrets, setting, settings)
 		if requirementErr != nil {

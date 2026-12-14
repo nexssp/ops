@@ -183,6 +183,9 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	if err := verifyReleasePlanTarget(project, releaseID, profile, binding); err != nil {
 		return err
 	}
+	if err := driver.validatePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
+		return fmt.Errorf("external public root is unsafe, unavailable, or conflicts with the configured deployment")
+	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
 		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable")
@@ -203,6 +206,12 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	releasePath := path.Join(binding.Root, "releases", releaseID)
 	currentPath := path.Join(binding.Root, "current")
 	previousPath := path.Join(binding.Root, "previous")
+	if deployment.Runtime.PublicDirectory != "" {
+		publicPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.PublicDirectory))
+		if err := driver.validateReleasePublicDirectory(ctx, profile.SSH, releasePath, publicPath); err != nil {
+			return fmt.Errorf("release is missing its declared public directory")
+		}
+	}
 	if binding.EnvironmentFile == "" && len(values) > 0 {
 		return fmt.Errorf("target profile must configure an external environment_file for declared runtime values")
 	}
@@ -261,6 +270,15 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 			return fmt.Errorf("deployment pre-activation hook failed")
 		}
 	}
+	if deployment.Runtime.PublicDirectory != "" {
+		publicPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.PublicDirectory))
+		if err := driver.validateReleasePublicDirectory(ctx, profile.SSH, releasePath, publicPath); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+				return cleanupErr
+			}
+			return fmt.Errorf("pre-activation hook removed or invalidated the declared public directory")
+		}
+	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, releasePath); err != nil {
 		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
 		if pointerRestored {
@@ -272,6 +290,18 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 			return recoveryErr
 		}
 		return fmt.Errorf("activate code release")
+	}
+	if err := driver.ensurePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
+		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
+		if pointerRestored {
+			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
+				return AdapterError{Code: "cleanup_failed"}
+			}
+		}
+		if recoveryErr != nil {
+			return recoveryErr
+		}
+		return fmt.Errorf("activate external public root")
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
 		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)

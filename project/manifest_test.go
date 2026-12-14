@@ -7,15 +7,36 @@ import (
 	"testing"
 )
 
-func TestLoadReadsOPSSectionAndIgnoresExistingWorkspaceSections(t *testing.T) {
+func TestLoadRequiresCanonicalManifestFilename(t *testing.T) {
+	if ManifestFileName != "nexss.ops.yml" {
+		t.Fatalf("ManifestFileName = %q, want nexss.ops.yml", ManifestFileName)
+	}
+
+	projectDir := t.TempDir()
+	programmerPath := filepath.Join(projectDir, "_nexss.yml")
+	if err := os.WriteFile(programmerPath, []byte("Nexss Programmer configuration"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(projectDir); err == nil || !strings.Contains(err.Error(), "nexss.ops.yml") {
+		t.Fatalf("Load() error = %v, want missing canonical manifest error", err)
+	}
+
+	writeManifest(t, projectDir, `project:
+  name: canonical
+ops:
+  version: 1
+  adapter: sample
+`)
+	manifest, err := Load(projectDir)
+	if err != nil || manifest.Project.Name != "canonical" {
+		t.Fatalf("Load() = %+v, %v; want canonical OPS manifest", manifest, err)
+	}
+}
+
+func TestLoadReadsOPSManifestAndNormalizesCatalogSettings(t *testing.T) {
 	projectDir := t.TempDir()
 	manifestYAML := `project:
   name: sample
-  module: sample
-sdk:
-  generate_ts: true
-deploy:
-  registry: localhost:5000
 ops:
   version: 1
   adapter: sample
@@ -157,22 +178,49 @@ func TestValidateRequiresAdapterWhenNativeMenuIsAbsent(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsUnknownOPSFieldsButKeepsOtherSections(t *testing.T) {
+func TestLoadRejectsUnknownTopLevelSections(t *testing.T) {
 	projectDir := t.TempDir()
 	manifestYAML := `project:
   name: sample
-  module: sample/module
 sdk:
   generate_ts: true
+deploy:
+  registry: localhost:5000
+ops:
+  version: 1
+  adapter: sample
+  setup: {}
+`
+	writeManifest(t, projectDir, manifestYAML)
+	if _, err := Load(projectDir); err == nil || !strings.Contains(err.Error(), `unknown top-level manifest field "sdk"`) {
+		t.Fatalf("Load() error = %v, want ignored SDK/deploy sections rejected", err)
+	}
+}
+
+func TestLoadRejectsUnknownProjectAndOPSFields(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: sample
+  module: sample/module
+ops:
+  version: 1
+  adapter: sample
+  setup: {}
+`)
+	if _, err := Load(projectDir); err == nil || !strings.Contains(err.Error(), "field module not found") {
+		t.Fatalf("Load() error = %v, want unknown project field rejected", err)
+	}
+
+	writeManifest(t, projectDir, `project:
+  name: sample
 ops:
   version: 1
   adapter: sample
   setup: {}
   typo: true
-`
-	writeManifest(t, projectDir, manifestYAML)
+`)
 	if _, err := Load(projectDir); err == nil || !strings.Contains(err.Error(), "field typo not found") {
-		t.Fatalf("Load() error = %v, want strict unknown OPS field error", err)
+		t.Fatalf("Load() error = %v, want unknown OPS field rejected", err)
 	}
 }
 

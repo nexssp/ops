@@ -151,6 +151,9 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 			return fmt.Errorf("site-user systemd manager or service is unavailable")
 		}
 	}
+	if err := driver.validatePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
+		return fmt.Errorf("external public root is unsafe, unavailable, or conflicts with the configured deployment")
+	}
 	root, currentPath, previousPath := binding.Root, path.Join(binding.Root, "current"), path.Join(binding.Root, "previous")
 	selected := path.Join(root, "releases", releaseID)
 	program := "set -eu; root=" + shellQuote(root) + "; target=" + shellQuote(selected) + "; current=" + shellQuote(currentPath) + "; trusted=" + shellQuote(expectedDigest) + "; " +
@@ -161,6 +164,12 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		"if [ -L \"$current\" ]; then [ \"$(readlink -- \"$current\")\" != \"$target\" ] || exit 3; fi"
 	if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
 		return fmt.Errorf("selected retained release is unavailable, unsafe, or does not match its local artifact")
+	}
+	if deployment.Runtime.PublicDirectory != "" {
+		publicPath := path.Join(selected, deployment.Runtime.PublicDirectory)
+		if err := driver.validateReleasePublicDirectory(ctx, profile.SSH, selected, publicPath); err != nil {
+			return fmt.Errorf("selected release is missing its declared public directory")
+		}
 	}
 	if current, err := driver.readlink(ctx, profile.SSH, currentPath); err != nil {
 		return fmt.Errorf("inspect current code release")
@@ -181,17 +190,26 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		}
 	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, selected); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false); recoveryErr != nil {
+		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false)
+		if recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("activate selected code release")
+	}
+	if err := driver.ensurePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
+		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false)
+		if recoveryErr != nil {
+			return recoveryErr
+		}
+		return fmt.Errorf("activate selected release public root")
 	}
 	err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service)
 	if err == nil {
 		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false); recoveryErr != nil {
+		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false)
+		if recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("selected rollback failed health verification; previous code was restored")

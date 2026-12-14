@@ -211,7 +211,7 @@ func handleProjectEnv(args []string) error {
 
 func handleProjectDatabase(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssp db <init|update|provision> [--project <folder>]\n")
+		fmt.Print("Usage: nexssp db <init|update|provision>\n")
 		return nil
 	}
 	if len(args) == 0 {
@@ -499,7 +499,7 @@ Show declared project readiness checks without changing state.
 		fmt.Print(`Usage: nexssp setup [--project <folder>]
 
 Collect project settings, validate them, and show readiness before applying.
-With no --project, _nexss.yml is read from the current folder only.
+With no --project, nexss.ops.yml is read from the current folder only.
 Values are applied only after explicit confirmation.
 `)
 	case "dev:start", "dev:setup":
@@ -512,7 +512,7 @@ With no action, 'start' is used. This does not contact a deployment target.
 		fmt.Print(`Usage: nexssp deploy [--project <folder>]
 
 Check required readiness and run the selected project's deploy adapter.
-With no --project, _nexss.yml is read from the current folder only.
+With no --project, nexss.ops.yml is read from the current folder only.
 `)
 	case "backup":
 		fmt.Print(`Usage: nexssp backup create [--project <folder>]
@@ -551,7 +551,7 @@ releases are retained.
 	case "rollback":
 		fmt.Print(`Usage: nexssp rollback [--project <folder>]
 
-Switch to the previous code release and verify its configured HTTP endpoint.
+Choose an installed inactive retained code release, confirm the selection, and verify its configured HTTP endpoint.
 This does not restore a database or application data.
 `)
 	case "env:update":

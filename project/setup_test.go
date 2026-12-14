@@ -189,6 +189,32 @@ func TestRunEnvironmentUpdateAndUndoUseSeparateConfirmedActions(t *testing.T) {
 	}
 }
 
+func TestStaticRuntimeEnvironmentUpdateAndUndoAreAvailableWithoutRestart(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	project.Manifest.OPS.Deployment.Runtime.Kind = "static"
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{
+		{ID: "DATABASE_URL", Status: CheckReady, Required: true},
+		{ID: "REDIS_ADMIN", Status: CheckReady, Required: true},
+	}}}
+	ui := &fakeSetupUI{confirms: []bool{true, true}}
+	if !hasRuntimeEnvironment(project.Manifest.OPS.Deployment) {
+		t.Fatal("static deployment with runtime settings was not recognized")
+	}
+	if err := RunEnvironmentUpdate(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunEnvironmentUpdate() error = %v", err)
+	}
+	if err := RunEnvironmentUndo(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunEnvironmentUndo() error = %v", err)
+	}
+	if got := actions(client.calls); len(got) != 3 || got[0] != AdapterReadiness || got[1] != AdapterEnvironmentUpdate || got[2] != AdapterEnvironmentUndo {
+		t.Fatalf("adapter action sequence = %v, want readiness, environment update, environment undo", got)
+	}
+	messages := strings.Join(ui.messages, "\n")
+	if strings.Count(messages, "static runtime is not restarted") != 2 || strings.Contains(messages, "restart the existing runtime") {
+		t.Fatalf("static environment confirmations must state that the runtime is not restarted: %s", messages)
+	}
+}
+
 func TestRunEnvironmentUpdateStopsWhenRequiredReadinessIsMissing(t *testing.T) {
 	project := testProjectContext(t, deploymentTestManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{
