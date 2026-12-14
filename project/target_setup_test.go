@@ -151,6 +151,62 @@ func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T)
 	}
 }
 
+func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		serviceName string
+		wantService string
+	}{
+		{name: "project default", wantService: "project-example.service"},
+		{name: "manifest service name", serviceName: "worker.service", wantService: "worker.service"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := deploymentTestManifest()
+			manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "systemd", ServiceName: test.serviceName}
+			manifest.OPS.Deployment.Health.BaseURL = "https://project-example.example.test"
+			manifest.OPS.Deployment.Environment = nil
+			manifest.OPS.Deployment.RedisACL = nil
+			manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+			manifest.OPS.Deployment.Hooks.Backup = nil
+			project := testProjectContext(t, manifest)
+			profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+			config := TargetProfilesFile{
+				Version: TargetProfilesVersion,
+				Profiles: map[string]VPSProfile{
+					"production": {
+						SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+						Projects: map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+					},
+				},
+			}
+			if err := SaveTargetProfiles(profilesPath, config); err != nil {
+				t.Fatalf("SaveTargetProfiles() error = %v", err)
+			}
+			ui := &fakeSetupUI{interactive: true, selects: []int{1}, confirms: []bool{true}}
+			if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+				t.Fatalf("RunTargetSetup() error = %v", err)
+			}
+			updated, err := LoadTargetProfiles(profilesPath)
+			if err != nil {
+				t.Fatalf("LoadTargetProfiles() error = %v", err)
+			}
+			profile := updated.Profiles["production"]
+			if profile.SSH.Host != "vps.example.test" || profile.SSH.User != "deploy" {
+				t.Fatalf("shared SSH profile changed: %+v", profile.SSH)
+			}
+			if got := profile.Projects[project.Manifest.Project.Name].Service; got != test.wantService {
+				t.Fatalf("saved service = %q, want %q", got, test.wantService)
+			}
+			if got := profile.Projects[project.Manifest.Project.Name].Root; got != "/home/deploy/apps/project-example" {
+				t.Fatalf("saved project root = %q, want the derived project binding", got)
+			}
+			if updated.ActiveProfiles[project.Manifest.Project.Name] != "production" {
+				t.Fatalf("active profile = %q, want production", updated.ActiveProfiles[project.Manifest.Project.Name])
+			}
+		})
+	}
+}
+
 func TestEnsureTargetProfilesPathOutsideProject(t *testing.T) {
 	temp := t.TempDir()
 	projectDir := filepath.Join(temp, "repo")
@@ -248,7 +304,7 @@ func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *t
 		"Remote release root": "SET",
 		"Remote backup root":  "REQUIRED MISSING",
 		"Local PostgreSQL backup download directory": "DEFAULT",
-		"Systemd service":                   "REQUIRED MISSING",
+		"Systemd service":                   "DEFAULT",
 		"External public root":              "SET",
 		"Environment file":                  "SET",
 		"Environment file mode":             "SET",

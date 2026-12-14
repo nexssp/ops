@@ -96,6 +96,25 @@ func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
 	}
 }
 
+func TestValidateRuntimeServiceName(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Runtime.ServiceName = "worker@production.service"
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with runtime.service_name error = %v", err)
+	}
+
+	manifest.OPS.Deployment.Runtime.ServiceName = "not a unit"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "valid systemd unit name") {
+		t.Fatalf("Validate() with invalid runtime.service_name error = %v, want unit-name validation", err)
+	}
+
+	manifest.OPS.Deployment.Runtime.Kind = "static"
+	manifest.OPS.Deployment.Runtime.ServiceName = "worker.service"
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "requires runtime.kind: systemd") {
+		t.Fatalf("Validate() with static runtime.service_name error = %v, want runtime-kind validation", err)
+	}
+}
+
 func TestValidateDeploymentExecutableArtifactPaths(t *testing.T) {
 	manifest := deploymentTestManifest()
 	manifest.OPS.Deployment.Runtime.PublicDirectory = "../public"

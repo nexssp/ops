@@ -113,11 +113,6 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 			return targetPromptError(err)
 		}
 	}
-	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" && binding.Service == "" {
-		if binding.Service, err = promptTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation. Example: my-app.service.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
 	deployment := project.Manifest.OPS.Deployment
 	if deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
 		if binding.PublicRoot, err = promptTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release. Example: /home/<ssh-user>/htdocs/<configured-site-root>.", true, ""); err != nil {
@@ -230,6 +225,13 @@ func deploymentPathTemplate(manifestTemplate, fallback string) string {
 	return fallback
 }
 
+func defaultSystemdServiceName(project ProjectContext) string {
+	if serviceName := project.Manifest.OPS.Deployment.Runtime.ServiceName; serviceName != "" {
+		return serviceName
+	}
+	return project.Manifest.Project.Name + ".service"
+}
+
 func applyTargetSetupDefaults(project ProjectContext, profile VPSProfile, binding VPSProjectTarget) (VPSProjectTarget, error) {
 	deployment := project.Manifest.OPS.Deployment
 	projectName := project.Manifest.Project.Name
@@ -257,6 +259,9 @@ func applyTargetSetupDefaults(project ProjectContext, profile VPSProfile, bindin
 	}
 	if binding.EnvironmentFile != "" && binding.EnvironmentFileMode == "" {
 		binding.EnvironmentFileMode = "0600"
+	}
+	if deployment.Runtime.Kind == "systemd" && binding.Service == "" {
+		binding.Service = defaultSystemdServiceName(project)
 	}
 	if binding.HealthBaseURL == "" {
 		binding.HealthBaseURL = deployment.Health.BaseURL
@@ -296,7 +301,7 @@ func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, bind
 		)
 	}
 	if deployment.Runtime.Kind == "systemd" {
-		fields = append(fields, targetSetupStatusField{label: "Systemd service", value: binding.Service, required: true, example: "my-app.service"})
+		fields = append(fields, targetSetupStatusField{label: "Systemd service", value: binding.Service, required: true, defaultValue: defaultSystemdServiceName(project)})
 	}
 	if deployment.Runtime.PublicDirectory != "" {
 		fields = append(fields, targetSetupStatusField{label: "External public root", value: binding.PublicRoot, required: true, defaultValue: resolveTargetPathDefault(deployment.PublicRootTemplate, "", profile.SSH.User, project.Manifest.Project.Name), example: "/home/<ssh-user>/htdocs/<configured-site-root>"})

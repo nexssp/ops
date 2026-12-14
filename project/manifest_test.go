@@ -35,6 +35,16 @@ ops:
 	}
 }
 
+func TestRuntimeSpecReadsServiceNameFromYAML(t *testing.T) {
+	var runtime RuntimeSpec
+	if err := yaml.Unmarshal([]byte("kind: systemd\nservice_name: worker.service\n"), &runtime); err != nil {
+		t.Fatalf("yaml.Unmarshal() error = %v", err)
+	}
+	if runtime.ServiceName != "worker.service" {
+		t.Fatalf("runtime.service_name = %q, want worker.service", runtime.ServiceName)
+	}
+}
+
 func TestDiscoverContextUsesWorkspaceSelectorAndPrefersDirectManifest(t *testing.T) {
 	workspaceDir := t.TempDir()
 	selectedDir := filepath.Join(workspaceDir, "nexss_invoicerx")

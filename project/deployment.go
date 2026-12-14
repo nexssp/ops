@@ -95,6 +95,7 @@ type CommandSpec struct {
 // RuntimeSpec selects how the shared driver activates the release.
 type RuntimeSpec struct {
 	Kind                string `yaml:"kind" json:"kind"`                                       // systemd or static
+	ServiceName         string `yaml:"service_name,omitempty" json:"service_name,omitempty"`   // existing systemd unit; setup defaults to <project>.service
 	SystemdScope        string `yaml:"systemd_scope,omitempty" json:"systemd_scope,omitempty"` // system or user; empty keeps the system default
 	EnvironmentFileLink string `yaml:"environment_file_link,omitempty" json:"environment_file_link,omitempty"`
 	PublicDirectory     string `yaml:"public_directory,omitempty" json:"public_directory,omitempty"`
@@ -407,6 +408,14 @@ func ValidateDeployment(manifest Manifest) error {
 		}
 		if deployment.Runtime.SystemdScope != "system" && deployment.Runtime.SystemdScope != "user" {
 			return fmt.Errorf("ops.deployment.runtime.systemd_scope must be system or user")
+		}
+	}
+	if deployment.Runtime.ServiceName != "" {
+		if deployment.Runtime.Kind != "systemd" {
+			return fmt.Errorf("ops.deployment.runtime.service_name requires runtime.kind: systemd")
+		}
+		if !systemdServicePattern.MatchString(deployment.Runtime.ServiceName) {
+			return fmt.Errorf("ops.deployment.runtime.service_name must be a valid systemd unit name")
 		}
 	}
 	if deployment.Runtime.EnvironmentFileLink != "" {
