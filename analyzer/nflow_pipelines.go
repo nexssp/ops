@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,11 +27,17 @@ func standardFlowDirectives() *compiler.DirectiveTable {
 	return flowDirectives
 }
 
-// scanNFlowPipelines uses Flow's own preprocessing and @pipeline directive
+type nflowSourceFile struct {
+	path     string
+	source   string
+	prepared *compiler.PreparedSource
+}
+
+// prepareNFlowSource uses Flow's own preprocessing and @pipeline directive
 // contract, rather than attempting to parse pipeline headers as legacy DSL.
-func (a *flowAnalyzer) scanNFlowPipelines(source, file string) {
+func (a *flowAnalyzer) prepareNFlowSource(source, file string) *compiler.PreparedSource {
 	if !hasNFlowDirective(source) {
-		return
+		return nil
 	}
 	prepared, err := compiler.PrepareSource(context.Background(), standardFlowDirectives(), source, file)
 	if err != nil {
@@ -42,21 +49,32 @@ func (a *flowAnalyzer) scanNFlowPipelines(source, file string) {
 				Message:  err.Error(),
 			})
 		}
+		return nil
+	}
+	return prepared
+}
+
+func (a *flowAnalyzer) scanPreparedNFlowPipelines(prepared *compiler.PreparedSource, namespace string) {
+	if prepared == nil {
 		return
 	}
-
-	a.addFlowSchemas(prepared.Metadata(), file)
+	source, file := prepared.SourceText(), prepared.SourceName()
+	metadata := prepared.Metadata()
+	if namespace == "" {
+		a.addFlowSchemas(metadata, file)
+	}
 	signatures := make(map[string]compiler.PipelineSignature)
 	for _, signature := range prepared.PipelineSignatures() {
 		signatures[canonicalFlowPipelineName(signature.Name)] = signature
 	}
 	for _, pipeline := range orderedFlowPipelines(source, prepared) {
 		canonicalName := canonicalFlowPipelineName(pipeline.name)
-		if a.seenNFlowPipelines[canonicalName] {
+		exposedName := exposedFlowPipelineName(namespace, pipeline.name)
+		if a.seenNFlowPipelines[exposedName] {
 			continue
 		}
-		a.seenNFlowPipelines[canonicalName] = true
-		if route := parseFlowHTTPRoute(pipeline.name, pipeline.modifiers, file, pipeline.line); route != nil {
+		a.seenNFlowPipelines[exposedName] = true
+		if route := parseFlowHTTPRoute(exposedName, pipeline.modifiers, file, pipeline.line); route != nil {
 			a.flowHTTPRoutes = append(a.flowHTTPRoutes, *route)
 		}
 		contract := parsePipelineRoute(pipeline.name, pipeline.body, pipeline.modifiers, a.actions, file, pipeline.line)
@@ -65,8 +83,58 @@ func (a *flowAnalyzer) scanNFlowPipelines(source, file string) {
 		}
 		signature, hasSignature := signatures[canonicalName]
 		a.applyFlowPipelineSchemas(contract, pipeline.modifiers, signature, hasSignature, file, pipeline.line)
-		a.mergePipelineContract(*contract, pipeline.name, file)
+		a.mergePipelineContract(*contract, exposedName, file)
 	}
+	for _, imported := range prepared.SourceIndex().Imports {
+		if imported.Source == nil {
+			continue
+		}
+		a.scanPreparedNFlowPipelines(imported.Source, importFlowNamespace(namespace, imported.Namespace))
+	}
+}
+
+func exposedFlowPipelineName(namespace, name string) string {
+	name = canonicalFlowPipelineName(name)
+	if namespace == "" {
+		return name
+	}
+	return namespace + "." + name
+}
+
+func importFlowNamespace(parent, imported string) string {
+	if parent == "" {
+		return imported
+	}
+	if imported == "" {
+		return parent
+	}
+	return parent + "." + imported
+}
+
+func collectImportedNFlowSources(prepared *compiler.PreparedSource, imported map[string]bool) {
+	if prepared == nil {
+		return
+	}
+	for _, sourceImport := range prepared.SourceIndex().Imports {
+		if sourceImport.Source == nil {
+			continue
+		}
+		if path := cleanFlowSourcePath(sourceImport.Source.SourceName()); path != "" {
+			imported[path] = true
+		}
+		collectImportedNFlowSources(sourceImport.Source, imported)
+	}
+}
+
+func cleanFlowSourcePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err == nil {
+		return filepath.Clean(absolute)
+	}
+	return filepath.Clean(path)
 }
 
 type flowPipelineMetadata struct {

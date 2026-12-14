@@ -33,7 +33,7 @@ func Create() action.AnyAction {
   { name: .name } -> catalog.create
 @end
 `)
-	writeFlow(t, root, "flows/backend.nflow", `@include "routes.nflow"
+	writeFlow(t, root, "flows/backend.nflow", `@include "routes.nflow" AS api
 `)
 
 	report, err := analyzer.Analyze(root)
@@ -44,14 +44,14 @@ func Create() action.AnyAction {
 		t.Fatalf("Flow HTTP routes = %+v, want one route", report.FlowHTTPRoutes)
 	}
 	flowRoute := report.FlowHTTPRoutes[0]
-	if flowRoute.Pipeline != "pipeline.catalog_create" || flowRoute.Method != "POST" || flowRoute.Path != "/api/catalog" || flowRoute.SuccessStatus != 201 {
-		t.Errorf("Flow route manifest = %+v, want pipeline.catalog_create POST /api/catalog status 201", flowRoute)
+	if flowRoute.Pipeline != "api.pipeline.catalog_create" || flowRoute.Method != "POST" || flowRoute.Path != "/api/catalog" || flowRoute.SuccessStatus != 201 {
+		t.Errorf("Flow route manifest = %+v, want api.pipeline.catalog_create POST /api/catalog status 201", flowRoute)
 	}
 	generatedBackend, err := backendgen.Generate(report.FlowHTTPRoutes, backendgen.Config{PackageName: "catalog"})
 	if err != nil {
 		t.Fatalf("Generate backend for independent app: %v", err)
 	}
-	if !strings.Contains(string(generatedBackend), "pipeline.catalog_create") || !strings.Contains(string(generatedBackend), "/api/catalog") {
+	if !strings.Contains(string(generatedBackend), "api.pipeline.catalog_create") || !strings.Contains(string(generatedBackend), "/api/catalog") {
 		t.Errorf("generated reusable backend omitted the route:\n%s", generatedBackend)
 	}
 	var found *analyzer.ActionContract
@@ -100,6 +100,32 @@ func Create() action.AnyAction {
 	}
 	if _, err := os.Stat(filepath.Join(root, "flows", "backend.nflow")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNFlowPipelineUsesNestedIncludeNamespaces(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "flows", "modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFlow(t, root, "flows/app.nflow", `@include "modules/catalog.nflow" AS api
+`)
+	writeFlow(t, root, "flows/modules/catalog.nflow", `@include "../routes.nflow" AS actions
+`)
+	writeFlow(t, root, "flows/routes.nflow", `@pipeline read :route="GET /api/read"
+	runtime.noop
+@end
+`)
+
+	report, err := analyzer.Analyze(root)
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if len(report.FlowHTTPRoutes) != 1 {
+		t.Fatalf("Flow HTTP routes = %+v, want one route", report.FlowHTTPRoutes)
+	}
+	if got := report.FlowHTTPRoutes[0].Pipeline; got != "api.actions.pipeline.read" {
+		t.Errorf("pipeline = %q, want nested exposed name api.actions.pipeline.read", got)
 	}
 }
 

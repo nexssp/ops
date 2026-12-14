@@ -388,6 +388,7 @@ func inferResTypeName(actName string) string {
 }
 
 func (a *flowAnalyzer) ScanFlowFiles(root string) {
+	var files []nflowSourceFile
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -396,10 +397,22 @@ func (a *flowAnalyzer) ScanFlowFiles(root string) {
 			//nolint:gosec // G703: prompt file path is user-supplied on the CLI, by design.
 			if data, err := os.ReadFile(path); err == nil {
 				source := string(data)
-				a.scanNFlowPipelines(source, path)
-				a.mergeDSLManifest(stripNFlowPipelineBlocks(source), path)
+				files = append(files, nflowSourceFile{path: path, source: source})
 			}
 		}
 		return nil
 	})
+
+	imported := make(map[string]bool)
+	for i := range files {
+		files[i].prepared = a.prepareNFlowSource(files[i].source, files[i].path)
+		collectImportedNFlowSources(files[i].prepared, imported)
+	}
+	for _, file := range files {
+		// Imported modules are scanned through their importer to retain resolver namespaces.
+		if file.prepared != nil && !imported[cleanFlowSourcePath(file.path)] {
+			a.scanPreparedNFlowPipelines(file.prepared, "")
+		}
+		a.mergeDSLManifest(stripNFlowPipelineBlocks(file.source), file.path)
+	}
 }
