@@ -50,8 +50,8 @@ type ActionContract struct {
 	ReqTypeName   string `json:"req_type"`
 	ResTypeName   string `json:"res_type"`
 	// FlowSchemaDriven marks an NFlow route whose HTTP boundary is declared
-	// with request/response-schema modifiers. Missing modifiers remain absent
-	// instead of being inferred from the called Go action.
+	// by a typed @pipeline signature or request/response-schema modifiers.
+	// Missing signature sides remain absent instead of being inferred from Go.
 	FlowSchemaDriven         bool               `json:"flow_schema_driven,omitempty"`
 	ReqSchemaName            string             `json:"request_schema,omitempty"`
 	ResSchemaName            string             `json:"response_schema,omitempty"`

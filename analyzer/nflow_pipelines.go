@@ -46,6 +46,10 @@ func (a *flowAnalyzer) scanNFlowPipelines(source, file string) {
 	}
 
 	a.addFlowSchemas(prepared.Metadata(), file)
+	signatures := make(map[string]compiler.PipelineSignature)
+	for _, signature := range prepared.PipelineSignatures() {
+		signatures[canonicalFlowPipelineName(signature.Name)] = signature
+	}
 	for _, pipeline := range orderedFlowPipelines(source, prepared) {
 		canonicalName := canonicalFlowPipelineName(pipeline.name)
 		if a.seenNFlowPipelines[canonicalName] {
@@ -59,7 +63,8 @@ func (a *flowAnalyzer) scanNFlowPipelines(source, file string) {
 		if contract == nil {
 			continue
 		}
-		a.applyFlowPipelineSchemas(contract, pipeline.modifiers, file, pipeline.line)
+		signature, hasSignature := signatures[canonicalName]
+		a.applyFlowPipelineSchemas(contract, pipeline.modifiers, signature, hasSignature, file, pipeline.line)
 		a.mergePipelineContract(*contract, pipeline.name, file)
 	}
 }
