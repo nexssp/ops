@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestLoadRequiresCanonicalManifestFilename(t *testing.T) {
@@ -373,6 +375,88 @@ func TestValidateSettingEnumAndDefaults(t *testing.T) {
 	manifest.OPS.Setup.Settings[len(manifest.OPS.Setup.Settings)-1].Default = "trace"
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "invalid default value") {
 		t.Fatalf("Validate() error = %v, want nonmember default rejected", err)
+	}
+}
+
+func TestValidateRemoteBasePathDefaultTemplates(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "DATA_DIR", Label: "Data directory", Type: SettingString,
+		DefaultTemplate: "{remote_base_path}/shared/data",
+	})
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() error = %v, want remote-base default template accepted", err)
+	}
+	encoded, err := yaml.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("yaml.Marshal() error = %v", err)
+	}
+	decoded, err := decodeManifest(encoded)
+	if err != nil {
+		t.Fatalf("decodeManifest() error = %v", err)
+	}
+	if got := decoded.OPS.Setup.Settings[len(decoded.OPS.Setup.Settings)-1].DefaultTemplate; got != "{remote_base_path}/shared/data" {
+		t.Fatalf("decoded default_template = %q, want remote-base path template", got)
+	}
+
+	tests := []struct {
+		name    string
+		setting Setting
+		wantErr string
+	}{
+		{
+			name:    "static and templated defaults",
+			setting: Setting{ID: "DATA_DIR", Label: "Data directory", Type: SettingString, Default: "/srv/app/shared/data", DefaultTemplate: "{remote_base_path}/shared/data"},
+			wantErr: "either default or default_template",
+		},
+		{
+			name:    "path traversal",
+			setting: Setting{ID: "DATA_DIR", Label: "Data directory", Type: SettingString, DefaultTemplate: "{remote_base_path}/../public/data"},
+			wantErr: "invalid default_template",
+		},
+		{
+			name:    "unknown placeholder",
+			setting: Setting{ID: "DATA_DIR", Label: "Data directory", Type: SettingString, DefaultTemplate: "{target_root}/shared/data"},
+			wantErr: "invalid default_template",
+		},
+		{
+			name:    "secret setting",
+			setting: Setting{ID: "DATA_DIR", Label: "Data directory", Type: SettingString, Secret: true, DefaultTemplate: "{remote_base_path}/shared/data"},
+			wantErr: "non-secret string setting",
+		},
+		{
+			name:    "non-string setting",
+			setting: Setting{ID: "DATA_DIR", Label: "Data directory", Type: SettingBoolean, DefaultTemplate: "{remote_base_path}/shared/data"},
+			wantErr: "non-secret string setting",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := deploymentTestManifest()
+			candidate.OPS.Setup.Settings = append(candidate.OPS.Setup.Settings, test.setting)
+			if err := Validate(candidate); err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("Validate() error = %v, want substring %q", err, test.wantErr)
+			}
+		})
+	}
+
+	manifest = validManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "DATA_DIR", Label: "Data directory", Type: SettingString,
+		DefaultTemplate: "{remote_base_path}/shared/data",
+	})
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "requires ops.adapter: vps and ops.deployment") {
+		t.Fatalf("Validate(non-VPS) error = %v, want VPS deployment requirement", err)
+	}
+
+	manifest = deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "DATA_DIR", Label: "Data directory", Type: SettingString,
+		DefaultTemplate: "{remote_base_path}/shared/data",
+	})
+	manifest.OPS.Deployment.BuildEnvironment = []BuildEnvironmentBinding{{Name: "DATA_DIR", Setting: "DATA_DIR"}}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "target-relative default_template") {
+		t.Fatalf("Validate(build binding) error = %v, want target-relative build default rejection", err)
 	}
 }
 

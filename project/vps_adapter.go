@@ -294,8 +294,16 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 	if profileErr == nil {
 		targetSecrets, _ = adapter.targetSecretStore(selectedTargetProfileName(project, config))
 	}
-	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
-	for _, setting := range project.Manifest.OPS.Setup.Settings {
+	setupSettings := project.Manifest.OPS.Setup.Settings
+	if profileErr == nil {
+		var err error
+		setupSettings, err = resolveRemoteSettingDefaults(setupSettings, binding.Root)
+		if err != nil {
+			return nil, err
+		}
+	}
+	settings := settingsByID(setupSettings)
+	for _, setting := range setupSettings {
 		store := projectSecrets
 		if isTargetSecretSettingForProfile(project.Manifest, profile, setting.ID) {
 			store = targetSecrets
@@ -581,7 +589,12 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 	for name, value := range project.Manifest.OPS.Deployment.EnvironmentValues {
 		values[name] = value
 	}
-	settings := settingsByID(project.Manifest.OPS.Setup.Settings)
+	target := profile.Projects[project.Manifest.Project.Name]
+	setupSettings, err := resolveRemoteSettingDefaults(project.Manifest.OPS.Setup.Settings, target.Root)
+	if err != nil {
+		return nil, err
+	}
+	settings := settingsByID(setupSettings)
 	for _, binding := range project.Manifest.OPS.Deployment.Environment {
 		if isSetupOnlySecretSetting(project.Manifest, binding.Setting) || (binding.Setting != "" && binding.Setting == openObserveSecretSetting(project.Manifest, profile)) {
 			continue

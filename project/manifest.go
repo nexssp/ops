@@ -94,17 +94,19 @@ type Provider struct {
 // Setting describes one required or optional value collected during setup.
 // Label may be omitted and is then inferred from ID. Secret values must never
 // be placed in the manifest; Secret only marks how the value should be collected.
+// DefaultTemplate supports the VPS {remote_base_path} placeholder for target-specific paths.
 type Setting struct {
-	ID           string            `yaml:"id" json:"id"`
-	Label        string            `yaml:"label,omitempty" json:"label,omitempty"`
-	Description  string            `yaml:"description,omitempty" json:"description,omitempty"`
-	Type         SettingType       `yaml:"type" json:"type"`
-	Required     bool              `yaml:"required" json:"required"`
-	Default      string            `yaml:"default,omitempty" json:"default,omitempty"`
-	Enum         []string          `yaml:"enum,omitempty" json:"enum,omitempty"`
-	RequiredWhen *SettingCondition `yaml:"required_when,omitempty" json:"required_when,omitempty"`
-	Secret       bool              `yaml:"secret,omitempty" json:"secret,omitempty"`
-	Provider     string            `yaml:"provider,omitempty" json:"provider,omitempty"`
+	ID              string            `yaml:"id" json:"id"`
+	Label           string            `yaml:"label,omitempty" json:"label,omitempty"`
+	Description     string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Type            SettingType       `yaml:"type" json:"type"`
+	Required        bool              `yaml:"required" json:"required"`
+	Default         string            `yaml:"default,omitempty" json:"default,omitempty"`
+	DefaultTemplate string            `yaml:"default_template,omitempty" json:"default_template,omitempty"`
+	Enum            []string          `yaml:"enum,omitempty" json:"enum,omitempty"`
+	RequiredWhen    *SettingCondition `yaml:"required_when,omitempty" json:"required_when,omitempty"`
+	Secret          bool              `yaml:"secret,omitempty" json:"secret,omitempty"`
+	Provider        string            `yaml:"provider,omitempty" json:"provider,omitempty"`
 }
 
 // SettingCondition makes an otherwise optional setting required when a
@@ -522,6 +524,20 @@ func Validate(manifest Manifest) error {
 		if setting.Provider != "" {
 			if _, exists := providerIDs[setting.Provider]; !exists {
 				return fmt.Errorf("setting %q references unknown provider %q", setting.ID, setting.Provider)
+			}
+		}
+		if setting.DefaultTemplate != "" {
+			if setting.Default != "" {
+				return fmt.Errorf("setting %q must declare either default or default_template, not both", setting.ID)
+			}
+			if setting.Secret || setting.Type != SettingString || setting.Enum != nil {
+				return fmt.Errorf("setting %q default_template requires a non-secret string setting without enum values", setting.ID)
+			}
+			if manifest.OPS.Adapter != "vps" || manifest.OPS.Deployment == nil {
+				return fmt.Errorf("setting %q default_template requires ops.adapter: vps and ops.deployment", setting.ID)
+			}
+			if _, err := resolveRemoteBasePathDefaultTemplate(setting.DefaultTemplate, "/ops-base"); err != nil {
+				return fmt.Errorf("setting %q has an invalid default_template", setting.ID)
 			}
 		}
 		if setting.Default != "" {

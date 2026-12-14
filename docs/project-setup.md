@@ -91,6 +91,8 @@ shared lifecycle or provider catalog.
 
 Supported field types are `string`, `url`, `email`, `integer`, and `boolean`. The manifest contains metadata only, never setting values. A `secret: true` setting is entered without terminal echo and stored in the host's native credential facility. Other settings are stored in a separate, human-readable JSON file under the user's OPS configuration directory. A non-secret `default` can supply a validated initial value. `required_when` can make an otherwise optional setting required when a declared non-secret boolean setting has a specified value. Optional settings support three distinct actions: keep the current value, set a new value, or explicitly clear it. `0` consistently means back or exit. Catalog entries and their generated settings are configuration metadata: the project's adapter must implement any actual login, payment, email, security, or AI runtime integration.
 
+VPS projects can use `default_template` for a target-relative default on a non-secret string setting. For example, `default_template: "{remote_base_path}/shared/data"` resolves `{remote_base_path}` from the selected project's actual release root in its private target profile. This keeps the manifest independent of a specific SSH username and follows a customized target root. An explicitly stored setting value takes precedence; otherwise OPS resolves the template for readiness and runtime environment generation. The placeholder must be the path prefix, and its suffix must be a normalized relative path. Target-relative defaults cannot be used for local build-environment bindings.
+
 ## Commands
 
 ```sh

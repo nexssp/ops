@@ -393,6 +393,9 @@ func ValidateDeployment(manifest Manifest) error {
 		if !exists || setting.Secret {
 			return fmt.Errorf("build environment binding %q must reference a declared non-secret setup setting", binding.Name)
 		}
+		if setting.DefaultTemplate != "" {
+			return fmt.Errorf("build environment binding %q must not use a target-relative default_template", binding.Name)
+		}
 		buildBindings[binding.Name] = struct{}{}
 	}
 	if deployment.Runtime.Kind != "systemd" && deployment.Runtime.Kind != "static" {

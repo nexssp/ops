@@ -533,6 +533,74 @@ func TestRuntimeValuesIncludeTrackedValuesAndSkipMissingOptionalBindings(t *test
 	}
 }
 
+func TestRuntimeValuesResolveRemoteBasePathDefaultAndPreferStoredValue(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "none"}
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "DATA_DIR", Label: "Data directory", Type: SettingString,
+		DefaultTemplate: "{remote_base_path}/shared/data",
+	})
+	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment, EnvironmentBinding{Name: "DATA_DIR", Setting: "DATA_DIR"})
+	store := newMemorySecretStore()
+	store.values["DATABASE_URL"] = "postgres://example.invalid/db"
+	project := ProjectContext{Manifest: manifest}
+	profile := testTargetProfiles().Profiles["production"]
+	adapter := SharedVPSAdapter{}
+
+	values, err := adapter.runtimeValues(context.Background(), project, store, profile, "production")
+	if err != nil {
+		t.Fatalf("runtimeValues() error = %v", err)
+	}
+	if got, want := values["DATA_DIR"], "/srv/projects/example/shared/data"; got != want {
+		t.Fatalf("DATA_DIR = %q, want target-root default %q", got, want)
+	}
+
+	if err := store.Set(context.Background(), "DATA_DIR", "/mnt/ksef-data"); err != nil {
+		t.Fatal(err)
+	}
+	values, err = adapter.runtimeValues(context.Background(), project, store, profile, "production")
+	if err != nil {
+		t.Fatalf("runtimeValues() with stored override error = %v", err)
+	}
+	if got := values["DATA_DIR"]; got != "/mnt/ksef-data" {
+		t.Fatalf("DATA_DIR = %q, want explicit stored value", got)
+	}
+}
+
+func TestReadinessResolvesRemoteBasePathDefault(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "none"}
+	manifest.OPS.Setup.Settings = []Setting{{
+		ID: "DATA_DIR", Label: "Data directory", Type: SettingString,
+		DefaultTemplate: "{remote_base_path}/shared/data",
+	}}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "DATA_DIR", Setting: "DATA_DIR"}}
+	profilesDir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(profilesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profilesPath := filepath.Join(profilesDir, "targets.yml")
+	if err := SaveTargetProfiles(profilesPath, testTargetProfiles()); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	adapter := SharedVPSAdapter{ProfilesPath: profilesPath}
+	checks, err := adapter.Readiness(context.Background(), ProjectContext{Manifest: manifest}, newMemorySecretStore())
+	if err != nil {
+		t.Fatalf("Readiness() error = %v", err)
+	}
+	for _, check := range checks {
+		if check.ID == "DATA_DIR" {
+			if check.Status != CheckReady {
+				t.Fatalf("DATA_DIR readiness = %+v, want resolved default ready", check)
+			}
+			return
+		}
+	}
+	t.Fatal("Readiness() omitted DATA_DIR check")
+}
+
 func TestRuntimeValuesConfigureNexssOTLPAndStandardOpenTelemetry(t *testing.T) {
 	manifest := deploymentTestManifest()
 	manifest.OPS.Deployment.RedisACL = nil
