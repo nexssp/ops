@@ -20,6 +20,13 @@ type TerminalUI struct {
 	color       bool
 }
 
+const (
+	setupStatusRequired  = "REQUIRED"
+	setupStatusSet       = "SET"
+	setupStatusAttention = "NEEDS ATTENTION"
+	setupStatusOptional  = "OPTIONAL"
+)
+
 // NewTerminalUI creates the standard terminal UI. Color is enabled only when
 // both streams are terminals and NO_COLOR is not set.
 func NewTerminalUI(input, output *os.File) *TerminalUI {
@@ -52,18 +59,35 @@ func (ui *TerminalUI) Error(message string) {
 }
 
 func (ui *TerminalUI) fieldStatus(status, label string) {
-	code := ""
-	switch status {
-	case "REQUIRED MISSING":
-		code = "31"
-	case "SET":
-		code = "32"
-	case "DEFAULT":
-		code = "33"
-	case "OPTIONAL":
-		code = "90"
-	}
+	code, _ := setupStatusColor(status)
 	ui.printStyled(code, fmt.Sprintf("[%s] %s", status, label))
+}
+
+func setupStatusColor(status string) (string, bool) {
+	switch status {
+	case setupStatusRequired, "REQUIRED MISSING":
+		return "91", true
+	case setupStatusSet:
+		return "32", true
+	case setupStatusAttention, "DEFAULT":
+		return "33", true
+	case setupStatusOptional:
+		return "", true
+	default:
+		return "", false
+	}
+}
+
+func setupOptionStatus(option string) (string, bool) {
+	if !strings.HasPrefix(option, "[") {
+		return "", false
+	}
+	status, _, found := strings.Cut(option[1:], "]")
+	if !found {
+		return "", false
+	}
+	_, known := setupStatusColor(status)
+	return status, known
 }
 
 func (ui *TerminalUI) printStyled(code, message string) {
@@ -87,7 +111,12 @@ func (ui *TerminalUI) Select(title string, options []string) (int, error) {
 	for {
 		_, _ = fmt.Fprintln(ui.output, safeTerminalText(title))
 		for index, option := range options {
-			_, _ = fmt.Fprintf(ui.output, "  %d) %s\n", index+1, safeTerminalText(option))
+			line := fmt.Sprintf("  %d) %s", index+1, option)
+			code := ""
+			if status, ok := setupOptionStatus(option); ok {
+				code, _ = setupStatusColor(status)
+			}
+			ui.printStyled(code, line)
 		}
 		_, _ = fmt.Fprintln(ui.output, "  0) Back/exit")
 		_, _ = fmt.Fprint(ui.output, "Choice: ")

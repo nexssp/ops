@@ -299,10 +299,10 @@ func TestTerminalUIFieldStatusUsesDistinctColors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"\x1b[31m[REQUIRED MISSING] Field\x1b[0m",
+		"\x1b[91m[REQUIRED MISSING] Field\x1b[0m",
 		"\x1b[32m[SET] Field\x1b[0m",
 		"\x1b[33m[DEFAULT] Field\x1b[0m",
-		"\x1b[90m[OPTIONAL] Field\x1b[0m",
+		"[OPTIONAL] Field\n",
 	} {
 		if !strings.Contains(string(contents), expected) {
 			t.Errorf("colored status output missing %q: %q", expected, contents)

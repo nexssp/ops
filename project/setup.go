@@ -99,26 +99,20 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 				settingChoices := make([]string, 0, len(group.settings)+1)
 				statusByID := checkStatusMap(checks)
 				for _, setting := range group.settings {
-					qualifier := "optional"
-					if settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks)) {
-						qualifier = "required"
-					}
-					status := statusByID[setting.ID]
-					if status == "" {
-						status = "not reported"
-					}
+					required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
+					status := setupSettingStatus(required, statusByID[setting.ID])
+					label := setting.Label
 					operation := values[setting.ID].Action
 					switch operation {
 					case SetupSet:
-						status = "new value entered"
+						label += " — new value entered"
 					case SetupClear:
-						status = "clear scheduled"
+						label += " — clear scheduled"
 					}
-					kind := "setting"
 					if setting.Secret {
-						kind = "secret"
+						label += " (secret)"
 					}
-					settingChoices = append(settingChoices, fmt.Sprintf("%s [%s; %s; %s]", setting.Label, qualifier, status, kind))
+					settingChoices = append(settingChoices, fmt.Sprintf("[%s] %s", status, label))
 				}
 				settingChoices = append(settingChoices, "Back to setup items")
 				settingChoice, err := ui.Select(group.label, settingChoices)
@@ -230,6 +224,23 @@ func providerDisplayName(provider Provider) string {
 	return category + " / " + provider.Name
 }
 
+func setupSettingStatus(required bool, status CheckStatus) string {
+	switch {
+	case status == CheckReady:
+		return setupStatusSet
+	case status == CheckInvalid || status == CheckWarning:
+		return setupStatusAttention
+	case required:
+		return setupStatusRequired
+	default:
+		return setupStatusOptional
+	}
+}
+
+func settingHasConfiguredValue(status CheckStatus) bool {
+	return status == CheckReady || status == CheckInvalid
+}
+
 func hasSetupSettingClass(settings []Setting, secret bool) bool {
 	for _, setting := range settings {
 		if setting.Secret == secret {
@@ -241,7 +252,8 @@ func hasSetupSettingClass(settings []Setting, secret bool) bool {
 
 func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel string, required bool, values SetupValues, checks []Check) error {
 	status := checkStatusMap(checks)[setting.ID]
-	canKeep := !required || status == CheckReady
+	canKeep := settingHasConfiguredValue(status)
+	canClear := !required && canKeep
 	options := make([]string, 0, 3)
 	operations := make([]SetupAction, 0, 3)
 	if canKeep {
@@ -250,7 +262,7 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel 
 	}
 	options = append(options, "Enter or replace value")
 	operations = append(operations, SetupSet)
-	if !required {
+	if canClear {
 		options = append(options, "Clear this optional value")
 		operations = append(operations, SetupClear)
 	}

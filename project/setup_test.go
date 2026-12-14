@@ -1,9 +1,11 @@
 package project
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -88,7 +90,7 @@ func TestRunSetupClearsOptionalValueExplicitly(t *testing.T) {
 	manifest.OPS.Setup.Catalog = nil
 	manifest.OPS.Setup.Settings = []Setting{{ID: "DATA_DIR", Label: "Data directory", Type: SettingString}}
 	project := testProjectContext(t, manifest)
-	client := &fakeAdapterClient{readinessQueue: [][]Check{{}, {}}}
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATA_DIR", Status: CheckReady}}, {}}}
 	ui := &fakeSetupUI{selects: []int{1, 1, 3, 0, 2}, confirms: []bool{true}, interactive: true}
 
 	if err := RunSetup(context.Background(), project, client, ui); err != nil {
@@ -272,7 +274,7 @@ func TestRunSetupGroupsProviderFieldsAndStaysInProviderMenu(t *testing.T) {
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
 	ui := &fakeSetupUI{
-		selects:     []int{2, 2, 2, 1, 2, 0, 0},
+		selects:     []int{2, 2, 1, 1, 1, 0, 0},
 		prompts:     []string{"private-google-secret", "public-google-client-id"},
 		interactive: true,
 	}
@@ -315,6 +317,100 @@ func TestRunSetupShowsTurnstileAsOneSecuritySetupItem(t *testing.T) {
 	}
 	if !strings.Contains(ui.menus[1], "TURNSTILE_SITE_KEY") || !strings.Contains(ui.menus[1], "TURNSTILE_SECRET_KEY") {
 		t.Fatalf("Turnstile site and secret keys were not grouped under the provider: %s", ui.menus[1])
+	}
+}
+
+func TestSetupSettingStatusReflectsConfigurationAndRequirement(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		required bool
+		status   CheckStatus
+		want     string
+	}{
+		{name: "required missing", required: true, status: CheckMissing, want: setupStatusRequired},
+		{name: "required invalid configured value", required: true, status: CheckInvalid, want: setupStatusAttention},
+		{name: "configured", required: true, status: CheckReady, want: setupStatusSet},
+		{name: "optional missing", status: CheckMissing, want: setupStatusOptional},
+		{name: "optional invalid configured value", status: CheckInvalid, want: setupStatusAttention},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := setupSettingStatus(test.required, test.status); got != test.want {
+				t.Fatalf("setupSettingStatus() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestEditSettingOffersKeepAndClearOnlyForConfiguredValues(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		required  bool
+		status    CheckStatus
+		wantKeep  bool
+		wantClear bool
+	}{
+		{name: "required unset", required: true, status: CheckMissing},
+		{name: "optional unset", status: CheckMissing},
+		{name: "configured required", required: true, status: CheckReady, wantKeep: true},
+		{name: "configured optional", status: CheckReady, wantKeep: true, wantClear: true},
+		{name: "configured but invalid optional", status: CheckInvalid, wantKeep: true, wantClear: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+			setting := Setting{ID: "VALUE", Label: "Value"}
+			checks := []Check{{ID: setting.ID, Status: test.status}}
+			if err := editSetting(context.Background(), ui, setting, setting.Label, test.required, SetupValues{}, checks); err != nil {
+				t.Fatalf("editSetting() error = %v", err)
+			}
+			gotKeep := strings.Contains(ui.menus[0], "Keep current value")
+			if gotKeep != test.wantKeep {
+				t.Fatalf("keep-current option present = %t, want %t: %s", gotKeep, test.wantKeep, ui.menus[0])
+			}
+			gotClear := strings.Contains(ui.menus[0], "Clear this optional value")
+			if gotClear != test.wantClear {
+				t.Fatalf("clear option present = %t, want %t: %s", gotClear, test.wantClear, ui.menus[0])
+			}
+		})
+	}
+}
+
+func TestTerminalUISelectColorsSetupStatuses(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "terminal-output-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+
+	ui := &TerminalUI{
+		output:      output,
+		reader:      bufio.NewReader(strings.NewReader("0\n")),
+		interactive: true,
+		color:       true,
+	}
+	if _, err := ui.Select("Settings", []string{
+		"[REQUIRED] Database URL",
+		"[SET] API endpoint",
+		"[NEEDS ATTENTION] Optional key",
+		"[OPTIONAL] Debug mode",
+	}); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := io.ReadAll(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\x1b[91m  1) [REQUIRED] Database URL\x1b[0m\n",
+		"\x1b[32m  2) [SET] API endpoint\x1b[0m\n",
+		"\x1b[33m  3) [NEEDS ATTENTION] Optional key\x1b[0m\n",
+		"  4) [OPTIONAL] Debug mode\n",
+	} {
+		if !strings.Contains(string(contents), want) {
+			t.Errorf("terminal output missing %q: %q", want, contents)
+		}
 	}
 }
 
