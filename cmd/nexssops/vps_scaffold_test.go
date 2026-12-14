@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nexssp/ops/project"
 	"gopkg.in/yaml.v3"
+
+	"github.com/nexssp/ops/project"
 )
 
 func TestRunVPSScaffoldWritesProjectSpecificManifest(t *testing.T) {

@@ -51,6 +51,21 @@ func (ui *TerminalUI) Error(message string) {
 	ui.printStyled("31", message)
 }
 
+func (ui *TerminalUI) fieldStatus(status, label string) {
+	code := ""
+	switch status {
+	case "REQUIRED MISSING":
+		code = "31"
+	case "SET":
+		code = "32"
+	case "DEFAULT":
+		code = "33"
+	case "OPTIONAL":
+		code = "90"
+	}
+	ui.printStyled(code, fmt.Sprintf("[%s] %s", status, label))
+}
+
 func (ui *TerminalUI) printStyled(code, message string) {
 	if ui.output == nil {
 		return

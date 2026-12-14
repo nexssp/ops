@@ -111,6 +111,7 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.LocalBackupDirectory == "" {
 		binding.LocalBackupDirectory = defaultLocalBackupDirectory(profilesPath, projectName)
 	}
+	showTargetSetupChecklist(ui, targetSetupChecklistFields(project, profile, binding, profilesPath))
 	if !bindingExists {
 		ui.Info("Configure this project's release root and runtime bindings in the private target profile.")
 	} else if profileExists {
@@ -274,6 +275,131 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	}
 	ui.Success("Private VPS target profile saved with mode 0600.")
 	return nil
+}
+
+type targetSetupStatusField struct {
+	label        string
+	value        string
+	required     bool
+	defaultValue string
+}
+
+func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, binding VPSProjectTarget, profilesPath string) []targetSetupStatusField {
+	deployment := project.Manifest.OPS.Deployment
+	sshPortValue := ""
+	if profile.SSH.Port > 0 {
+		sshPortValue = strconv.Itoa(profile.SSH.Port)
+	}
+	fields := []targetSetupStatusField{
+		{label: "SSH host", value: profile.SSH.Host, required: true},
+		{label: "SSH user", value: profile.SSH.User, required: true},
+		{label: "SSH port", value: sshPortValue, defaultValue: "22"},
+		{label: "SSH identity file", value: profile.SSH.IdentityFile},
+		{label: "Known hosts file", value: profile.SSH.KnownHostsFile},
+		{label: "Remote release root", value: binding.Root, required: true},
+	}
+	if deployment.PostgresBackup != nil {
+		fields = append(fields,
+			targetSetupStatusField{label: "Remote backup root", value: binding.BackupRoot, required: true},
+			targetSetupStatusField{label: "Local PostgreSQL backup download directory", value: binding.LocalBackupDirectory, defaultValue: defaultLocalBackupDirectory(profilesPath, project.Manifest.Project.Name)},
+		)
+	}
+	if deployment.Runtime.Kind == "systemd" {
+		fields = append(fields, targetSetupStatusField{label: "Systemd service", value: binding.Service, required: true})
+	}
+	if deployment.Runtime.PublicDirectory != "" {
+		fields = append(fields, targetSetupStatusField{label: "External public root", value: binding.PublicRoot, required: true})
+	}
+	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != ""
+	if needsEnvironmentFile || binding.EnvironmentFile != "" {
+		fields = append(fields,
+			targetSetupStatusField{label: "Environment file", value: binding.EnvironmentFile, required: needsEnvironmentFile},
+			targetSetupStatusField{label: "Environment file mode", value: binding.EnvironmentFileMode, defaultValue: "0600"},
+		)
+		if binding.EnvironmentFileMode == "0640" {
+			fields = append(fields, targetSetupStatusField{label: "Environment file group", value: binding.EnvironmentFileGroup, required: true})
+		}
+	}
+	fields = append(fields, targetSetupStatusField{label: "Health-check base URL", value: binding.HealthBaseURL, required: true})
+	if deployment.RedisACL != nil || profile.Redis != nil {
+		redis := VPSRedisTarget{}
+		if profile.Redis != nil {
+			redis = *profile.Redis
+		}
+		tlsDefault := "false"
+		redisRequired := deployment.RedisACL != nil
+		if deployment.RedisACL != nil && deployment.RedisACL.RequireTLS {
+			tlsDefault = "true"
+		}
+		tlsValue := ""
+		portValue := ""
+		databaseValue := ""
+		if profile.Redis != nil {
+			tlsValue = strconv.FormatBool(redis.TLS)
+			if redis.Port > 0 {
+				portValue = strconv.Itoa(redis.Port)
+			}
+			databaseValue = strconv.Itoa(redis.Database)
+		}
+		fields = append(fields,
+			targetSetupStatusField{label: "Redis host", value: redis.Host, required: redisRequired},
+			targetSetupStatusField{label: "Redis port", value: portValue, required: redisRequired},
+			targetSetupStatusField{label: "Redis provisioning admin user", value: redis.AdminUser, required: redisRequired},
+			targetSetupStatusField{label: "Use Redis TLS", value: tlsValue, defaultValue: tlsDefault},
+			targetSetupStatusField{label: "Redis database number", value: databaseValue, defaultValue: "0"},
+		)
+	}
+	if deployment.Observability.Provider == "openobserve" || profile.OpenObserve != nil {
+		endpoint, authSecretRef := "", ""
+		if profile.OpenObserve != nil {
+			endpoint = profile.OpenObserve.Endpoint
+			authSecretRef = profile.OpenObserve.AuthSecretRef
+		}
+		fields = append(fields, targetSetupStatusField{label: "OpenObserve OTLP endpoint", value: endpoint})
+		if deployment.Observability.AuthSecretSetting == "" {
+			fields = append(fields, targetSetupStatusField{label: "OpenObserve auth secret reference", value: authSecretRef})
+		}
+	}
+	return fields
+}
+
+func targetSetupFieldStatus(field targetSetupStatusField) string {
+	value := strings.TrimSpace(field.value)
+	if value != "" {
+		if field.defaultValue != "" && value == field.defaultValue {
+			return "DEFAULT"
+		}
+		return "SET"
+	}
+	if field.defaultValue != "" {
+		return "DEFAULT"
+	}
+	if field.required {
+		return "REQUIRED MISSING"
+	}
+	return "OPTIONAL"
+}
+
+func showTargetSetupChecklist(ui SetupUI, fields []targetSetupStatusField) {
+	ui.Info("Private VPS target profile field status (configured values are hidden):")
+	for _, field := range fields {
+		status := targetSetupFieldStatus(field)
+		if printer, ok := ui.(interface{ fieldStatus(status, label string) }); ok {
+			printer.fieldStatus(status, field.label)
+			continue
+		}
+		message := fmt.Sprintf("[%s] %s", status, field.label)
+		switch status {
+		case "REQUIRED MISSING":
+			ui.Error(message)
+		case "SET":
+			ui.Success(message)
+		case "DEFAULT":
+			ui.Warn(message)
+		default:
+			ui.Info(message)
+		}
+	}
 }
 
 func ensureTargetProfilesPathOutsideProject(profilesPath, projectDir string) error {

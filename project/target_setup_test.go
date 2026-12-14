@@ -2,9 +2,11 @@ package project
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -99,4 +101,109 @@ func TestEnsureTargetProfilesPathOutsideProject(t *testing.T) {
 			t.Fatal("expected file symlink into repository to be rejected")
 		}
 	})
+}
+
+func TestTargetSetupFieldStatus(t *testing.T) {
+	tests := []struct {
+		name  string
+		field targetSetupStatusField
+		want  string
+	}{
+		{name: "required missing", field: targetSetupStatusField{label: "SSH host", required: true}, want: "REQUIRED MISSING"},
+		{name: "set", field: targetSetupStatusField{label: "SSH host", value: "vps.example", required: true}, want: "SET"},
+		{name: "configured default", field: targetSetupStatusField{label: "Environment file mode", value: "0600", defaultValue: "0600"}, want: "DEFAULT"},
+		{name: "available default", field: targetSetupStatusField{label: "SSH port", defaultValue: "22"}, want: "DEFAULT"},
+		{name: "optional", field: targetSetupStatusField{label: "Known hosts file"}, want: "OPTIONAL"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := targetSetupFieldStatus(test.field); got != test.want {
+				t.Fatalf("targetSetupFieldStatus() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *testing.T) {
+	deployment := &DeploymentSpec{
+		Runtime:        RuntimeSpec{Kind: "systemd", PublicDirectory: "public"},
+		Environment:    []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}},
+		PostgresBackup: &PostgresBackupSpec{},
+		RedisACL:       &RedisACLSpec{RequireTLS: true},
+		Observability:  OpenObserveSpec{Provider: "openobserve"},
+	}
+	project := ProjectContext{Manifest: Manifest{
+		Project: ProjectMetadata{Name: "demo"},
+		OPS:     OPSMetadata{Deployment: deployment},
+	}}
+	profile := VPSProfile{SSH: VPSSSHConfig{Host: "ssh.example", User: "deploy", Port: 22, IdentityFile: "/home/user/.ssh/id_ed25519"}}
+	binding := VPSProjectTarget{Root: "/srv/demo", PublicRoot: "/srv/demo/public", EnvironmentFile: "/etc/demo.env", EnvironmentFileMode: "0640", EnvironmentFileGroup: "www-data"}
+	fields := targetSetupChecklistFields(project, profile, binding, filepath.Join(t.TempDir(), "targets.yml"))
+	statuses := make(map[string]string, len(fields))
+	for _, field := range fields {
+		statuses[field.label] = targetSetupFieldStatus(field)
+	}
+	for label, want := range map[string]string{
+		"SSH host":            "SET",
+		"SSH port":            "DEFAULT",
+		"Remote release root": "SET",
+		"Remote backup root":  "REQUIRED MISSING",
+		"Local PostgreSQL backup download directory": "DEFAULT",
+		"Systemd service":                   "REQUIRED MISSING",
+		"External public root":              "SET",
+		"Environment file":                  "SET",
+		"Environment file mode":             "SET",
+		"Environment file group":            "SET",
+		"Health-check base URL":             "REQUIRED MISSING",
+		"Redis host":                        "REQUIRED MISSING",
+		"Use Redis TLS":                     "DEFAULT",
+		"Redis database number":             "DEFAULT",
+		"OpenObserve OTLP endpoint":         "OPTIONAL",
+		"OpenObserve auth secret reference": "OPTIONAL",
+	} {
+		if got := statuses[label]; got != want {
+			t.Errorf("status for %q = %q, want %q", label, got, want)
+		}
+	}
+
+	ui := &fakeSetupUI{}
+	showTargetSetupChecklist(ui, fields)
+	messages := strings.Join(ui.messages, "\n")
+	for _, privateValue := range []string{"ssh.example", "deploy", "/home/user/.ssh/id_ed25519", "/srv/demo", "/etc/demo.env", "www-data"} {
+		if strings.Contains(messages, privateValue) {
+			t.Errorf("checklist exposed configured value %q", privateValue)
+		}
+	}
+	if !strings.Contains(messages, "[REQUIRED MISSING] SSH host") && !strings.Contains(messages, "[SET] SSH host") {
+		t.Fatal("checklist omitted the SSH host status")
+	}
+}
+
+func TestTerminalUIFieldStatusUsesDistinctColors(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "terminal-output-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	ui := &TerminalUI{output: output, color: true}
+	for _, status := range []string{"REQUIRED MISSING", "SET", "DEFAULT", "OPTIONAL"} {
+		ui.fieldStatus(status, "Field")
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := io.ReadAll(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"\x1b[31m[REQUIRED MISSING] Field\x1b[0m",
+		"\x1b[32m[SET] Field\x1b[0m",
+		"\x1b[33m[DEFAULT] Field\x1b[0m",
+		"\x1b[90m[OPTIONAL] Field\x1b[0m",
+	} {
+		if !strings.Contains(string(contents), expected) {
+			t.Errorf("colored status output missing %q: %q", expected, contents)
+		}
+	}
 }

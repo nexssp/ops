@@ -11,8 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nexssp/ops/project"
 	"gopkg.in/yaml.v3"
+
+	"github.com/nexssp/ops/project"
 )
 
 const maxVPSScaffoldManifestSize = 1 << 20
