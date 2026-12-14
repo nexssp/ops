@@ -4,6 +4,18 @@ OPS provides a reusable `vps` adapter for projects that opt into its manifest-dr
 
 The driver assumes the VPS is already provisioned. It does not install PostgreSQL, Redis, nginx, PHP-FPM, systemd units, or OpenObserve. The SSH account needs write access to the declared release and backup locations and strict host-key trust. System-level services require non-interactive permission to restart only the declared unit; user-level services run as the SSH account through its existing systemd user manager.
 
+## Create a project-specific scaffold
+
+From a project directory, run:
+
+```sh
+nexssops vps:init
+```
+
+The command creates `nexss.ops.yml` when absent or merges missing VPS settings into an existing file. It fills only absent or blank fields, preserving existing non-blank values, setup settings, comments, and unrelated YAML nodes. It derives `project.name` from the directory only when missing, sets `ops.adapter: vps` only when missing, and supplies `ops.deployment.root_template: /home/{username}/apps/{project}` only when no value exists. It prompts only for missing project-specific values; build steps are optional and are prompted only if the manifest has no `build` field. A complete VPS configuration is left unchanged. Existing conflicting adapters or deployment drivers, malformed YAML, and invalid known settings stop the command without writing. OPS still enforces its strict schema when loading the result, so preserved unsupported fields may need correction. The scaffold remains separate from `ui:init`.
+
+This is configuration generation only: it leaves `_nexss.yml` untouched, does not contact or provision a VPS, install software or services, collect SSH details, or deploy. SSH routing and service-specific paths are collected later by `nexssops target` into a private profile outside the repository. Review the generated manifest, add any project-specific environment and backup configuration, and validate the deployment plan before deploying.
+
 ## Guided commands
 
 From a project directory containing `nexss.ops.yml`:

@@ -23,6 +23,11 @@ func main() {
 	switch cmd {
 	case "ui:init", "ui:scaffold", "ui":
 		handleUIScaffold(subArgs)
+	case "vps:init", "vps:scaffold":
+		if err := handleVPSScaffold(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "vps:init: %v\n", err)
+			os.Exit(1)
+		}
 	case "backend", "backend:gen":
 		handleBackendGen(subArgs)
 	case "sdk", "sdk:gen", "codegen":
@@ -599,6 +604,8 @@ func printHelp() {
 Usage:
   nexssops ui:init [--force] [--api-manifest <file>] [--scan <dir>...]
     Scaffold SvelteKit 3 + Svelte 5 and generate its API client
+  nexssops vps:init
+    Create or extend a project-specific VPS manifest
   nexssops backend [flags] [root...]
     Generate a Flow/Kernel HTTP backend from action routes
   nexssops sdk [flags] [root...]

@@ -18,6 +18,7 @@ import (
 const (
 	DeploymentSchemaVersion = 1
 	TargetProfilesVersion   = 1
+	DefaultVPSRootTemplate  = "/home/{username}/apps/{project}"
 	maxTargetProfilesSize   = 1 << 20
 )
 

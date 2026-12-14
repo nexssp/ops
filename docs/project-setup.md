@@ -94,6 +94,7 @@ Supported field types are `string`, `url`, `email`, `integer`, and `boolean`. Th
 ## Commands
 
 ```sh
+nexssops vps:init
 nexssops setup
 nexssops providers list
 nexssops providers info database/postgresql
@@ -114,6 +115,8 @@ nexssops rollback
 ```
 
 Without `--project`, OPS reads `nexss.ops.yml` from the current folder only; it does not search parent folders or fall back to `_nexss.yml`. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssops project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
+
+Run `nexssops vps:init` in a project folder to create or extend a project-specific VPS `nexss.ops.yml`; it fills only missing or blank VPS fields and preserves existing values and unrelated YAML. It is separate from `ui:init`, does not edit `_nexss.yml`, and does not provision or deploy a VPS. See [Create a project-specific scaffold](vps-deployment.md#create-a-project-specific-scaffold).
 
 `deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssops deploy` action. For a VPS project with an external runtime environment, `nexssops env review` reads the bounded remote file over strict-host SSH and displays only declared runtime settings; secret values and undeclared variables are omitted. `nexssops env import` previews and, after confirmation, imports only present manifest-bound values into local OPS settings. Matching local values are replaced, while absent or undeclared settings and the VPS file are unchanged. Secret values are stored in native credential storage. Import is local-only: it does not change the remote environment; a later environment update or deploy remains a separate confirmed action and may trigger project-specific startup behavior. `nexssops env edit` opens the local declared-settings workflow; it does not edit the remote file. `nexssops env update` writes the configured runtime environment, restarts a systemd runtime or health-checks a static site without restarting, and never builds or switches code. `nexssops env undo` restores the one-step previous environment and uses the same systemd-versus-static behavior. Static build-time settings need a new release. These commands accept `--help`.
 
