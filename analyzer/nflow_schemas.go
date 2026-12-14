@@ -283,6 +283,7 @@ func sameSchemaDefinition(a, b StructDefinition) bool {
 func (a *flowAnalyzer) applyFlowPipelineSchemas(contract *ActionContract, modifiers []string, signature compiler.PipelineSignature, hasSignature bool, file string, line int) {
 	var requestName, responseName string
 	requestDeclared, responseDeclared := false, false
+	requestStrict, responseStrict := false, false
 	for _, raw := range modifiers {
 		key, value, hasValue := strings.Cut(strings.TrimSpace(raw), "=")
 		if !hasValue {
@@ -290,23 +291,24 @@ func (a *flowAnalyzer) applyFlowPipelineSchemas(contract *ActionContract, modifi
 		}
 		key = strings.TrimSpace(compiler.ModifierName(key))
 		name := strings.TrimSpace(flowModifierValue(value))
-		name = strings.TrimPrefix(name, "!")
+		strict := strings.HasPrefix(name, "!")
+		name = flowSchemaTypeExpression(name)
 		switch key {
 		case "request-schema", "in-schema":
-			requestDeclared, requestName = true, name
+			requestDeclared, requestName, requestStrict = true, name, strict
 		case "response-schema", "out-schema":
-			responseDeclared, responseName = true, name
+			responseDeclared, responseName, responseStrict = true, name, strict
 		}
 	}
 
 	if hasSignature {
 		signatureRequest, signatureHasRequest := flowPipelineSelectionType(signature.Input)
 		signatureResponse, signatureHasResponse := flowPipelineSelectionType(signature.Output)
-		if requestDeclared && (!signatureHasRequest || flowSchemaTypeExpression(requestName) != signatureRequest) {
-			a.addFlowPipelineSignatureConflict(file, line, contract.Name, "request", signatureRequest, requestName)
+		if requestDeclared && (!signatureHasRequest || flowSchemaTypeExpression(requestName) != signatureRequest || requestStrict != signature.Input.Strict) {
+			a.addFlowPipelineSignatureConflict(file, line, contract.Name, "request", flowPipelineSelectionExpression(signature.Input), flowSchemaModifierExpression(requestName, requestStrict))
 		}
-		if responseDeclared && (!signatureHasResponse || flowSchemaTypeExpression(responseName) != signatureResponse) {
-			a.addFlowPipelineSignatureConflict(file, line, contract.Name, "response", signatureResponse, responseName)
+		if responseDeclared && (!signatureHasResponse || flowSchemaTypeExpression(responseName) != signatureResponse || responseStrict != signature.Output.Strict) {
+			a.addFlowPipelineSignatureConflict(file, line, contract.Name, "response", flowPipelineSelectionExpression(signature.Output), flowSchemaModifierExpression(responseName, responseStrict))
 		}
 		requestName, requestDeclared = signatureRequest, signatureHasRequest
 		responseName, responseDeclared = signatureResponse, signatureHasResponse
@@ -366,6 +368,28 @@ func flowPipelineSelectionType(selection compiler.PipelineSchemaSelection) (stri
 
 func flowSchemaTypeExpression(name string) string {
 	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "!"))
+}
+
+func flowPipelineSelectionExpression(selection compiler.PipelineSchemaSelection) string {
+	if selection.Name == "" {
+		return ""
+	}
+	var expression strings.Builder
+	if selection.Strict {
+		expression.WriteByte('!')
+	}
+	if selection.Array {
+		expression.WriteString("[]")
+	}
+	expression.WriteString(selection.Name)
+	return expression.String()
+}
+
+func flowSchemaModifierExpression(name string, strict bool) string {
+	if strict {
+		return "!" + name
+	}
+	return name
 }
 
 func (a *flowAnalyzer) addFlowPipelineSignatureConflict(file string, line int, action, side, signatureType, modifierType string) {

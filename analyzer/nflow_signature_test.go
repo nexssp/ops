@@ -129,3 +129,54 @@ func TestNFlowSignatureAndSchemaModifiersMustAgree(t *testing.T) {
 		t.Fatalf("diagnostics = %+v; want a clear conflict for duplicate route contracts", report.Diagnostics)
 	}
 }
+
+func TestNFlowSignatureAndSchemaModifiersMustAgreeOnStrictness(t *testing.T) {
+	tests := []struct {
+		name          string
+		pipeline      string
+		wantSignature string
+		wantModifier  string
+	}{
+		{
+			name:          "request",
+			pipeline:      `@pipeline strict_request(request: !Request): Response :route="POST /api/strict-request" :request-schema=Request :response-schema=Response`,
+			wantSignature: `"!Request"`,
+			wantModifier:  `"Request"`,
+		},
+		{
+			name:          "response",
+			pipeline:      `@pipeline strict_response(request: Request): !Response :route="POST /api/strict-response" :request-schema=Request :response-schema=Response`,
+			wantSignature: `"!Response"`,
+			wantModifier:  `"Response"`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFlow(t, root, "routes.nflow", `@schema Request {
+  Name! string `+"`json:\"name\"`"+`
+}
+@schema Response {
+  OK! bool `+"`json:\"ok\"`"+`
+}
+`+test.pipeline+`
+  runtime.noop
+@end
+`)
+
+			report, err := analyzer.Analyze(root)
+			if err != nil {
+				t.Fatalf("Analyze: %v", err)
+			}
+			for _, diagnostic := range report.Diagnostics {
+				if diagnostic.Rule == "nflow/signature-schema-conflict" &&
+					strings.Contains(diagnostic.Message, test.wantSignature) &&
+					strings.Contains(diagnostic.Message, test.wantModifier) {
+					return
+				}
+			}
+			t.Fatalf("diagnostics = %+v; want a strictness conflict showing %s and %s", report.Diagnostics, test.wantSignature, test.wantModifier)
+		})
+	}
+}
