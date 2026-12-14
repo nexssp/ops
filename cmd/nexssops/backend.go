@@ -282,7 +282,7 @@ func selectedBackendRouteCount(actions []analyzer.ActionContract, flowRoutes []a
 }
 
 func printBackendHelp() {
-	fmt.Fprintln(os.Stderr, `Usage: nexssp backend [flags] [root...]
+	fmt.Fprintln(os.Stderr, `Usage: nexssops backend [flags] [root...]
 
 Generate a self-contained Flow/Kernel HTTP server bootstrap from explicitly routed actions and NFlow pipelines.
 
@@ -300,7 +300,7 @@ Flags:
   --help                        Show this help
 
 Example:
-  nexssp backend --scan . --route-manifest routes.json --out app/backend_server_gen.go --package app --selector SelectAppActions
+  nexssops backend --scan . --route-manifest routes.json --out app/backend_server_gen.go --package app --selector SelectAppActions
 
 The generated server accepts app compiler bundles, an optional http.ServeMux configurator, and middleware; the selector can be used by an app-owned server.
 Only routes explicitly declared by Go actions, NFlow pipelines, or the optional route manifest are mounted; OPS does not invent routes or action implementations.

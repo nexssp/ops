@@ -40,14 +40,14 @@ tasks:
     deps: [frontend:build]
     cmds:
       - mkdir -p bin
-      - go build -trimpath -o bin/nexssp ./cmd/nexssp
+      - go build -trimpath -o bin/nexssops ./cmd/nexssops
       - go build -trimpath -o bin/nexss ./cmd/nexss
       - go build -trimpath -o bin/local-nats ./cmd/local-nats
   install:
-    desc: Install the nexssp and nexss commands
+    desc: Install the nexssops and nexss commands
     deps: [frontend:build]
     cmds:
-      - go install ./cmd/nexssp
+      - go install ./cmd/nexssops
       - go install ./cmd/nexss
   tidy:
     desc: go mod tidy

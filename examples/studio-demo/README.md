@@ -46,7 +46,7 @@ The override is ignored unless `APP_ENV` is `dev`, `development`, or `test` **an
 `backend_server_gen.go` is checked in so the demo can be started with `go run`. If you edit a Go action binding or the NFlow route, regenerate the analyzed route table:
 
 ```sh
-go run ./cmd/nexssp backend \
+go run ./cmd/nexssops backend \
   --scan ./examples/studio-demo \
   --out ./examples/studio-demo/backend_server_gen.go \
   --package main \

@@ -13,7 +13,7 @@ import (
 
 func handleFlowStudio(args []string) {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Println("Usage: nexssp studio [file.nflow]")
+		fmt.Println("Usage: nexssops studio [file.nflow]")
 		fmt.Println("Open a local Svelte Studio for one Flow file. With no path, opens app.nflow or the first .nflow file in the current directory.")
 		return
 	}
@@ -32,11 +32,11 @@ func handleFlowStudio(args []string) {
 
 func resolveStudioFile(args []string) (string, error) {
 	if len(args) > 1 {
-		return "", fmt.Errorf("usage: nexssp studio [file.nflow]")
+		return "", fmt.Errorf("usage: nexssops studio [file.nflow]")
 	}
 	if len(args) == 1 {
 		if strings.HasPrefix(args[0], "-") {
-			return "", fmt.Errorf("unsupported option %q; use `nexssp studio --help`", args[0])
+			return "", fmt.Errorf("unsupported option %q; use `nexssops studio --help`", args[0])
 		}
 		return args[0], nil
 	}
@@ -52,5 +52,5 @@ func resolveStudioFile(args []string) (string, error) {
 			return entry.Name(), nil
 		}
 	}
-	return "", fmt.Errorf("no .nflow file found; pass one explicitly, for example `nexssp studio ./app.nflow`")
+	return "", fmt.Errorf("no .nflow file found; pass one explicitly, for example `nexssops studio ./app.nflow`")
 }

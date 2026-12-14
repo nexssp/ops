@@ -8,7 +8,7 @@ import (
 
 func TestRunFlowDoesNotDuplicateNativeBundles(t *testing.T) {
 	flowPath := filepath.Join(t.TempDir(), "native-defaults-smoke.nflow")
-	source := `@description "nexssp Flow native-defaults regression test"
+	source := `@description "nexssops Flow native-defaults regression test"
 @assert: result.value == 7
 { value: 7 }
 `
@@ -17,7 +17,7 @@ func TestRunFlowDoesNotDuplicateNativeBundles(t *testing.T) {
 	}
 
 	if code := runFlowCLI([]string{flowPath, "--json"}); code != 0 {
-		t.Fatalf("nexssp Flow execution exited with code %d; Flow's native defaults must be installed exactly once", code)
+		t.Fatalf("nexssops Flow execution exited with code %d; Flow's native defaults must be installed exactly once", code)
 	}
 }
 
@@ -27,6 +27,6 @@ func TestRunFlowCLIForwardsExplainPlan(t *testing.T) {
 		t.Fatalf("write Flow explain program: %v", err)
 	}
 	if code := runFlowCLI([]string{"explain", "--plan", "--json", flowPath}); code != 0 {
-		t.Fatalf("nexssp Flow Explain exited with code %d", code)
+		t.Fatalf("nexssops Flow Explain exited with code %d", code)
 	}
 }

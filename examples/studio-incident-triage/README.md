@@ -8,22 +8,22 @@ The example is intentionally local and read-only: it does not page anyone, open 
 
 ## Start Studio
 
-Install the v0.2.0 CLI once (requires Go 1.27.3 or later):
+From an OPS source checkout, build the embedded Studio assets and install the command-line tools (requires Go 1.27.5 or later, Node.js 22 or later, and Task):
 
 ```sh
-go install github.com/nexssp/ops/cmd/nexssp@v0.2.0
+task install
 ```
 
 From this example directory, start Studio with the installed CLI:
 
 ```sh
-nexssp studio
+nexssops studio
 ```
 
 If you're running from an OPS source checkout instead, use this command from the same example directory:
 
 ```sh
-go run ../../cmd/nexssp studio
+go run ../../cmd/nexssops studio
 ```
 
 Because the entrypoint is named `app.nflow`, Studio finds it automatically. Open the loopback URL printed in the terminal. No Node.js setup is needed to use the bundled Studio UI.
@@ -42,10 +42,10 @@ To explore other outcomes, try changing `data_integrity_risk` to `true` or setti
 
 ## Run without Studio
 
-The same entrypoint can run from the command line using the pinned Flow runtime bundled with `nexssp`:
+The same entrypoint can run from the command line using the pinned Flow runtime bundled with `nexssops`:
 
 ```sh
-nexssp flow ./app.nflow "$(cat incident.json)" --json
+nexssops flow ./app.nflow "$(cat incident.json)" --json
 ```
 
 Studio's **Run flow** action uses that same Flow CLI path. **Validate** and **Explain** remain separate actions; Explain uses Flow's native `explain --plan --json` output for each source module.

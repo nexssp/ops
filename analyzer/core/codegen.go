@@ -183,7 +183,7 @@ func generateAppApiBarrel() []byte {
 	return []byte(`/**
  * App-level API barrel.
  *
- * Written once by 'nexssp sdk', then preserved on subsequent runs so you
+ * Written once by 'nexssops sdk', then preserved on subsequent runs so you
  * can adjust the merge or add your own exports without losing edits.
  *
  * Ownership:

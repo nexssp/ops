@@ -62,7 +62,7 @@ func (a *Analyzer) correlateAndValidate() {
 
 	// Store convention checks run here, in the analysis pipeline, so the
 	// resulting diagnostics are counted in the report summary and can
-	// abort 'nexssp sdk' before any file is written. The clustering logic
+	// abort 'nexssops sdk' before any file is written. The clustering logic
 	// is shared with codegen — running it twice is idempotent and cheap.
 	a.validateStoreConventions()
 }

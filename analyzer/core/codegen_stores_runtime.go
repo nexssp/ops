@@ -11,7 +11,7 @@ package core
 // to declare an index signature.
 
 const runtimeEntityStoreTS = `// ⚠️  Write-once support code for generated entity stores.
-// You may edit this file — subsequent 'nexssp sdk' runs will not overwrite it.
+// You may edit this file — subsequent 'nexssops sdk' runs will not overwrite it.
 // Delete it to force regeneration on the next run.
 
 import type { ZodType } from 'zod';
@@ -133,7 +133,7 @@ export function createEntityStore<
 `
 
 const runtimeFormStoreTS = `// ⚠️  Write-once support code for generated form stores.
-// You may edit this file — subsequent 'nexssp sdk' runs will not overwrite it.
+// You may edit this file — subsequent 'nexssops sdk' runs will not overwrite it.
 // Delete it to force regeneration on the next run.
 
 import type { ZodType } from 'zod';
@@ -197,7 +197,7 @@ export function createFormStore<Req extends object, Res>(cfg: FormConfig<Req, Re
 `
 
 const runtimeStreamStoreTS = `// ⚠️  Write-once support code for generated stream stores.
-// You may edit this file — subsequent 'nexssp sdk' runs will not overwrite it.
+// You may edit this file — subsequent 'nexssops sdk' runs will not overwrite it.
 // Delete it to force regeneration on the next run.
 
 export interface StreamConfig<E> {
@@ -267,7 +267,7 @@ export function createStreamStore<E = unknown>(cfg: StreamConfig<E>) {
 `
 
 const runtimeIndexTS = `// ⚠️  Write-once barrel for the generated store runtime.
-// You may edit this file — subsequent 'nexssp sdk' runs will not overwrite it.
+// You may edit this file — subsequent 'nexssops sdk' runs will not overwrite it.
 
 export { createEntityStore } from './entity.svelte';
 export { createFormStore }   from './form.svelte';

@@ -22,7 +22,7 @@ task pre-push   # formatting, lint, and race-enabled tests
 task ci         # full local CI gate
 ```
 
-Run the relevant `nexssp` command against a representative Go project when changing analysis or code generation. Treat generated output carefully: SDK files marked write-once are preserved when users edit them unless `--force` is supplied.
+Run the relevant `nexssops` command against a representative Go project when changing analysis or code generation. Treat generated output carefully: SDK files marked write-once are preserved when users edit them unless `--force` is supplied.
 
 New dependencies should be justified and reviewed for maintenance and licensing. Do not commit credentials, generated build artifacts, or local application data.
 

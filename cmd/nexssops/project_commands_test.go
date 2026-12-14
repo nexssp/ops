@@ -86,10 +86,10 @@ func TestRootCommandHelpShowsUsage(t *testing.T) {
 		run  func() error
 		want string
 	}{
-		{name: "releases", run: func() error { return handleProjectReleases([]string{"--help"}) }, want: "Usage: nexssp releases"},
-		{name: "env", run: func() error { return handleProjectEnv([]string{"--help"}) }, want: "Usage: nexssp env"},
-		{name: "database", run: func() error { return handleProjectDatabase([]string{"--help"}) }, want: "Usage: nexssp db"},
-		{name: "providers", run: func() error { return handleProjectProviders([]string{"--help"}) }, want: "Usage: nexssp providers"},
+		{name: "releases", run: func() error { return handleProjectReleases([]string{"--help"}) }, want: "Usage: nexssops releases"},
+		{name: "env", run: func() error { return handleProjectEnv([]string{"--help"}) }, want: "Usage: nexssops env"},
+		{name: "database", run: func() error { return handleProjectDatabase([]string{"--help"}) }, want: "Usage: nexssops db"},
+		{name: "providers", run: func() error { return handleProjectProviders([]string{"--help"}) }, want: "Usage: nexssops providers"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -113,7 +113,7 @@ func TestDatabaseHelpDoesNotAdvertiseProjectOption(t *testing.T) {
 		printHelp()
 		return nil
 	})
-	if strings.Contains(rootHelp, "nexssp db <init|update|provision> [--project") {
+	if strings.Contains(rootHelp, "nexssops db <init|update|provision> [--project") {
 		t.Fatalf("root help advertises unsupported db --project option")
 	}
 }
@@ -137,7 +137,7 @@ func TestUIScaffoldHelpDoesNotCreateScaffold(t *testing.T) {
 		handleUIScaffold([]string{"--help"})
 		return nil
 	})
-	if !strings.Contains(output, "Usage: nexssp ui:init") {
+	if !strings.Contains(output, "Usage: nexssops ui:init") {
 		t.Fatalf("ui:init help output = %q, want usage", output)
 	}
 	if _, err := os.Stat(filepath.Join(projectDir, "ui")); !os.IsNotExist(err) {
@@ -274,7 +274,7 @@ ops:
 	}
 
 	err := runProjectCommand("deploy", []string{"--project", projectDir})
-	if err == nil || !strings.Contains(err.Error(), "run nexssp project --project") {
+	if err == nil || !strings.Contains(err.Error(), "run nexssops project --project") {
 		t.Fatalf("runProjectCommand(deploy) error = %v, want native workflow guidance", err)
 	}
 }

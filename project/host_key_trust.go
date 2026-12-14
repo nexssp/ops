@@ -265,7 +265,7 @@ func RunProjectHostKeyTrust(ctx context.Context, project ProjectContext, profile
 	}
 	profile, exists := config.Profiles[profileName]
 	if !exists {
-		return fmt.Errorf("private VPS target profile %q is not configured; run nexssp target first", profileName)
+		return fmt.Errorf("private VPS target profile %q is not configured; run nexssops target first", profileName)
 	}
 	return RunTrustHostKey(ctx, profile.SSH, "", ui)
 }

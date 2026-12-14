@@ -144,7 +144,7 @@ func handleProjectBackup(args []string) error {
 
 func handleProjectReleases(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssp releases list [--project <folder>] | cleanup [--project <folder>]\n")
+		fmt.Print("Usage: nexssops releases list [--project <folder>] | cleanup [--project <folder>]\n")
 		return nil
 	}
 	if len(args) == 0 {
@@ -175,7 +175,7 @@ func handleProjectCleanup(args []string) error {
 			printProjectCommandHelp("cleanup")
 			return nil
 		}
-		return fmt.Errorf("usage: nexssp cleanup --preview [--project <folder>]")
+		return fmt.Errorf("usage: nexssops cleanup --preview [--project <folder>]")
 	}
 	return runProjectCommand("releases:cleanup", remaining)
 }
@@ -186,7 +186,7 @@ func handleProjectRollback(args []string) error {
 
 func handleProjectEnv(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssp env <review|edit|import|apply|undo> [--project <folder>]\n")
+		fmt.Print("Usage: nexssops env <review|edit|import|apply|undo> [--project <folder>]\n")
 		return nil
 	}
 	if len(args) == 0 {
@@ -211,7 +211,7 @@ func handleProjectEnv(args []string) error {
 
 func handleProjectDatabase(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssp db <init|update|provision>\n")
+		fmt.Print("Usage: nexssops db <init|update|provision>\n")
 		return nil
 	}
 	if len(args) == 0 {
@@ -226,7 +226,7 @@ func handleProjectDatabase(args []string) error {
 
 func handleProjectProviders(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssp providers list [--project <folder>] | info <category>/<id> | configure | disable\nThe built-in catalog is metadata; runtime behavior remains project-owned.\n")
+		fmt.Print("Usage: nexssops providers list [--project <folder>] | info <category>/<id> | configure | disable\nThe built-in catalog is metadata; runtime behavior remains project-owned.\n")
 		return nil
 	}
 	if len(args) == 0 {
@@ -235,11 +235,11 @@ func handleProjectProviders(args []string) error {
 	action := args[0]
 	if action == "info" {
 		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
-			fmt.Print("Usage: nexssp providers info <category>/<id>\nShow the OPS-owned provider definition and standard environment fields.\n")
+			fmt.Print("Usage: nexssops providers info <category>/<id>\nShow the OPS-owned provider definition and standard environment fields.\n")
 			return nil
 		}
 		if len(args) != 2 {
-			return fmt.Errorf("usage: nexssp providers info <category>/<id>")
+			return fmt.Errorf("usage: nexssops providers info <category>/<id>")
 		}
 		category, id, found := strings.Cut(args[1], "/")
 		if !found || category == "" || id == "" || strings.Contains(id, "/") {
@@ -289,7 +289,7 @@ func handleProjectProviders(args []string) error {
 		return fmt.Errorf("providers: %w", err)
 	}
 	if options.Help {
-		fmt.Print("Usage: nexssp providers list [--project <folder>] | info <category>/<id> | configure | disable\nThe built-in catalog is metadata; runtime behavior remains project-owned.\n")
+		fmt.Print("Usage: nexssops providers list [--project <folder>] | info <category>/<id> | configure | disable\nThe built-in catalog is metadata; runtime behavior remains project-owned.\n")
 		return nil
 	}
 	if action != "list" {
@@ -458,7 +458,7 @@ func runNativeMenuCommand(ctx context.Context, command string, projectContext pr
 	}
 	switch command {
 	case "setup", "settings", "build", "upload", "activate", "deploy", "backup", "backup:list", "backup:download", "releases:list", "releases:cleanup", "rollback", "env:update", "env:review", "env:import", "env:undo", "target", "target:trust-host-key":
-		return true, fmt.Errorf("this project keeps lifecycle actions in its native workflow; run nexssp project --project %q", projectContext.Dir)
+		return true, fmt.Errorf("this project keeps lifecycle actions in its native workflow; run nexssops project --project %q", projectContext.Dir)
 	default:
 		return false, nil
 	}
@@ -467,133 +467,133 @@ func runNativeMenuCommand(ctx context.Context, command string, projectContext pr
 func printProjectCommandHelp(command string) {
 	switch command {
 	case "build":
-		fmt.Print(`Usage: nexssp build [--project <folder>]
+		fmt.Print(`Usage: nexssops build [--project <folder>]
 
 Run declared local build steps and save a private checksummed release artifact.
 This command does not contact a deployment target.
 `)
 	case "upload":
-		fmt.Print(`Usage: nexssp upload [<release>] [--project <folder>]
+		fmt.Print(`Usage: nexssops upload [<release>] [--project <folder>]
 
 Upload a local release artifact with resumable offset checks and target checksum
 verification. If <release> is omitted, the newest locally built release is used.
 `)
 	case "activate":
-		fmt.Print(`Usage: nexssp activate [<release>] [--project <folder>]
+		fmt.Print(`Usage: nexssops activate [<release>] [--project <folder>]
 
 Activate one uploaded release, applying declared backup, environment, runtime,
 and health-check steps after confirmation. With no ID, choose a verified staged
 upload. Does not rebuild or re-upload.
 `)
 	case "settings":
-		fmt.Print(`Usage: nexssp settings [--project <folder>]
+		fmt.Print(`Usage: nexssops settings [--project <folder>]
 
 Open the project settings and readiness workflow.
 `)
 	case "status":
-		fmt.Print(`Usage: nexssp status [--project <folder>]
+		fmt.Print(`Usage: nexssops status [--project <folder>]
 
 Show declared project readiness checks without changing state.
 `)
 	case "setup":
-		fmt.Print(`Usage: nexssp setup [--project <folder>]
+		fmt.Print(`Usage: nexssops setup [--project <folder>]
 
 Collect project settings, validate them, and show readiness before applying.
 With no --project, nexss.ops.yml is read from the current folder only.
 Values are applied only after explicit confirmation.
 `)
 	case "dev:start", "dev:setup":
-		fmt.Print(`Usage: nexssp dev [setup|start] [--project <folder>]
+		fmt.Print(`Usage: nexssops dev [setup|start] [--project <folder>]
 
 Run the project's local development setup commands or start command.
 With no action, 'start' is used. This does not contact a deployment target.
 `)
 	case "deploy":
-		fmt.Print(`Usage: nexssp deploy [--project <folder>]
+		fmt.Print(`Usage: nexssops deploy [--project <folder>]
 
 Check required readiness and run the selected project's deploy adapter.
 With no --project, nexss.ops.yml is read from the current folder only.
 `)
 	case "backup":
-		fmt.Print(`Usage: nexssp backup create [--project <folder>]
+		fmt.Print(`Usage: nexssops backup create [--project <folder>]
 
 Run the configured backup: a verified PostgreSQL snapshot or project hook.
 `)
 	case "backup:list":
-		fmt.Print(`Usage: nexssp backup list [--project <folder>]
+		fmt.Print(`Usage: nexssops backup list [--project <folder>]
 
 List complete checksum-verified OPS PostgreSQL snapshot bundles.
 `)
 	case "backup:download":
-		fmt.Print(`Usage: nexssp backup download [<backup-id>] [--destination <folder>] [--project <folder>]
+		fmt.Print(`Usage: nexssops backup download [<backup-id>] [--destination <folder>] [--project <folder>]
 
 Download a complete verified snapshot bundle into the private target-profile
 folder, or the explicit local destination. No restore is performed.
 `)
 	case "releases:list":
-		fmt.Print(`Usage: nexssp releases list [--project <folder>]
+		fmt.Print(`Usage: nexssops releases list [--project <folder>]
 
 List OPS-managed immutable code releases and mark the active and previous ones.
 `)
 	case "releases:cleanup":
-		fmt.Print(`Usage: nexssp releases cleanup [--project <folder>]
+		fmt.Print(`Usage: nexssops releases cleanup [--project <folder>]
 
 			Preview inactive releases and, after confirmation, remove only the exact listed
 			directories. Active, previous, and the three newest other releases are retained.
 			`)
 	case "cleanup":
-		fmt.Print(`Usage: nexssp cleanup --preview [--project <folder>]
+		fmt.Print(`Usage: nexssops cleanup --preview [--project <folder>]
 
 Preview inactive releases and ask for explicit confirmation before removing only
 the exact listed directories. Active, previous, and the three newest other
 releases are retained.
 `)
 	case "rollback":
-		fmt.Print(`Usage: nexssp rollback [--project <folder>]
+		fmt.Print(`Usage: nexssops rollback [--project <folder>]
 
 Choose an installed inactive retained code release, confirm the selection, and verify its configured HTTP endpoint.
 This does not restore a database or application data.
 `)
 	case "env:update":
-		fmt.Print(`Usage: nexssp env update [--project <folder>]
+		fmt.Print(`Usage: nexssops env update [--project <folder>]
 
 Apply configured settings to the external runtime environment file and restart
 the existing systemd runtime after confirmation and verify health. Does not
 build or switch code; static build settings require a new release.
 `)
 	case "env:review":
-		fmt.Print(`Usage: nexssp env review [--project <folder>]
+		fmt.Print(`Usage: nexssops env review [--project <folder>]
 
 Read the bounded external runtime environment over strict-host SSH and show
 declared settings. Secret values and undeclared runtime values are hidden.
 `)
 	case "env:import":
-		fmt.Print(`Usage: nexssp env import [--project <folder>]
+		fmt.Print(`Usage: nexssops env import [--project <folder>]
 
 Import declared values from the external runtime environment into local OPS
 settings after preview and confirmation. Matching local values are replaced;
 absent settings, other local settings, and the VPS file are unchanged.
 `)
 	case "env:undo":
-		fmt.Print(`Usage: nexssp env undo [--project <folder>]
+		fmt.Print(`Usage: nexssops env undo [--project <folder>]
 
 Restore the one-step previous runtime environment file after confirmation,
 restart the existing systemd runtime, and verify health. Does not change code.
 `)
 	case "project":
-		fmt.Print(`Usage: nexssp project [--project <folder>]
+		fmt.Print(`Usage: nexssops project [--project <folder>]
 
 Open the guided setup, local development, deploy, backup, environment update/
 undo, and code rollback menu when those actions apply to the manifest. If the
 manifest declares ops.native_menu, launch that project-owned workflow instead.
 `)
 	case "target":
-		fmt.Print(`Usage: nexssp target [--project <folder>]
+		fmt.Print(`Usage: nexssops target [--project <folder>]
 
 Configure this project's private VPS target profile outside its repository.
 `)
 	case "target:trust-host-key":
-		fmt.Print(`Usage: nexssp target trust-host-key [--project <folder>]
+		fmt.Print(`Usage: nexssops target trust-host-key [--project <folder>]
 
 Show scanned SHA-256 host-key fingerprints and save a key only after you type
 the exact fingerprint you independently compared and explicitly accept it.

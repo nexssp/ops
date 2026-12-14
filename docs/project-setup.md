@@ -41,11 +41,11 @@ ops:
         required: false
 ```
 
-The `ops.version` value is required and currently must be `1`. Adapter-backed projects require a lowercase `ops.adapter` identifier. Provider definitions—including names, documentation links, categories, types, and standard environment-field schemas—live in the versioned OPS-owned [`project/providers.yml`](../project/providers.yml), embedded in the Go binary and used by both provider inspection commands and manifest loading. Select providers by ID only under `ops.setup.catalog.<category>`; each entry is a string such as `postgresql`, not a project-authored schema. Projects declare only app-specific settings, mappings, and defaults. `ops.setup.defaults` can override a non-secret catalog or app setting's default by ID without restating its field schema. When a provider allows multiple instances, repeat its ID; OPS generates distinct provider and field IDs (for example, `OPENAI_COMPATIBLE_1_BASE_URL` and `OPENAI_COMPATIBLE_2_BASE_URL`). `nexssp providers list` and `nexssp providers info <category>/<id>` inspect this same embedded catalog without requiring a project manifest. Provider and setting IDs must be unique, and catalog URLs must be absolute HTTP or HTTPS links without embedded credentials. A setting defaults to type `string` and `required: true`; set `required: false` only for optional values. Catalog entries and generated settings describe configuration only; login, payment, email, security, and AI behavior remains in the project. `project.secret_namespace` is optional; use the same explicit namespace in separate manifests only when they intentionally share settings. Without it, project folders remain isolated.
+The `ops.version` value is required and currently must be `1`. Adapter-backed projects require a lowercase `ops.adapter` identifier. Provider definitions—including names, documentation links, categories, types, and standard environment-field schemas—live in the versioned OPS-owned [`project/providers.yml`](../project/providers.yml), embedded in the Go binary and used by both provider inspection commands and manifest loading. Select providers by ID only under `ops.setup.catalog.<category>`; each entry is a string such as `postgresql`, not a project-authored schema. Projects declare only app-specific settings, mappings, and defaults. `ops.setup.defaults` can override a non-secret catalog or app setting's default by ID without restating its field schema. When a provider allows multiple instances, repeat its ID; OPS generates distinct provider and field IDs (for example, `OPENAI_COMPATIBLE_1_BASE_URL` and `OPENAI_COMPATIBLE_2_BASE_URL`). `nexssops providers list` and `nexssops providers info <category>/<id>` inspect this same embedded catalog without requiring a project manifest. Provider and setting IDs must be unique, and catalog URLs must be absolute HTTP or HTTPS links without embedded credentials. A setting defaults to type `string` and `required: true`; set `required: false` only for optional values. Catalog entries and generated settings describe configuration only; login, payment, email, security, and AI behavior remains in the project. `project.secret_namespace` is optional; use the same explicit namespace in separate manifests only when they intentionally share settings. Without it, project folders remain isolated.
 
 A setting `label` is optional; when omitted, OPS uses its `id` as the displayed label.
 
-For a project that already has a safe interactive operations workflow, `ops.native_menu.run` can declare its executable and arguments as an array. This launcher-only mode omits both `ops.adapter` and `ops.deployment`; the shared CLI runs the command from the manifest directory and streams the terminal directly, without a shell or adapter-protocol lookup. Generic lifecycle commands are rejected with guidance to use `nexssp project`. The native workflow remains responsible for its own status, confirmations, credentials, deploy, backup, and rollback behavior.
+For a project that already has a safe interactive operations workflow, `ops.native_menu.run` can declare its executable and arguments as an array. This launcher-only mode omits both `ops.adapter` and `ops.deployment`; the shared CLI runs the command from the manifest directory and streams the terminal directly, without a shell or adapter-protocol lookup. Generic lifecycle commands are rejected with guidance to use `nexssops project`. The native workflow remains responsible for its own status, confirmations, credentials, deploy, backup, and rollback behavior.
 
 ```yaml
 ops:
@@ -94,30 +94,30 @@ Supported field types are `string`, `url`, `email`, `integer`, and `boolean`. Th
 ## Commands
 
 ```sh
-nexssp setup
-nexssp providers list
-nexssp providers info database/postgresql
-nexssp setup --project ./path/to/project
-nexssp dev setup
-nexssp dev
-nexssp deploy
-nexssp deploy --project ./path/to/project
-nexssp env review
-nexssp env import
-nexssp env edit
-nexssp env update
-nexssp env undo
-nexssp project
-nexssp project --project ./path/to/native-project
-nexssp backup
-nexssp rollback
+nexssops setup
+nexssops providers list
+nexssops providers info database/postgresql
+nexssops setup --project ./path/to/project
+nexssops dev setup
+nexssops dev
+nexssops deploy
+nexssops deploy --project ./path/to/project
+nexssops env review
+nexssops env import
+nexssops env edit
+nexssops env update
+nexssops env undo
+nexssops project
+nexssops project --project ./path/to/native-project
+nexssops backup
+nexssops rollback
 ```
 
-Without `--project`, OPS reads `nexss.ops.yml` from the current folder only; it does not search parent folders or fall back to `_nexss.yml`. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssp project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
+Without `--project`, OPS reads `nexss.ops.yml` from the current folder only; it does not search parent folders or fall back to `_nexss.yml`. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssops project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
 
-`deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssp deploy` action. For a VPS project with an external runtime environment, `nexssp env review` reads the bounded remote file over strict-host SSH and displays only declared runtime settings; secret values and undeclared variables are omitted. `nexssp env import` previews and, after confirmation, imports only present manifest-bound values into local OPS settings. Matching local values are replaced, while absent or undeclared settings and the VPS file are unchanged. Secret values are stored in native credential storage. Import is local-only: it does not change the remote environment; a later environment update or deploy remains a separate confirmed action and may trigger project-specific startup behavior. `nexssp env edit` opens the local declared-settings workflow; it does not edit the remote file. `nexssp env update` writes the configured runtime environment, restarts a systemd runtime or health-checks a static site without restarting, and never builds or switches code. `nexssp env undo` restores the one-step previous environment and uses the same systemd-versus-static behavior. Static build-time settings need a new release. These commands accept `--help`.
+`deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssops deploy` action. For a VPS project with an external runtime environment, `nexssops env review` reads the bounded remote file over strict-host SSH and displays only declared runtime settings; secret values and undeclared variables are omitted. `nexssops env import` previews and, after confirmation, imports only present manifest-bound values into local OPS settings. Matching local values are replaced, while absent or undeclared settings and the VPS file are unchanged. Secret values are stored in native credential storage. Import is local-only: it does not change the remote environment; a later environment update or deploy remains a separate confirmed action and may trigger project-specific startup behavior. `nexssops env edit` opens the local declared-settings workflow; it does not edit the remote file. `nexssops env update` writes the configured runtime environment, restarts a systemd runtime or health-checks a static site without restarting, and never builds or switches code. `nexssops env undo` restores the one-step previous environment and uses the same systemd-versus-static behavior. Static build-time settings need a new release. These commands accept `--help`.
 
-An optional `ops.development` section declares local `setup` commands and one `start` command. Run them with `nexssp dev setup` and `nexssp dev`; they execute as argument arrays from within the project tree and do not contact a deployment target.
+An optional `ops.development` section declares local `setup` commands and one `start` command. Run them with `nexssops dev setup` and `nexssops dev`; they execute as argument arrays from within the project tree and do not contact a deployment target.
 
 Backup and code rollback are separate confirmed recovery actions; OPS shows readiness status but does not block either action solely because a normal readiness check is red. A VPS manifest can use a verified built-in PostgreSQL custom-format snapshot or its own backup hook. Code rollback does not imply database restore. Each adapter remains responsible for validating its target and reporting action failures.
 

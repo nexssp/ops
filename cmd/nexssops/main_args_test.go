@@ -48,9 +48,9 @@ func TestScanCommandHelpPrintsUsage(t *testing.T) {
 		run  func()
 		want string
 	}{
-		{name: "sdk", run: func() { handleSDKGen([]string{"--help"}) }, want: "Usage: nexssp sdk"},
-		{name: "actions", run: func() { handleActionsList([]string{"--help"}, false) }, want: "Usage: nexssp actions"},
-		{name: "analyze", run: func() { handleAnalyze([]string{"--help"}) }, want: "Usage: nexssp analyze"},
+		{name: "sdk", run: func() { handleSDKGen([]string{"--help"}) }, want: "Usage: nexssops sdk"},
+		{name: "actions", run: func() { handleActionsList([]string{"--help"}, false) }, want: "Usage: nexssops actions"},
+		{name: "analyze", run: func() { handleAnalyze([]string{"--help"}) }, want: "Usage: nexssops analyze"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

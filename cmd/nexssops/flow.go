@@ -9,7 +9,7 @@ import (
 
 func handleFlowRun(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, `Usage: nexssp flow <path.nflow> [payload] [flags]`)
+		fmt.Fprintln(os.Stderr, `Usage: nexssops flow <path.nflow> [payload] [flags]`)
 		os.Exit(2)
 	}
 	os.Exit(runFlowCLI(args))

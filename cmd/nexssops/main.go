@@ -128,7 +128,7 @@ func main() {
 		printHelp()
 	default:
 		fmt.Fprintf(os.Stderr, "❌ Unknown command %q\n", cmd)
-		fmt.Fprintf(os.Stderr, "💡 Run 'nexssp help' to see the available commands.\n")
+		fmt.Fprintf(os.Stderr, "💡 Run 'nexssops help' to see the available commands.\n")
 		os.Exit(1)
 	}
 }
@@ -137,7 +137,7 @@ func main() {
 // Application-specific libraries remain the responsibility of the application's own runner.
 func handleFlow(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, `❌ Usage: nexssp flow <path.nflow> [json_payload] [flags]`)
+		fmt.Fprintln(os.Stderr, `❌ Usage: nexssops flow <path.nflow> [json_payload] [flags]`)
 		os.Exit(2)
 	}
 	os.Exit(runFlowCLI(args))
@@ -146,7 +146,7 @@ func handleFlow(args []string) {
 func handleUIScaffold(args []string) {
 	for _, argument := range args {
 		if argument == "--help" || argument == "-h" {
-			fmt.Print("Usage: nexssp ui:init [--force] [SDK/API generation flags]\n")
+			fmt.Print("Usage: nexssops ui:init [--force] [SDK/API generation flags]\n")
 			return
 		}
 	}
@@ -213,9 +213,9 @@ func handleSDKGen(args []string) {
 	opts := parseScanArgs(args, true)
 	if opts.Help {
 		if apiMode {
-			fmt.Print("Usage: nexssp sdk api [apiDir] [--api-manifest <file>] [--api-facade <file.ts>] [--scan <dir>] [--force] [--quiet]\n")
+			fmt.Print("Usage: nexssops sdk api [apiDir] [--api-manifest <file>] [--api-facade <file.ts>] [--scan <dir>] [--force] [--quiet]\n")
 		} else {
-			fmt.Print("Usage: nexssp sdk [<uiLibDir>] [--scan <dir>] [--force] [--quiet] [--api-only] [--contract-manifest <file>]\n")
+			fmt.Print("Usage: nexssops sdk [<uiLibDir>] [--scan <dir>] [--force] [--quiet] [--api-only] [--contract-manifest <file>]\n")
 		}
 		return
 	}
@@ -224,11 +224,11 @@ func handleSDKGen(args []string) {
 		os.Exit(2)
 	}
 	if opts.APISurfaceManifest != "" && !apiMode {
-		fmt.Fprintln(os.Stderr, "❌ --api-manifest is only supported by 'nexssp sdk api'.")
+		fmt.Fprintln(os.Stderr, "❌ --api-manifest is only supported by 'nexssops sdk api'.")
 		os.Exit(2)
 	}
 	if opts.APIFacade != "" && !apiMode {
-		fmt.Fprintln(os.Stderr, "❌ --api-facade is only supported by 'nexssp sdk api'.")
+		fmt.Fprintln(os.Stderr, "❌ --api-facade is only supported by 'nexssops sdk api'.")
 		os.Exit(2)
 	}
 	if apiMode {
@@ -296,7 +296,7 @@ func handleSDKGen(args []string) {
 
 	if report.Stats.ErrorCount > 0 && !opts.Force {
 		fmt.Fprintf(os.Stderr, "⛔ Generation aborted: %d error(s) must be resolved.\n", report.Stats.ErrorCount)
-		fmt.Fprintf(os.Stderr, "💡 Fix the diagnostics above, then re-run 'nexssp sdk'.\n")
+		fmt.Fprintf(os.Stderr, "💡 Fix the diagnostics above, then re-run 'nexssops sdk'.\n")
 		fmt.Fprintf(os.Stderr, "   Or pass --force to emit anyway (unsafe — the TS types may not match the wire).\n")
 		os.Exit(1)
 	}
@@ -463,7 +463,7 @@ func handleActionsList(args []string, enhanced bool) {
 
 	opts := parseScanArgs(scanArgs, false)
 	if opts.Help {
-		fmt.Print("Usage: nexssp actions [--enhanced] [--scan <dir>] [<filter>] [--quiet]\n")
+		fmt.Print("Usage: nexssops actions [--enhanced] [--scan <dir>] [<filter>] [--quiet]\n")
 		return
 	}
 	if opts.ParseError != "" {
@@ -496,7 +496,7 @@ func handleActionsList(args []string, enhanced bool) {
 func handleAnalyze(args []string) {
 	opts := parseScanArgs(args, false)
 	if opts.Help {
-		fmt.Print("Usage: nexssp analyze [--scan <dir>] [<filter>] [--quiet]\n")
+		fmt.Print("Usage: nexssops analyze [--scan <dir>] [<filter>] [--quiet]\n")
 		return
 	}
 	if opts.ParseError != "" {
@@ -595,43 +595,43 @@ func handleStudioScaffold(args []string) {
 
 func printHelp() {
 	fmt.Print(`
-⚡ Nexss Operations CLI (nexssp)
+⚡ Nexss Operations CLI (nexssops)
 
 	Usage:
-		  nexssp ui:init [--force] [--api-manifest <file>] [--scan <dir>...]
+		  nexssops ui:init [--force] [--api-manifest <file>] [--scan <dir>...]
 	                                  Scaffold SvelteKit 3 + Svelte 5 and generate its API client
-		  nexssp backend [flags] [root...] Generate a Flow/Kernel HTTP backend from action routes
-	  nexssp sdk [flags] [root...]    Generate TypeScript + Zod SDK from action contracts
-		nexssp sdk api [apiDir] [--scan <dir>...]
+		  nexssops backend [flags] [root...] Generate a Flow/Kernel HTTP backend from action routes
+	  nexssops sdk [flags] [root...]    Generate TypeScript + Zod SDK from action contracts
+		nexssops sdk api [apiDir] [--scan <dir>...]
 		                                  Generate API modules; optional surface/contract manifest/facade
-	  nexssp actions [flags] [root...] [filter]
+	  nexssops actions [flags] [root...] [filter]
 	                                  List all registered actions and HTTP routes
-	nexssp analyze [flags] [root...]
+	nexssops analyze [flags] [root...]
                                   Run static AST analysis & contract diagnostics
-	nexssp studio [file.nflow]      Open a local Svelte Studio for a Flow file
-	nexssp ui:studio [--force]      Emit the app-embedded Studio SPA route
-			nexssp setup [--project <folder>] Collect project settings and validate readiness
-			nexssp settings [--project <folder>] Open project settings and readiness
-			nexssp status [--project <folder>] Show readiness checks without changing state
-				nexssp build [--project <folder>] Build a private local release artifact
-				nexssp upload [<release>] [--project <folder>] Resume upload of a built artifact
-					nexssp activate <release> [--project <folder>] Activate a selected uploaded release
-					nexssp dev [setup|start] [--project <folder>] Prepare or start local development
-					nexssp deploy [--project <folder>] For release-capable adapters: build, upload, then activate
-				nexssp backup create|list|download [--project <folder>] Run/list/download verified PostgreSQL snapshots
-					nexssp env <review|edit|import|apply|undo> [--project <folder>] Apply/undo are supported; others remain project-owned
-					nexssp releases list [--project <folder>] List OPS-managed immutable releases
-					nexssp releases cleanup [--project <folder>] Preview candidates and request confirmation
-			nexssp cleanup --preview [--project <folder>] Preview candidates, then request interactive confirmation
-			nexssp rollback [--project <folder>] Roll back code only; application data is unchanged
-				nexssp db <init|update|provision> Project-specific; no shared DB hook yet
-				nexssp providers list [--project <folder>] List the embedded OPS provider catalog or selected providers
-				nexssp providers info <category>/<id> Show provider fields from the same embedded catalog
-				nexssp providers <configure|disable> [--project <folder>] Runtime operations remain project-owned
-			nexssp project [--project <folder>] Open the guided or native project menu
-		nexssp target [--project <folder>] Configure a private VPS target profile
-		nexssp target trust-host-key [--project <folder>] Verify and explicitly trust one SSH host key
-	nexssp help                     Show this help
+	nexssops studio [file.nflow]      Open a local Svelte Studio for a Flow file
+	nexssops ui:studio [--force]      Emit the app-embedded Studio SPA route
+			nexssops setup [--project <folder>] Collect project settings and validate readiness
+			nexssops settings [--project <folder>] Open project settings and readiness
+			nexssops status [--project <folder>] Show readiness checks without changing state
+				nexssops build [--project <folder>] Build a private local release artifact
+				nexssops upload [<release>] [--project <folder>] Resume upload of a built artifact
+					nexssops activate <release> [--project <folder>] Activate a selected uploaded release
+					nexssops dev [setup|start] [--project <folder>] Prepare or start local development
+					nexssops deploy [--project <folder>] For release-capable adapters: build, upload, then activate
+				nexssops backup create|list|download [--project <folder>] Run/list/download verified PostgreSQL snapshots
+					nexssops env <review|edit|import|apply|undo> [--project <folder>] Apply/undo are supported; others remain project-owned
+					nexssops releases list [--project <folder>] List OPS-managed immutable releases
+					nexssops releases cleanup [--project <folder>] Preview candidates and request confirmation
+			nexssops cleanup --preview [--project <folder>] Preview candidates, then request interactive confirmation
+			nexssops rollback [--project <folder>] Roll back code only; application data is unchanged
+				nexssops db <init|update|provision> Project-specific; no shared DB hook yet
+				nexssops providers list [--project <folder>] List the embedded OPS provider catalog or selected providers
+				nexssops providers info <category>/<id> Show provider fields from the same embedded catalog
+				nexssops providers <configure|disable> [--project <folder>] Runtime operations remain project-owned
+			nexssops project [--project <folder>] Open the guided or native project menu
+		nexssops target [--project <folder>] Configure a private VPS target profile
+		nexssops target trust-host-key [--project <folder>] Verify and explicitly trust one SSH host key
+	nexssops help                     Show this help
 
 	Scan flags (backend / sdk / actions / analyze):
   --scan <dir>   Add a source root to the AST scan (repeatable)
@@ -671,19 +671,19 @@ Write-once behavior:
   • First run: file is created.
   • Template changes on the Go side: file is refreshed automatically.
   • You edit the file: it is preserved on every subsequent run.
-  • 'nexssp sdk --force': overrides the preservation and rewrites.
+  • 'nexssops sdk --force': overrides the preservation and rewrites.
 
 		Examples:
-	  nexssp backend --scan . --out app/backend_server_gen.go --package app
-	  nexssp backend --scan . --exclude-pipeline chaos_retry_probe
-	  nexssp backend --scan . --exclude-action catalog.rebuild
-	  nexssp sdk
-	  nexssp sdk api ./src/lib/_gen/api
-	  nexssp sdk --scan . --scan ../ai/agent/docker
-  nexssp sdk --force
-  nexssp sdk -q --scan=. --scan=../ai/agent/sandbox
-	  nexssp actions --enhanced .
-  nexssp analyze -q --scan . --scan ../ai/agent/docker
+	  nexssops backend --scan . --out app/backend_server_gen.go --package app
+	  nexssops backend --scan . --exclude-pipeline chaos_retry_probe
+	  nexssops backend --scan . --exclude-action catalog.rebuild
+	  nexssops sdk
+	  nexssops sdk api ./src/lib/_gen/api
+	  nexssops sdk --scan . --scan ../ai/agent/docker
+  nexssops sdk --force
+  nexssops sdk -q --scan=. --scan=../ai/agent/sandbox
+	  nexssops actions --enhanced .
+  nexssops analyze -q --scan . --scan ../ai/agent/docker
 
 💡 Contract rule: a struct that crosses a module boundary into a wire
    format must exist as a struct in exactly one module. Everywhere else,

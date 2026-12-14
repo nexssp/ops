@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	// ManifestFileName is the canonical project manifest used by nexssp setup and deploy.
+	// ManifestFileName is the canonical project manifest used by nexssops setup and deploy.
 	ManifestFileName = "nexss.ops.yml"
 
 	// ManifestVersion is the current version of the OPS project-setup contract.

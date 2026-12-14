@@ -107,7 +107,7 @@ func (client VPSAdapterClient) ResolvePostgresBackupDestination(ctx context.Cont
 		requested = binding.LocalBackupDirectory
 	}
 	if requested == "" {
-		return "", fmt.Errorf("local PostgreSQL backup destination is not configured; run nexssp target")
+		return "", fmt.Errorf("local PostgreSQL backup destination is not configured; run nexssops target")
 	}
 	requested, err = filepath.Abs(requested)
 	if err != nil {

@@ -350,7 +350,7 @@ func generateAppStoresBarrel() []byte {
 	return []byte(`/**
  * App-level stores barrel.
  *
- * Written once by 'nexssp sdk', then preserved on subsequent runs.
+ * Written once by 'nexssops sdk', then preserved on subsequent runs.
  *
  * Ownership:
  *   _gen/stores/**    generated — do not edit
@@ -364,7 +364,7 @@ export * from '../custom/stores';
 
 // App-specific stores are added below, one line per file. They are not
 // managed by codegen — add them manually and they will survive every
-// 'nexssp sdk' run.
+// 'nexssops sdk' run.
 //
 	//   export * from './app.svelte';
 	//   export * from './profile.svelte';

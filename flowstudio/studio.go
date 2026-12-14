@@ -56,7 +56,7 @@ type Studio struct {
 // discover or expose arbitrary files; the selected Flow file remains the source
 // of truth for editing, validation, and execution.
 func New(filePath string) (*Studio, error) {
-	return newStudio(filePath, runNexsspFlow)
+	return newStudio(filePath, runNexssopsFlow)
 }
 
 func newStudio(filePath string, run commandRunner) (*Studio, error) {
@@ -107,7 +107,7 @@ func (s *Studio) Handler() http.Handler {
 }
 
 // Run serves the Studio on an ephemeral loopback port until the context is
-// cancelled. Flow execution uses the same `nexssp flow` CLI path used outside
+// cancelled. Flow execution uses the same `nexssops flow` CLI path used outside
 // Studio, including Flow's native bundle and @require handling.
 func Run(ctx context.Context, filePath string, output io.Writer) error {
 	studio, err := New(filePath)
@@ -708,10 +708,10 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func runNexsspFlow(ctx context.Context, args []string) (commandOutput, error) {
+func runNexssopsFlow(ctx context.Context, args []string) (commandOutput, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		return commandOutput{}, fmt.Errorf("locate nexssp executable: %w", err)
+		return commandOutput{}, fmt.Errorf("locate nexssops executable: %w", err)
 	}
 	command := exec.CommandContext(ctx, executable, args...)
 	var stdout, stderr cappedBuffer

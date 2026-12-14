@@ -206,7 +206,7 @@
             <pre class="output">{output || 'Use Validate to check the Flow project, or Run flow to execute it locally.'}</pre>
             <label class="payload-label" for="payload">Run payload (JSON object)</label>
             <textarea id="payload" class="payload" spellcheck="false" bind:value={payload}></textarea>
-            <p class="security-note">Run executes this flow on your machine with the same permissions as nexssp.</p>
+            <p class="security-note">Run executes this flow on your machine with the same permissions as nexssops.</p>
           {/if}
         </section>
       </div>

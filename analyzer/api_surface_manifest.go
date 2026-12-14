@@ -8,7 +8,7 @@ import (
 	"github.com/nexssp/ops/analyzer/core"
 )
 
-// APISurfaceManifest is the complete public HTTP API emitted by `nexssp sdk api`.
+// APISurfaceManifest is the complete public HTTP API emitted by `nexssops sdk api`.
 // Its actions use the same wire-contract and metadata fields as analyzer reports.
 type APISurfaceManifest struct {
 	Actions []ActionContract      `json:"actions"`
