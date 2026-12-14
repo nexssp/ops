@@ -25,6 +25,7 @@ func TestPathsOnDifferentVolumes(t *testing.T) {
 func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 	manifest := deploymentTestManifest()
 	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
 	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static"}
 	manifest.OPS.Deployment.Environment = nil
 	manifest.OPS.Deployment.RedisACL = nil
@@ -35,7 +36,7 @@ func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
 	ui := &fakeSetupUI{
 		interactive: true,
-		prompts:     []string{"vps.example.test", "nexss-boost", "", "", "", "", "https://boost.example.test"},
+		prompts:     []string{"vps.example.test", "nexss-boost"},
 		confirms:    []bool{true},
 	}
 
@@ -49,6 +50,104 @@ func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 	got := profiles.Profiles["production"].Projects[project.Manifest.Project.Name].Root
 	if want := "/home/nexss-boost/apps/project-example"; got != want {
 		t.Fatalf("saved release root = %q, want %q", got, want)
+	}
+}
+
+func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/{project}/public"
+	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static", PublicDirectory: "public"}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}}
+	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Setup.Settings = []Setting{{ID: "APP_ENV", Label: "App environment", Type: SettingString}}
+	project := testProjectContext(t, manifest)
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	ui := &fakeSetupUI{
+		interactive: true,
+		prompts:     []string{"vps.example.test", "deploy"},
+		confirms:    []bool{true},
+	}
+
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	profiles, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	binding := profiles.Profiles["production"].Projects[project.Manifest.Project.Name]
+	for label, values := range map[string][2]string{
+		"release root":     {binding.Root, "/home/deploy/apps/project-example"},
+		"public root":      {binding.PublicRoot, "/home/deploy/htdocs/project-example/public"},
+		"environment file": {binding.EnvironmentFile, "/home/deploy/apps/project-example/shared/.env"},
+		"health URL":       {binding.HealthBaseURL, "https://boost.example.test"},
+	} {
+		if values[0] != values[1] {
+			t.Errorf("%s = %q, want %q", label, values[0], values[1])
+		}
+	}
+	if binding.EnvironmentFileMode != "0600" {
+		t.Fatalf("environment file mode = %q, want default 0600", binding.EnvironmentFileMode)
+	}
+	checklist := strings.Join(ui.messages, "\n")
+	if !strings.Contains(checklist, "[DEFAULT] Remote release root") || !strings.Contains(checklist, "suggested: /home/deploy/apps/project-example") {
+		t.Fatalf("checklist did not show the derived release-root default: %s", checklist)
+	}
+}
+
+func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/{project}/public"
+	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static", PublicDirectory: "public"}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}}
+	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Setup.Settings = []Setting{{ID: "APP_ENV", Label: "App environment", Type: SettingString}}
+	project := testProjectContext(t, manifest)
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	profileName := project.Manifest.OPS.Deployment.Profile
+	config := TargetProfilesFile{
+		Version:        TargetProfilesVersion,
+		ActiveProfiles: map[string]string{project.Manifest.Project.Name: profileName},
+		Profiles: map[string]VPSProfile{
+			profileName: {
+				SSH: VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+				Projects: map[string]VPSProjectTarget{
+					project.Manifest.Project.Name: {Root: "/home/deploy/apps/project-example", HealthBaseURL: "https://boost.example.test"},
+				},
+			},
+		},
+	}
+	if err := SaveTargetProfiles(profilesPath, config); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	prompts := make([]string, 10)
+	ui := &fakeSetupUI{interactive: true, selects: []int{1}, prompts: prompts, confirms: []bool{true}}
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	updated, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	binding := updated.Profiles[profileName].Projects[project.Manifest.Project.Name]
+	for label, values := range map[string][2]string{
+		"public root":      {binding.PublicRoot, "/home/deploy/htdocs/project-example/public"},
+		"environment file": {binding.EnvironmentFile, "/home/deploy/apps/project-example/shared/.env"},
+		"environment mode": {binding.EnvironmentFileMode, "0600"},
+	} {
+		if values[0] != values[1] {
+			t.Errorf("%s = %q, want %q", label, values[0], values[1])
+		}
 	}
 }
 
@@ -176,6 +275,9 @@ func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *t
 	}
 	if !strings.Contains(messages, "[REQUIRED MISSING] SSH host") && !strings.Contains(messages, "[SET] SSH host") {
 		t.Fatal("checklist omitted the SSH host status")
+	}
+	if !strings.Contains(messages, "example: https://your-site.example") {
+		t.Fatalf("checklist omitted the health URL example: %s", messages)
 	}
 }
 

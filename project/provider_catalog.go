@@ -344,6 +344,9 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 				if manifest.OPS.Deployment == nil {
 					continue
 				}
+				if manifest.OPS.Deployment.EnvironmentFromCatalog != nil && !*manifest.OPS.Deployment.EnvironmentFromCatalog {
+					continue
+				}
 				if isSetupOnlySecretSetting(manifest, settingID) {
 					continue
 				}

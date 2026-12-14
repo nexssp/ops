@@ -153,6 +153,35 @@ func TestDeploymentRootTemplateIsSafeAndUsesSupportedPlaceholders(t *testing.T) 
 	}
 }
 
+func TestDeploymentTargetPathTemplatesAndHealthBaseURL(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/{project}/public"
+	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
+	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with target setup defaults error = %v", err)
+	}
+
+	for field, invalid := range map[string]*string{
+		"public_root_template":      &manifest.OPS.Deployment.PublicRootTemplate,
+		"environment_file_template": &manifest.OPS.Deployment.EnvironmentFileTemplate,
+	} {
+		original := *invalid
+		*invalid = "/home/{username}/../unsafe/{project}"
+		if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("Validate() with invalid %s error = %v, want field-specific template error", field, err)
+		}
+		*invalid = original
+	}
+	for _, baseURL := range []string{"boost.example.test", "ftp://boost.example.test", "https://user:pass@boost.example.test", "https://boost.example.test/base", "https://boost.example.test/?x=1"} {
+		manifest.OPS.Deployment.Health.BaseURL = baseURL
+		if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "health.base_url") {
+			t.Errorf("Validate() with health base URL %q error = %v, want origin validation error", baseURL, err)
+		}
+	}
+}
+
 func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 	projectDir := t.TempDir()
 	outputPath := filepath.Join(projectDir, "build-env.txt")

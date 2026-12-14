@@ -82,34 +82,22 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 
 	if !profileExists {
 		ui.Info("Configure the SSH target once. Host, account, and remote paths are saved only in the private target profile file.")
-		if profile.SSH.Host, err = promptTargetValue(ui, "SSH host", "Host name or IP address for this private target.", true, ""); err != nil {
+		if profile.SSH.Host, err = promptTargetValue(ui, "SSH host", "Host name or IP address for this private target; example: vps.example.com.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
-		if profile.SSH.User, err = promptTargetValue(ui, "SSH user", "Remote deployment account; batch SSH authentication is required.", true, ""); err != nil {
+		if profile.SSH.User, err = promptTargetValue(ui, "SSH user", "Remote deployment account; batch SSH authentication is required. Example: deploy.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
-		portText, err := promptTargetValue(ui, "SSH port", "SSH port (default 22).", false, "22")
-		if err != nil {
-			return targetPromptError(err)
-		}
-		if portText == "" {
-			portText = "22"
-		}
-		profile.SSH.Port, err = strconv.Atoi(portText)
-		if err != nil {
-			return fmt.Errorf("SSH port must be an integer")
-		}
-		if profile.SSH.IdentityFile, err = promptTargetValue(ui, "SSH identity file", "Optional absolute path to the private key; key material stays outside this file.", false, ""); err != nil {
-			return targetPromptError(err)
-		}
-		if profile.SSH.KnownHostsFile, err = promptTargetValue(ui, "Known hosts file", "Optional absolute known_hosts path; strict host-key checking remains enabled.", false, ""); err != nil {
-			return targetPromptError(err)
-		}
+		profile.SSH.Port = 22
 	}
 
 	binding, bindingExists := profile.Projects[projectName]
 	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.LocalBackupDirectory == "" {
 		binding.LocalBackupDirectory = defaultLocalBackupDirectory(profilesPath, projectName)
+	}
+	binding, err = applyTargetSetupDefaults(project, profile, binding)
+	if err != nil {
+		return err
 	}
 	showTargetSetupChecklist(ui, targetSetupChecklistFields(project, profile, binding, profilesPath))
 	if !bindingExists {
@@ -120,55 +108,29 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 			return targetPromptError(err)
 		}
 	}
-	if binding.Root == "" {
-		rootDefault, err := resolveRemoteRootTemplate(project.Manifest.OPS.Deployment.RootTemplate, profile.SSH.User, projectName)
-		if err != nil {
-			return fmt.Errorf("resolve remote release-root template: %w", err)
-		}
-		if binding.Root, err = promptTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", true, rootDefault); err != nil {
-			return targetPromptError(err)
-		}
-	}
 	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
-		if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps; do not overlap releases or current/previous code pointers.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if project.Manifest.OPS.Deployment.PostgresBackup != nil && !bindingExists {
-		binding.LocalBackupDirectory, err = promptTargetValue(ui, "Local PostgreSQL backup download directory", "Private local folder for verified snapshot bundles; saved only in this private target profile.", false, binding.LocalBackupDirectory)
-		if err != nil {
+		if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps; do not overlap releases or current/previous code pointers. Example: /home/<ssh-user>/apps/<project>/backups/postgres.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
 	}
 	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" && binding.Service == "" {
-		if binding.Service, err = promptTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation.", true, ""); err != nil {
+		if binding.Service, err = promptTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation. Example: my-app.service.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
 	}
 	deployment := project.Manifest.OPS.Deployment
 	if deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
-		if binding.PublicRoot, err = promptTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if binding.EnvironmentFile == "" && (len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != "") {
-		if binding.EnvironmentFile, err = promptTargetValue(ui, "Environment file", "Absolute external path outside the repository; default mode is 0600.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if binding.EnvironmentFile != "" && binding.EnvironmentFileMode == "" {
-		binding.EnvironmentFileMode, err = promptTargetValue(ui, "Environment file mode", "Use 0640 only when the application needs direct file access and a specific Unix group is configured.", false, "0600")
-		if err != nil {
+		if binding.PublicRoot, err = promptTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release. Example: /home/<ssh-user>/htdocs/<configured-site-root>.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
 	}
 	if binding.EnvironmentFileMode == "0640" && binding.EnvironmentFileGroup == "" {
-		if binding.EnvironmentFileGroup, err = promptTargetValue(ui, "Environment file group", "Existing Unix group that is allowed to read this project's environment file.", true, ""); err != nil {
+		if binding.EnvironmentFileGroup, err = promptTargetValue(ui, "Environment file group", "Existing Unix group that is allowed to read this project's environment file. Example: www-data.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
 	}
 	if binding.HealthBaseURL == "" {
-		if binding.HealthBaseURL, err = promptTargetValue(ui, "Health-check base URL", "Absolute http(s) origin reachable from this OPS machine; the manifest supplies the endpoint path.", true, ""); err != nil {
+		if binding.HealthBaseURL, err = promptTargetValue(ui, "Health-check base URL", "Absolute http(s) origin reachable from this OPS machine; the manifest supplies the endpoint path. Example: https://your-site.example.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
 	}
@@ -189,10 +151,10 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	if deployment.RedisACL != nil && profile.Redis == nil {
 		ui.Info("Configure the Redis provisioning endpoint. The administrator credential is entered later in project setup and stored only in the profile's native secret store.")
 		redis := &VPSRedisTarget{}
-		if redis.Host, err = promptTargetValue(ui, "Redis host", "Reachable from the VPS; use a private address where possible.", true, ""); err != nil {
+		if redis.Host, err = promptTargetValue(ui, "Redis host", "Reachable from the VPS; use a private address where possible. Example: 127.0.0.1 when Redis runs on this VPS.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
-		portText, err := promptTargetValue(ui, "Redis port", "TCP port for the existing shared Redis service.", true, "")
+		portText, err := promptTargetValue(ui, "Redis port", "Observed TCP port for the existing shared Redis service; common example: 6379.", true, "")
 		if err != nil {
 			return targetPromptError(err)
 		}
@@ -200,35 +162,11 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 		if err != nil {
 			return fmt.Errorf("Redis port must be an integer")
 		}
-		if redis.AdminUser, err = promptTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision this project's ACL user.", true, ""); err != nil {
+		if redis.AdminUser, err = promptTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision this project's ACL user. Example: ops-provisioner.", true, ""); err != nil {
 			return targetPromptError(err)
 		}
-		tlsDefault := "false"
-		if deployment.RedisACL.RequireTLS {
-			tlsDefault = "true"
-		}
-		tlsText, err := promptTargetValue(ui, "Use Redis TLS", "Enter true or false.", false, tlsDefault)
-		if err != nil {
-			return targetPromptError(err)
-		}
-		if tlsText == "" {
-			tlsText = "false"
-		}
-		redis.TLS, err = strconv.ParseBool(tlsText)
-		if err != nil {
-			return fmt.Errorf("Redis TLS choice must be true or false")
-		}
-		databaseText, err := promptTargetValue(ui, "Redis database number", "Database index from 0 to 15 (default 0).", false, "0")
-		if err != nil {
-			return targetPromptError(err)
-		}
-		if databaseText == "" {
-			databaseText = "0"
-		}
-		redis.Database, err = strconv.Atoi(databaseText)
-		if err != nil {
-			return fmt.Errorf("Redis database number must be an integer")
-		}
+		redis.TLS = deployment.RedisACL.RequireTLS
+		redis.Database = 0
 		profile.Redis = redis
 	}
 
@@ -282,6 +220,59 @@ type targetSetupStatusField struct {
 	value        string
 	required     bool
 	defaultValue string
+	example      string
+}
+
+func deploymentPathTemplate(manifestTemplate, fallback string) string {
+	if manifestTemplate != "" {
+		return manifestTemplate
+	}
+	return fallback
+}
+
+func applyTargetSetupDefaults(project ProjectContext, profile VPSProfile, binding VPSProjectTarget) (VPSProjectTarget, error) {
+	deployment := project.Manifest.OPS.Deployment
+	projectName := project.Manifest.Project.Name
+	if binding.Root == "" {
+		rootTemplate := deploymentPathTemplate(deployment.RootTemplate, DefaultVPSRootTemplate)
+		root, err := resolveRemotePathTemplate(rootTemplate, profile.SSH.User, projectName)
+		if err != nil {
+			return binding, fmt.Errorf("resolve remote release-root template: %w", err)
+		}
+		binding.Root = root
+	}
+	if deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
+		publicRoot, err := resolveRemotePathTemplate(deployment.PublicRootTemplate, profile.SSH.User, projectName)
+		if err != nil {
+			return binding, fmt.Errorf("resolve external public-root template: %w", err)
+		}
+		binding.PublicRoot = publicRoot
+	}
+	if binding.EnvironmentFile == "" && hasRuntimeEnvironment(deployment) {
+		environmentFile, err := resolveRemotePathTemplate(deploymentPathTemplate(deployment.EnvironmentFileTemplate, DefaultVPSEnvironmentFileTemplate), profile.SSH.User, projectName)
+		if err != nil {
+			return binding, fmt.Errorf("resolve environment-file template: %w", err)
+		}
+		binding.EnvironmentFile = environmentFile
+	}
+	if binding.EnvironmentFile != "" && binding.EnvironmentFileMode == "" {
+		binding.EnvironmentFileMode = "0600"
+	}
+	if binding.HealthBaseURL == "" {
+		binding.HealthBaseURL = deployment.Health.BaseURL
+	}
+	return binding, nil
+}
+
+func resolveTargetPathDefault(manifestTemplate, fallback, username, projectName string) string {
+	if username == "" {
+		return ""
+	}
+	resolved, err := resolveRemotePathTemplate(deploymentPathTemplate(manifestTemplate, fallback), username, projectName)
+	if err != nil {
+		return ""
+	}
+	return resolved
 }
 
 func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, binding VPSProjectTarget, profilesPath string) []targetSetupStatusField {
@@ -291,36 +282,36 @@ func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, bind
 		sshPortValue = strconv.Itoa(profile.SSH.Port)
 	}
 	fields := []targetSetupStatusField{
-		{label: "SSH host", value: profile.SSH.Host, required: true},
-		{label: "SSH user", value: profile.SSH.User, required: true},
+		{label: "SSH host", value: profile.SSH.Host, required: true, example: "vps.example.com"},
+		{label: "SSH user", value: profile.SSH.User, required: true, example: "deploy"},
 		{label: "SSH port", value: sshPortValue, defaultValue: "22"},
 		{label: "SSH identity file", value: profile.SSH.IdentityFile},
 		{label: "Known hosts file", value: profile.SSH.KnownHostsFile},
-		{label: "Remote release root", value: binding.Root, required: true},
+		{label: "Remote release root", value: binding.Root, required: true, defaultValue: resolveTargetPathDefault(deployment.RootTemplate, DefaultVPSRootTemplate, profile.SSH.User, project.Manifest.Project.Name)},
 	}
 	if deployment.PostgresBackup != nil {
 		fields = append(fields,
-			targetSetupStatusField{label: "Remote backup root", value: binding.BackupRoot, required: true},
+			targetSetupStatusField{label: "Remote backup root", value: binding.BackupRoot, required: true, example: "/home/<ssh-user>/apps/<project>/backups/postgres"},
 			targetSetupStatusField{label: "Local PostgreSQL backup download directory", value: binding.LocalBackupDirectory, defaultValue: defaultLocalBackupDirectory(profilesPath, project.Manifest.Project.Name)},
 		)
 	}
 	if deployment.Runtime.Kind == "systemd" {
-		fields = append(fields, targetSetupStatusField{label: "Systemd service", value: binding.Service, required: true})
+		fields = append(fields, targetSetupStatusField{label: "Systemd service", value: binding.Service, required: true, example: "my-app.service"})
 	}
 	if deployment.Runtime.PublicDirectory != "" {
-		fields = append(fields, targetSetupStatusField{label: "External public root", value: binding.PublicRoot, required: true})
+		fields = append(fields, targetSetupStatusField{label: "External public root", value: binding.PublicRoot, required: true, defaultValue: resolveTargetPathDefault(deployment.PublicRootTemplate, "", profile.SSH.User, project.Manifest.Project.Name), example: "/home/<ssh-user>/htdocs/<configured-site-root>"})
 	}
-	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != ""
+	needsEnvironmentFile := hasRuntimeEnvironment(deployment)
 	if needsEnvironmentFile || binding.EnvironmentFile != "" {
 		fields = append(fields,
-			targetSetupStatusField{label: "Environment file", value: binding.EnvironmentFile, required: needsEnvironmentFile},
+			targetSetupStatusField{label: "Environment file", value: binding.EnvironmentFile, required: needsEnvironmentFile, defaultValue: resolveTargetPathDefault(deployment.EnvironmentFileTemplate, DefaultVPSEnvironmentFileTemplate, profile.SSH.User, project.Manifest.Project.Name), example: "/home/<ssh-user>/apps/<project>/shared/.env"},
 			targetSetupStatusField{label: "Environment file mode", value: binding.EnvironmentFileMode, defaultValue: "0600"},
 		)
 		if binding.EnvironmentFileMode == "0640" {
 			fields = append(fields, targetSetupStatusField{label: "Environment file group", value: binding.EnvironmentFileGroup, required: true})
 		}
 	}
-	fields = append(fields, targetSetupStatusField{label: "Health-check base URL", value: binding.HealthBaseURL, required: true})
+	fields = append(fields, targetSetupStatusField{label: "Health-check base URL", value: binding.HealthBaseURL, required: true, defaultValue: deployment.Health.BaseURL, example: "https://your-site.example"})
 	if deployment.RedisACL != nil || profile.Redis != nil {
 		redis := VPSRedisTarget{}
 		if profile.Redis != nil {
@@ -342,9 +333,9 @@ func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, bind
 			databaseValue = strconv.Itoa(redis.Database)
 		}
 		fields = append(fields,
-			targetSetupStatusField{label: "Redis host", value: redis.Host, required: redisRequired},
-			targetSetupStatusField{label: "Redis port", value: portValue, required: redisRequired},
-			targetSetupStatusField{label: "Redis provisioning admin user", value: redis.AdminUser, required: redisRequired},
+			targetSetupStatusField{label: "Redis host", value: redis.Host, required: redisRequired, example: "127.0.0.1"},
+			targetSetupStatusField{label: "Redis port", value: portValue, required: redisRequired, example: "6379"},
+			targetSetupStatusField{label: "Redis provisioning admin user", value: redis.AdminUser, required: redisRequired, example: "ops-provisioner"},
 			targetSetupStatusField{label: "Use Redis TLS", value: tlsValue, defaultValue: tlsDefault},
 			targetSetupStatusField{label: "Redis database number", value: databaseValue, defaultValue: "0"},
 		)
@@ -381,14 +372,21 @@ func targetSetupFieldStatus(field targetSetupStatusField) string {
 }
 
 func showTargetSetupChecklist(ui SetupUI, fields []targetSetupStatusField) {
-	ui.Info("Private VPS target profile field status (configured values are hidden):")
+	ui.Info("Private VPS target profile status (saved values are hidden; editable defaults and examples are shown):")
 	for _, field := range fields {
 		status := targetSetupFieldStatus(field)
+		label := field.label
+		if field.example != "" && strings.TrimSpace(field.value) == "" && field.defaultValue == "" {
+			label += " (example: " + field.example + ")"
+		}
+		message := fmt.Sprintf("[%s] %s", status, label)
+		if status == "DEFAULT" && field.defaultValue != "" {
+			message += " — suggested: " + field.defaultValue
+		}
 		if printer, ok := ui.(interface{ fieldStatus(status, label string) }); ok {
-			printer.fieldStatus(status, field.label)
+			printer.fieldStatus(status, label)
 			continue
 		}
-		message := fmt.Sprintf("[%s] %s", status, field.label)
 		switch status {
 		case "REQUIRED MISSING":
 			ui.Error(message)

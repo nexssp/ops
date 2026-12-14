@@ -138,6 +138,31 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 }
 
+func TestNormalizeProviderCatalogCanSkipRuntimeEnvironmentBindings(t *testing.T) {
+	environmentFromCatalog := false
+	manifest := Manifest{
+		Project: ProjectMetadata{Name: "custom-environment-layout"},
+		OPS: OPSMetadata{
+			Setup: SetupSpec{Catalog: ProviderCatalogSpec{"login": {"google"}}},
+			Deployment: &DeploymentSpec{
+				EnvironmentFromCatalog: &environmentFromCatalog,
+				Environment:            []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}},
+			},
+		},
+	}
+
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	if len(normalized.OPS.Setup.Settings) != 2 {
+		t.Fatalf("catalog setup setting count = %d, want 2", len(normalized.OPS.Setup.Settings))
+	}
+	if len(normalized.OPS.Deployment.Environment) != 1 || normalized.OPS.Deployment.Environment[0] != (EnvironmentBinding{Name: "APP_ENV", Setting: "APP_ENV"}) {
+		t.Fatalf("runtime bindings = %#v, want only the explicitly declared APP_ENV binding", normalized.OPS.Deployment.Environment)
+	}
+}
+
 func TestOpenObserveAuthSettingIsExcludedFromInferenceAndExplicitBindings(t *testing.T) {
 	manifest := Manifest{
 		Project: ProjectMetadata{Name: "openobserve-auth"},

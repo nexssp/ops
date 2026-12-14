@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	DeploymentSchemaVersion = 1
-	TargetProfilesVersion   = 1
-	DefaultVPSRootTemplate  = "/home/{username}/apps/{project}"
-	maxTargetProfilesSize   = 1 << 20
+	DeploymentSchemaVersion           = 1
+	TargetProfilesVersion             = 1
+	DefaultVPSRootTemplate            = "/home/{username}/apps/{project}"
+	DefaultVPSEnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
+	maxTargetProfilesSize             = 1 << 20
 )
 
 var (
@@ -34,12 +35,14 @@ var (
 
 // DeploymentSpec describes portable release behavior. Server addresses,
 // usernames, concrete remote paths, and credentials are resolved from a private
-// target profile. RootTemplate is only a manifest-provided setup default.
+// target profile; path templates and a health origin only supply setup defaults.
 type DeploymentSpec struct {
 	Version                 int                       `yaml:"version" json:"version"`
 	Driver                  string                    `yaml:"driver" json:"driver"`
 	Profile                 string                    `yaml:"profile" json:"profile"`
 	RootTemplate            string                    `yaml:"root_template,omitempty" json:"root_template,omitempty"`
+	PublicRootTemplate      string                    `yaml:"public_root_template,omitempty" json:"public_root_template,omitempty"`
+	EnvironmentFileTemplate string                    `yaml:"environment_file_template,omitempty" json:"environment_file_template,omitempty"`
 	Artifact                ArtifactSpec              `yaml:"artifact" json:"artifact"`
 	Build                   []CommandSpec             `yaml:"build,omitempty" json:"build,omitempty"`
 	BuildEnvironmentValues  map[string]string         `yaml:"build_environment_values,omitempty" json:"build_environment_values,omitempty"`
@@ -47,6 +50,7 @@ type DeploymentSpec struct {
 	Runtime                 RuntimeSpec               `yaml:"runtime" json:"runtime"`
 	Environment             []EnvironmentBinding      `yaml:"environment,omitempty" json:"environment,omitempty"`
 	EnvironmentFromSettings bool                      `yaml:"environment_from_settings,omitempty" json:"environment_from_settings,omitempty"`
+	EnvironmentFromCatalog  *bool                     `yaml:"environment_from_catalog,omitempty" json:"environment_from_catalog,omitempty"`
 	EnvironmentExclude      []string                  `yaml:"environment_exclude,omitempty" json:"environment_exclude,omitempty"`
 	EnvironmentValues       map[string]string         `yaml:"environment_values,omitempty" json:"environment_values,omitempty"`
 	PostgresBackup          *PostgresBackupSpec       `yaml:"postgres_backup,omitempty" json:"postgres_backup,omitempty"`
@@ -117,6 +121,7 @@ type BuildEnvironmentBinding struct {
 type HealthCheckSpec struct {
 	Kind           string `yaml:"kind" json:"kind"` // liveness or readiness
 	Path           string `yaml:"path" json:"path"`
+	BaseURL        string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
 	RunFrom        string `yaml:"run_from,omitempty" json:"run_from,omitempty"` // controller or target
 	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
 }
@@ -311,8 +316,14 @@ func ValidateDeployment(manifest Manifest) error {
 	if !deploymentNamePattern.MatchString(deployment.Profile) {
 		return fmt.Errorf("ops.deployment.profile must be a lowercase profile identifier")
 	}
-	if _, err := resolveRemoteRootTemplate(deployment.RootTemplate, "ops-user", "ops-project"); err != nil {
+	if _, err := resolveRemotePathTemplate(deployment.RootTemplate, "ops-user", "ops-project"); err != nil {
 		return fmt.Errorf("ops.deployment.root_template: %w", err)
+	}
+	if _, err := resolveRemotePathTemplate(deployment.PublicRootTemplate, "ops-user", "ops-project"); err != nil {
+		return fmt.Errorf("ops.deployment.public_root_template: %w", err)
+	}
+	if _, err := resolveRemotePathTemplate(deployment.EnvironmentFileTemplate, "ops-user", "ops-project"); err != nil {
+		return fmt.Errorf("ops.deployment.environment_file_template: %w", err)
 	}
 	if err := validateProjectRelativePath(deployment.Artifact.Path, false); err != nil {
 		return fmt.Errorf("ops.deployment.artifact.path: %w", err)
@@ -416,6 +427,11 @@ func ValidateDeployment(manifest Manifest) error {
 	}
 	if deployment.Health.TimeoutSeconds < 1 || deployment.Health.TimeoutSeconds > 300 {
 		return fmt.Errorf("ops.deployment.health.timeout_seconds must be between 1 and 300")
+	}
+	if deployment.Health.BaseURL != "" {
+		if err := validateHealthBaseURL(deployment.Health.BaseURL); err != nil {
+			return fmt.Errorf("ops.deployment.health.base_url: %w", err)
+		}
 	}
 	if deployment.Runtime.Kind == "systemd" && manifest.OPS.Deployment.Runtime.Kind == "" {
 		return fmt.Errorf("ops.deployment.runtime.kind is required")
@@ -710,9 +726,8 @@ func (binding VPSProjectTarget) Validate() error {
 		return fmt.Errorf("environment_file_group requires mode 0640")
 	}
 	if binding.HealthBaseURL != "" {
-		parsed, err := url.ParseRequestURI(binding.HealthBaseURL)
-		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.User != nil {
-			return fmt.Errorf("health_base_url must be an absolute http or https URL without embedded credentials")
+		if err := validateHealthBaseURL(binding.HealthBaseURL); err != nil {
+			return fmt.Errorf("health_base_url %w", err)
 		}
 	}
 	return nil
@@ -774,6 +789,10 @@ func validateRemoteAbsolutePath(value string) error {
 }
 
 func resolveRemoteRootTemplate(template, username, projectName string) (string, error) {
+	return resolveRemotePathTemplate(template, username, projectName)
+}
+
+func resolveRemotePathTemplate(template, username, projectName string) (string, error) {
 	if template == "" {
 		return "", nil
 	}
@@ -788,4 +807,12 @@ func resolveRemoteRootTemplate(template, username, projectName string) (string, 
 		return "", fmt.Errorf("must resolve to a normalized absolute remote path")
 	}
 	return resolved, nil
+}
+
+func validateHealthBaseURL(value string) error {
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("must be an absolute http or https origin without credentials, path, query, or fragment")
+	}
+	return nil
 }
