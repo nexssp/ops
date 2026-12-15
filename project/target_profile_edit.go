@@ -207,21 +207,44 @@ func promptEditableTargetValue(ui SetupUI, label, description, current string, r
 
 var errTargetSetupCancelled = errors.New("target setup cancelled")
 
+func findFreshOpenSSHConfigAliasChoice(choices []openSSHConfigAliasChoice, selected openSSHConfigAliasChoice) (openSSHConfigAliasChoice, error) {
+	for _, choice := range choices {
+		if choice.alias == selected.alias && choice.selectorSHA256 == selected.selectorSHA256 {
+			choice.label = selected.label
+			return choice, nil
+		}
+	}
+	return openSSHConfigAliasChoice{}, fmt.Errorf("SSH settings for alias %q changed while its profile choices were displayed; reopen target setup to review the updated details", selected.alias)
+}
+
 func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, creating bool) (VPSSSHConfig, bool, error) {
-	aliases, err := listOpenSSHConfigAliases()
+	choices, err := listOpenSSHConfigAliasChoices()
 	if err != nil {
 		if current.HostAlias != "" {
 			return current, false, fmt.Errorf("list OpenSSH config aliases before editing this target: %w", err)
 		}
-		ui.Warn("OpenSSH config aliases could not be listed; continuing with explicit host, user, and port fields.")
-		aliases = nil
+		ui.Warn(fmt.Sprintf("OpenSSH alias profiles are unavailable: %v. Use the explicit host, user, and port option to run with an isolated SSH config.", err))
+		choices = nil
 	}
 
-	if len(aliases) > 0 || current.HostAlias != "" {
-		options := make([]string, 0, len(aliases)+1)
-		for _, alias := range aliases {
-			label := alias
-			if alias == current.HostAlias {
+	if len(choices) > 0 || current.HostAlias != "" {
+		previewResolved := make([]resolvedOpenSSHConfig, len(choices))
+		previewAvailable := make([]bool, len(choices))
+		currentlySelected := make([]bool, len(choices))
+		options := make([]string, 0, len(choices)+1)
+		for index, choice := range choices {
+			var label string
+			resolved, err := resolveOpenSSHConfigAliasChoice(ctx, choice, "")
+			if err != nil {
+				label = choice.alias + " | unsupported SSH settings: " + err.Error()
+			} else {
+				label = formatOpenSSHConfigAliasChoice(choice, resolved)
+				previewResolved[index] = resolved
+				previewAvailable[index] = true
+				currentlySelected[index] = choice.alias == current.HostAlias && resolvedOpenSSHConfigMatchesPin(resolved, current)
+			}
+			choices[index].label = label
+			if currentlySelected[index] {
 				label += " (currently selected)"
 			}
 			options = append(options, label)
@@ -231,7 +254,7 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 		} else {
 			options = append(options, "Switch to explicit host, user, and port")
 		}
-		choice, err := ui.Select("Choose a concrete OpenSSH config alias or an explicit SSH target", options)
+		choice, err := ui.Select("Choose an SSH profile; options show destination, port, user, keys, certificates, agent, and authentication settings", options)
 		if errors.Is(err, io.EOF) {
 			return current, false, nil
 		}
@@ -244,18 +267,37 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 		if choice < 1 || choice > len(options) {
 			return current, false, fmt.Errorf("SSH target chooser returned an invalid choice")
 		}
-		if choice <= len(aliases) {
-			alias := aliases[choice-1]
-			resolved, err := resolveOpenSSHConfigAlias(ctx, alias, "")
+		if choice <= len(choices) {
+			selectedChoice := choices[choice-1]
+			freshChoices, err := listOpenSSHConfigAliasChoices()
+			if err != nil {
+				return current, false, fmt.Errorf("refresh SSH profile choices before saving: %w", err)
+			}
+			selectedChoice, err = findFreshOpenSSHConfigAliasChoice(freshChoices, selectedChoice)
 			if err != nil {
 				return current, false, err
 			}
-			updated := pinOpenSSHConfigAlias(current, alias, resolved)
-			pinChanged := current.HostAlias != alias || current.ConfigSHA256 != resolved.fingerprint || current.Host != resolved.hostname || current.User != resolved.user || current.Port != resolved.port
+			resolved, err := resolveOpenSSHConfigAliasChoice(ctx, selectedChoice, "")
+			if err != nil {
+				return current, false, err
+			}
+			latestChoices, err := listOpenSSHConfigAliasChoices()
+			if err != nil {
+				return current, false, fmt.Errorf("verify SSH profile choices before saving: %w", err)
+			}
+			selectedChoice, err = findFreshOpenSSHConfigAliasChoice(latestChoices, selectedChoice)
+			if err != nil {
+				return current, false, err
+			}
+			if previewAvailable[choice-1] && resolved.fingerprint != previewResolved[choice-1].fingerprint {
+				return current, false, fmt.Errorf("SSH settings for alias %q changed while its profile choices were displayed; reopen target setup to review the updated details", selectedChoice.alias)
+			}
+			updated := pinOpenSSHConfigAlias(current, selectedChoice.alias, resolved)
+			pinChanged := current.HostAlias != selectedChoice.alias || current.ConfigSHA256 != resolved.fingerprint || current.Host != resolved.hostname || current.User != resolved.user || current.Port != resolved.port
 			if !creating && pinChanged {
-				ui.Warn(fmt.Sprintf("Saved SSH target was %s@%s:%d (alias %q); this selection resolves to %s@%s:%d (alias %q). Saving changes this target profile; existing release plans remain bound to the previous target and will not be redirected.", current.User, current.Host, current.Port, current.HostAlias, resolved.user, resolved.hostname, resolved.port, alias))
+				ui.Warn(fmt.Sprintf("Saved SSH target was %s@%s:%d (alias %q); this selection resolves to %s@%s:%d (%s). Saving changes this target profile; existing release plans remain bound to the previous target and will not be redirected.", current.User, current.Host, current.Port, current.HostAlias, resolved.user, resolved.hostname, resolved.port, selectedChoice.label))
 			} else {
-				ui.Info(fmt.Sprintf("OpenSSH alias %q resolves to %s@%s:%d. Saving pins this effective configuration; a later config change will block SSH use until the profile is re-saved.", alias, resolved.user, resolved.hostname, resolved.port))
+				ui.Info(fmt.Sprintf("OpenSSH choice %q resolves to %s@%s:%d. Saving pins this effective configuration; a later config change will block SSH use until the profile is re-saved.", selectedChoice.label, resolved.user, resolved.hostname, resolved.port))
 			}
 			if !creating {
 				updated.KnownHostsFile, err = promptEditableTargetValue(ui, "Known hosts file", "Optional absolute known_hosts path; Nexss OPS keeps strict host-key checking enabled for the resolved host.", updated.KnownHostsFile, false)

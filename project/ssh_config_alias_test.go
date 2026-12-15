@@ -2,14 +2,13 @@ package project
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,6 +41,312 @@ func TestListOpenSSHConfigAliasesAtFollowsIncludeAndFiltersPatterns(t *testing.T
 	want := []string{"direct-edge", "prod-edge", "prod_backup", "staging-edge"}
 	if fmt.Sprint(aliases) != fmt.Sprint(want) {
 		t.Fatalf("aliases = %v, want %v", aliases, want)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{mainConfig})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	choiceAliases := make([]string, 0, len(choices))
+	for _, choice := range choices {
+		choiceAliases = append(choiceAliases, choice.alias)
+	}
+	if fmt.Sprint(choiceAliases) != fmt.Sprint(want) {
+		t.Fatalf("choice aliases = %v, want all literal aliases %v", choiceAliases, want)
+	}
+}
+
+func TestListOpenSSHConfigAliasChoicesAtRetainsRepeatedHostVariants(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config")
+	config := "Host vps1.nexss\n    User nexss-ksef\n    IdentityFile c:\\Users\\operator\\.ssh\\id_rsa_ksef\n\n" +
+		"Host vps1.nexss\n    User nexss-boost\n    IdentityFile c:\\Users\\operator\\.ssh\\id_rsa_boost\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{configPath})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	if len(choices) != 2 {
+		t.Fatalf("choices = %+v, want both repeated Host blocks", choices)
+	}
+	want := map[string]string{
+		"nexss-ksef":  `c:\Users\operator\.ssh\id_rsa_ksef`,
+		"nexss-boost": `c:\Users\operator\.ssh\id_rsa_boost`,
+	}
+	for _, choice := range choices {
+		if choice.alias != "vps1.nexss" || choice.selectorSHA256 == "" || len(choice.identityFiles) != 1 || choice.identityFiles[0] != want[choice.user] {
+			t.Errorf("choice = %+v, want distinct User and intact Windows IdentityFile path", choice)
+		}
+	}
+}
+
+func TestListOpenSSHConfigAliasChoicesAtProcessesRepeatedIncludePerHostBlock(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config")
+	sharedPath := filepath.Join(configDir, "shared.conf")
+	if err := os.WriteFile(configPath, []byte("Host vps1.nexss\n  HostName 203.0.113.10\n  Include shared.conf\n"+
+		"Host vps1.nexss\n  HostName 198.51.100.20\n  Include shared.conf\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sharedPath, []byte("User deploy\nIdentityFile /keys/shared\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{configPath})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	if len(choices) != 2 {
+		t.Fatalf("choices = %+v, want both repeated Host profiles", choices)
+	}
+	for _, choice := range choices {
+		if choice.user != "deploy" || !slices.Equal(choice.identityFiles, []string{"/keys/shared"}) {
+			t.Errorf("repeated Include was not composed into Host profile %s: %+v", choice.hostname, choice)
+		}
+	}
+}
+
+func TestResolveComposedSSHProfileUsesMatchingGlobalWildcardAndSelectedBlock(t *testing.T) {
+	requireUnixSSHTest(t)
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH executable is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configPath := filepath.Join(home, "config")
+	config := "Host *\n  IdentityFile /keys/global\n  PreferredAuthentications publickey\n  SendEnv LANG\n" +
+		"Host *.nexss\n  Port 2200\n  IdentityFile /keys/wildcard\n  CertificateFile /certs/wildcard\n  IdentityAgent none\n  IdentitiesOnly yes\n  SendEnv LC_*\n" +
+		"Host vps1.nexss\n  HostName 203.0.113.10\n  User first-user\n  IdentityFile /keys/first\n  CertificateFile /certs/first\n" +
+		"Host vps1.nexss\n  HostName 198.51.100.20\n  User second-user\n  IdentityFile ~/.ssh/selected\n  CertificateFile /certs/second\n  PreferredAuthentications keyboard-interactive\n  PubkeyAcceptedAlgorithms ssh-ed25519,rsa-sha2-512\n  SendEnv PROFILE_*\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{configPath})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	var selected *openSSHConfigAliasChoice
+	for index := range choices {
+		if choices[index].alias == "vps1.nexss" && choices[index].hostname == "198.51.100.20" {
+			selected = &choices[index]
+			break
+		}
+	}
+	if selected == nil {
+		t.Fatalf("selected repeated Host variant was not listed: %+v", choices)
+	}
+	if !slices.Equal(selected.identityFiles, []string{"/keys/global", "/keys/wildcard", "~/.ssh/selected"}) {
+		t.Fatalf("composed identity files = %v, want global, wildcard, and only selected-block keys", selected.identityFiles)
+	}
+	if !slices.Equal(selected.certificateFiles, []string{"/certs/wildcard", "/certs/second"}) {
+		t.Fatalf("composed certificate files = %v, want wildcard and selected-block certificates", selected.certificateFiles)
+	}
+	if selected.user != "second-user" || selected.port != 2200 || selected.identityAgent != "none" || !selected.identitiesOnly {
+		t.Fatalf("composed destination/auth profile = %+v, want second-user on wildcard port with selected agent/identity policy", selected)
+	}
+	resolved, err := resolveComposedOpenSSHConfigAliasChoice(context.Background(), *selected, sshPath)
+	if err != nil {
+		t.Fatalf("resolveComposedOpenSSHConfigAliasChoice() error = %v", err)
+	}
+	if resolved.hostname != "198.51.100.20" || resolved.user != "second-user" || resolved.port != 2200 {
+		t.Fatalf("OpenSSH-resolved destination = %s@%s:%d, want second-user@198.51.100.20:2200", resolved.user, resolved.hostname, resolved.port)
+	}
+	wantKeys := []string{"/keys/global", "/keys/wildcard", "~/.ssh/selected"}
+	if !slices.Equal(resolved.identityFiles, wantKeys) {
+		t.Fatalf("OpenSSH-resolved identity files = %v, want %v", resolved.identityFiles, wantKeys)
+	}
+	if !slices.Equal(resolved.certificateFiles, []string{"/certs/wildcard", "/certs/second"}) {
+		t.Fatalf("OpenSSH-resolved certificate files = %v", resolved.certificateFiles)
+	}
+	if resolved.identityAgent != "none" || !resolved.identitiesOnly {
+		t.Fatalf("OpenSSH-resolved agent/identity policy = %q / %v", resolved.identityAgent, resolved.identitiesOnly)
+	}
+	if resolved.openSSHOptions["preferredauthentications"] != "publickey" {
+		t.Fatalf("first applicable authentication preference = %q, want global publickey", resolved.openSSHOptions["preferredauthentications"])
+	}
+	if resolved.openSSHOptions["pubkeyacceptedalgorithms"] != "ssh-ed25519,rsa-sha2-512" {
+		t.Fatalf("selected public-key algorithms = %q", resolved.openSSHOptions["pubkeyacceptedalgorithms"])
+	}
+	if resolved.openSSHOptions["sendenv"] != "LANG LC_* PROFILE_*" {
+		t.Fatalf("composed SendEnv patterns = %q", resolved.openSSHOptions["sendenv"])
+	}
+}
+
+func TestFormatOpenSSHConfigAliasChoiceShowsDestinationAndDisabledKeys(t *testing.T) {
+	choice := openSSHConfigAliasChoice{alias: "vps1.nexss"}
+	resolved := resolvedOpenSSHConfig{
+		hostname:   "198.51.100.20",
+		user:       "deploy",
+		port:       2200,
+		allOptions: map[string][]string{"identityfile": {"none"}},
+	}
+	choice.certificateFilesSet = true
+	choice.certificateFilesReset = true
+	choice.openSSHOptions = map[string]string{"passwordauthentication": "no", "preferredauthentications": "publickey"}
+	resolved.openSSHOptions = map[string]string{"ciphers": "OpenSSH-default-cipher-list"}
+	label := formatOpenSSHConfigAliasChoice(choice, resolved)
+	for _, want := range []string{"destination=deploy@198.51.100.20:2200", "keys=none (IdentityFile none)", "certs=none (CertificateFile none)", "passwordauthentication=no", "preferredauthentications=publickey"} {
+		if !strings.Contains(label, want) {
+			t.Errorf("SSH selection label %q is missing %q", label, want)
+		}
+	}
+	if strings.Contains(label, "ciphers=") {
+		t.Fatalf("SSH selection label includes default options instead of explicit profile details: %q", label)
+	}
+}
+
+func TestComposeOpenSSHConfigAliasSettingsHonorsIdentityFileNoneReset(t *testing.T) {
+	requireUnixSSHTest(t)
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH executable is unavailable")
+	}
+	configPath := filepath.Join(t.TempDir(), "config")
+	config := "Host *.nexss\n  IdentityFile /keys/wildcard\n  CertificateFile /certs/wildcard\n" +
+		"Host vps1.nexss\n  HostName target.example\n  User reset-user\n  IdentityFile none\n  IdentityFile /keys/selected\n  CertificateFile none\n  CertificateFile /certs/selected\n" +
+		"Host vps1.nexss\n  HostName other.example\n  User other-user\n  IdentityFile /keys/other\n  CertificateFile /certs/other\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{configPath})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	if len(choices) != 2 {
+		t.Fatalf("choices = %+v, want two repeated-block profiles", choices)
+	}
+	for _, choice := range choices {
+		if choice.user != "reset-user" {
+			continue
+		}
+		if !slices.Equal(choice.identityFiles, []string{"/keys/selected"}) || !choice.identityFilesReset {
+			t.Fatalf("IdentityFile none did not reset wildcard identities: %+v", choice)
+		}
+		if !slices.Equal(choice.certificateFiles, []string{"/certs/selected"}) || !choice.certificateFilesReset {
+			t.Fatalf("CertificateFile none did not reset wildcard certificates: %+v", choice)
+		}
+		resolved, err := resolveComposedOpenSSHConfigAliasChoice(context.Background(), choice, sshPath)
+		if err != nil {
+			t.Fatalf("resolveComposedOpenSSHConfigAliasChoice() error = %v", err)
+		}
+		if !slices.Equal(resolved.identityFiles, []string{"/keys/selected"}) || !slices.Equal(resolved.certificateFiles, []string{"/certs/selected"}) {
+			t.Fatalf("OpenSSH none-reset result retained earlier identities/certificates: %+v", resolved)
+		}
+		return
+	}
+	t.Fatalf("reset profile not found: %+v", choices)
+}
+
+func TestConfigureTargetSSHSelectsAndPinsRepeatedHostVariant(t *testing.T) {
+	requireUnixSSHTest(t)
+	fixture := "hostname 192.0.2.10\nuser nexss-ksef\nport 22\nidentityfile /keys/ksef\nidentityfile /keys/boost\nidentityagent none\nidentitiesonly yes\nproxycommand none\nproxyjump none\n"
+	home, sshPath, _ := setUpAliasTestEnvironment(t, fixture)
+	config := "Host vps1.nexss\n  HostName 192.0.2.10\n  User nexss-ksef\n  IdentityFile /keys/ksef\n\n" +
+		"Host vps1.nexss\n  HostName 192.0.2.10\n  User nexss-boost\n  IdentityFile /keys/boost\n"
+	sshConfigPath := filepath.Join(home, ".ssh", "config")
+	if err := os.WriteFile(sshConfigPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choice := sshAliasVariantChoice(t, "vps1.nexss", "nexss-boost")
+	ui := &fakeSetupUI{interactive: true, selects: []int{choice}}
+	pinned, selected, err := configureTargetSSH(context.Background(), ui, VPSSSHConfig{}, true)
+	if err != nil {
+		t.Fatalf("configureTargetSSH() error = %v", err)
+	}
+	if !selected || pinned.HostAlias != "vps1.nexss" || pinned.User != "nexss-boost" || !slices.Equal(pinned.IdentityFiles, []string{"/keys/boost"}) {
+		t.Fatalf("selected SSH target = %+v, want nexss-boost with only /keys/boost", pinned)
+	}
+	menu := strings.Join(ui.menus, "\n")
+	for _, want := range []string{"192.0.2.10:22", "user=nexss-ksef", "user=nexss-boost", "keys=/keys/ksef", "keys=/keys/boost"} {
+		if !strings.Contains(menu, want) {
+			t.Errorf("SSH profile selection menu missing %q: %s", want, menu)
+		}
+	}
+	if err := verifyOpenSSHConfigPin(context.Background(), pinned, sshPath); err != nil {
+		t.Fatalf("verifyOpenSSHConfigPin(unchanged selected variant) error = %v", err)
+	}
+
+	pinnedPath, err := writePinnedOpenSSHConfig(pinned)
+	if err != nil {
+		t.Fatalf("writePinnedOpenSSHConfig() error = %v", err)
+	}
+	defer os.Remove(pinnedPath)
+	contents, err := os.ReadFile(pinnedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), `User "nexss-boost"`) || !strings.Contains(string(contents), `IdentityFile "/keys/boost"`) || strings.Contains(string(contents), `IdentityFile "/keys/ksef"`) {
+		t.Fatalf("pinned config did not isolate the selected account/key: %s", contents)
+	}
+
+	changed := strings.Replace(config, "User nexss-boost", "User nexss-boost-new", 1)
+	if err := os.WriteFile(sshConfigPath, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOpenSSHConfigPin(context.Background(), pinned, sshPath); err == nil || !strings.Contains(err.Error(), "changed since this target was saved") {
+		t.Fatalf("verifyOpenSSHConfigPin(changed selected variant) error = %v, want stale pin rejection", err)
+	}
+}
+
+func TestConfigureTargetSSHRejectsRepeatedVariantChangedWhileMenuOpen(t *testing.T) {
+	requireUnixSSHTest(t)
+	fixture := "hostname 192.0.2.10\nuser nexss-ksef\nport 22\nidentityfile /keys/ksef\nidentityagent none\nidentitiesonly yes\nproxycommand none\nproxyjump none\n"
+	home, _, _ := setUpAliasTestEnvironment(t, fixture)
+	config := "Host vps1.nexss\n  HostName 203.0.113.10\n  User nexss-ksef\n  IdentityFile /keys/ksef\n\n" +
+		"Host vps1.nexss\n  HostName 198.51.100.20\n  User nexss-boost\n  IdentityFile /keys/boost\n"
+	sshConfigPath := filepath.Join(home, ".ssh", "config")
+	if err := os.WriteFile(sshConfigPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choice := sshAliasVariantChoice(t, "vps1.nexss", "nexss-boost")
+	changed := strings.Replace(config, "HostName 198.51.100.20", "HostName 198.51.100.21", 1)
+	ui := &configMutatingSetupUI{
+		fakeSetupUI: &fakeSetupUI{interactive: true, selects: []int{choice}},
+		configPath:  sshConfigPath,
+		config:      changed,
+	}
+	if _, selected, err := configureTargetSSH(context.Background(), ui, VPSSSHConfig{}, true); err == nil || !strings.Contains(err.Error(), "changed while its profile choices were displayed") {
+		t.Fatalf("configureTargetSSH() = selected %t, error %v; want stale repeated-block rejection", selected, err)
+	}
+}
+
+func TestConfigureTargetSSHShowsAndPinsDifferentHostAndPortVariants(t *testing.T) {
+	requireUnixSSHTest(t)
+	fixture := "hostname 192.0.2.10\nuser deploy\nport 22\nidentityfile /keys/default\nidentityagent none\nidentitiesonly yes\nproxycommand none\nproxyjump none\n"
+	home, sshPath, _ := setUpAliasTestEnvironment(t, fixture)
+	config := "Host vps1.nexss\n  HostName 203.0.113.10\n  User deploy\n  Port 2222\n  IdentityFile /keys/old\n  PreferredAuthentications publickey\n\n" +
+		"Host vps1.nexss\n  HostName 198.51.100.20\n  User deploy\n  Port 2200\n  IdentityFile /keys/new\n  PreferredAuthentications keyboard-interactive\n"
+	sshConfigPath := filepath.Join(home, ".ssh", "config")
+	if err := os.WriteFile(sshConfigPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choice := sshAliasDestinationChoice(t, "vps1.nexss", "198.51.100.20", 2200)
+	ui := &fakeSetupUI{interactive: true, selects: []int{choice}}
+	pinned, selected, err := configureTargetSSH(context.Background(), ui, VPSSSHConfig{}, true)
+	if err != nil {
+		t.Fatalf("configureTargetSSH() error = %v", err)
+	}
+	if !selected || pinned.Host != "198.51.100.20" || pinned.Port != 2200 || pinned.User != "deploy" || !slices.Equal(pinned.IdentityFiles, []string{"/keys/new"}) {
+		t.Fatalf("selected SSH target = %+v, want deploy@198.51.100.20:2200 with /keys/new", pinned)
+	}
+	menu := strings.Join(ui.menus, "\n")
+	for _, want := range []string{"destination=deploy@203.0.113.10:2222", "destination=deploy@198.51.100.20:2200", "keys=/keys/old", "keys=/keys/new", "preferredauthentications=publickey", "preferredauthentications=keyboard-interactive"} {
+		if !strings.Contains(menu, want) {
+			t.Errorf("SSH profile selection menu missing %q: %s", want, menu)
+		}
+	}
+	if pinned.OpenSSHOptions["preferredauthentications"] != "keyboard-interactive" {
+		t.Fatalf("selected authentication settings = %v, want keyboard-interactive", pinned.OpenSSHOptions)
+	}
+	if err := verifyOpenSSHConfigPin(context.Background(), pinned, sshPath); err != nil {
+		t.Fatalf("verifyOpenSSHConfigPin(unchanged destination variant) error = %v", err)
+	}
+	changed := strings.Replace(config, "HostName 198.51.100.20", "HostName 198.51.100.21", 1)
+	if err := os.WriteFile(sshConfigPath, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOpenSSHConfigPin(context.Background(), pinned, sshPath); err == nil || !strings.Contains(err.Error(), "changed since this target was saved") {
+		t.Fatalf("verifyOpenSSHConfigPin(changed destination variant) error = %v, want stale pin rejection", err)
 	}
 }
 
@@ -111,6 +416,126 @@ func TestOpenSSHMatchExecDetectionHandlesQuotedNegatedAndArgumentForms(t *testin
 		if got != test.want {
 			t.Errorf("openSSHMatchContainsExec(%q) = %v, want %v", test.line, got, test.want)
 		}
+	}
+}
+
+func TestListOpenSSHConfigAliasChoicesRejectsConditionalMatch(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config")
+	config := "Host demo-edge\n  HostName target.example\nMatch user deploy\n  IdentityAgent none\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listOpenSSHConfigAliasChoicesAt([]string{configPath}); err == nil || !strings.Contains(err.Error(), "conditional Match block") {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v, want actionable conditional Match rejection", err)
+	}
+}
+
+func TestUnsupportedSSHConfigDirectivesIncludeGlobalAndMatchingPatterns(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config")
+	config := "BindAddress 192.0.2.10\nProxyCommand ssh -W %h:%p gateway.example\nProxyJump gateway.example\nHostKeyAlias gateway-key\n" +
+		"Host *.nexss\n  ProxyUseFdpass yes\nHost prod.nexss\n  AddressFamily inet\nHost unrelated\n  BindInterface eth0\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := unsupportedSSHConfigDirectivesForAlias([]string{configPath}, "prod.nexss")
+	if err != nil {
+		t.Fatalf("unsupportedSSHConfigDirectivesForAlias() error = %v", err)
+	}
+	want := []string{"addressfamily", "bindaddress", "hostkeyalias", "proxycommand", "proxyjump", "proxyusefdpass"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("unsupported directives = %v, want %v", got, want)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{configPath})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	var prodChoice *openSSHConfigAliasChoice
+	for index := range choices {
+		if choices[index].alias == "prod.nexss" {
+			prodChoice = &choices[index]
+			break
+		}
+	}
+	wantChoiceDirectives := []string{"bindaddress", "proxyusefdpass", "addressfamily"}
+	if prodChoice == nil || !slices.Equal(prodChoice.unsupportedDirectives, wantChoiceDirectives) {
+		t.Fatalf("choices = %+v, want prod.nexss to show only unsupported directives from matching blocks", choices)
+	}
+	if _, err := resolveComposedOpenSSHConfigAliasChoice(context.Background(), *prodChoice, "unused-ssh"); err == nil {
+		t.Fatal("resolveComposedOpenSSHConfigAliasChoice() silently dropped unsupported matching directives")
+	} else {
+		for _, directive := range wantChoiceDirectives {
+			if !strings.Contains(strings.ToLower(err.Error()), directive) {
+				t.Errorf("unsupported settings error %q does not identify %q", err, directive)
+			}
+		}
+	}
+}
+
+func TestComposedSSHAlternativesRejectUnsupportedDirectivesOnlyWhenSelected(t *testing.T) {
+	requireUnixSSHTest(t)
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH executable is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configPath := filepath.Join(home, "config")
+	config := "Host vps1.nexss\n  HostName safe.example\n  User deploy\n\n" +
+		"Host vps1.nexss\n  HostName blocked.example\n  User deploy\n  BindAddress 192.0.2.88\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := listOpenSSHConfigAliasChoicesAt([]string{configPath})
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoicesAt() error = %v", err)
+	}
+	var safeChoice, blockedChoice *openSSHConfigAliasChoice
+	for index := range choices {
+		switch choices[index].hostname {
+		case "safe.example":
+			safeChoice = &choices[index]
+		case "blocked.example":
+			blockedChoice = &choices[index]
+		}
+	}
+	if safeChoice == nil || blockedChoice == nil {
+		t.Fatalf("repeated Host alternatives = %+v, want safe and blocked profiles", choices)
+	}
+	if len(safeChoice.unsupportedDirectives) != 0 || !slices.Contains(blockedChoice.unsupportedDirectives, "bindaddress") {
+		t.Fatalf("unsupported directives leaked between alternatives: safe=%v blocked=%v", safeChoice.unsupportedDirectives, blockedChoice.unsupportedDirectives)
+	}
+	if _, err := resolveComposedOpenSSHConfigAliasChoice(context.Background(), *blockedChoice, sshPath); err == nil || !strings.Contains(strings.ToLower(err.Error()), "bindaddress") {
+		t.Fatalf("blocked alternative resolution error = %v, want BindAddress rejection", err)
+	}
+	resolved, err := resolveComposedOpenSSHConfigAliasChoice(context.Background(), *safeChoice, sshPath)
+	if err != nil {
+		t.Fatalf("safe alternative was rejected with its unsupported sibling present: %v", err)
+	}
+	if resolved.hostname != "safe.example" {
+		t.Fatalf("safe alternative resolved hostname = %q, want safe.example", resolved.hostname)
+	}
+}
+
+func TestUnsupportedOpenSSHEffectiveOptionsAreDetectedAgainstBaseline(t *testing.T) {
+	resolved := resolvedOpenSSHConfig{allOptions: map[string][]string{
+		"hostname":      {"target.example"},
+		"user":          {"deploy"},
+		"port":          {"22"},
+		"ciphers":       {"aes128-ctr"},
+		"addressfamily": {"inet"},
+	}}
+	baseline := resolvedOpenSSHConfig{allOptions: map[string][]string{
+		"hostname": {"different-default.example"},
+		"user":     {"other"},
+		"port":     {"2222"},
+		"ciphers":  {"aes256-ctr"},
+	}}
+	got := unsupportedOpenSSHEffectiveOptions(resolved, baseline)
+	if fmt.Sprint(got) != "[addressfamily]" {
+		t.Fatalf("unsupported effective options = %v, want [addressfamily]", got)
+	}
+	if err := unsupportedOpenSSHSettingsError(got); err == nil || !strings.Contains(strings.ToLower(err.Error()), "addressfamily") || !strings.Contains(err.Error(), "explicit host, user, and port") {
+		t.Fatalf("unsupported settings error = %v, want the exact option and remediation", err)
 	}
 }
 
@@ -214,6 +639,7 @@ func TestPinnedOpenSSHConfigRoundTripsAuthenticationAndAlgorithmSettings(t *test
 		"pkcs11provider":               "/usr/lib/opensc modules/pkcs11.so",
 		"requiredrsasize":              "2048",
 		"securitykeyprovider":          "internal",
+		"sendenv":                      "LANG LC_*",
 	}
 	config := VPSSSHConfig{
 		Host:           "target.example",
@@ -240,12 +666,56 @@ func TestPinnedOpenSSHConfigRoundTripsAuthenticationAndAlgorithmSettings(t *test
 	if !maps.Equal(resolved.openSSHOptions, options) {
 		t.Fatalf("effective pinned SSH options = %v, want %v", resolved.openSSHOptions, options)
 	}
+	configContents, err := os.ReadFile(pinnedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, option := range pinnedOpenSSHPolicyOptions {
+		name := strings.ToLower(option.name)
+		values := resolved.allOptions[name]
+		if len(values) == 0 {
+			if !strings.Contains(string(configContents), fmt.Sprintf("  %s %s\n", option.name, option.value)) {
+				t.Errorf("generated config missing forced SSH option %s %s", option.name, option.value)
+			}
+			continue
+		}
+		if len(values) != 1 || !openSSHOptionValuesEqual(strings.Join(values, " "), option.value) {
+			t.Errorf("effective forced SSH option %s = %v, want %s", option.name, values, option.value)
+		}
+	}
+}
+
+func TestSavedAliasProfileRejectsNewUnsupportedDirective(t *testing.T) {
+	requireUnixSSHTest(t)
+	fixture := "hostname 192.0.2.10\nuser deploy\nport 2222\nidentityfile /keys/deploy\nidentityagent none\nidentitiesonly yes\nproxycommand none\nproxyjump none\n"
+	home, sshPath, _ := setUpAliasTestEnvironment(t, fixture)
+	configPath := filepath.Join(home, ".ssh", "config")
+	if err := os.WriteFile(configPath, []byte("Host prod-edge\n  HostName 192.0.2.10\n  User deploy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveOpenSSHConfigAlias(context.Background(), "prod-edge", sshPath)
+	if err != nil {
+		t.Fatalf("resolveOpenSSHConfigAlias() error = %v", err)
+	}
+	pinned := pinOpenSSHConfigAlias(VPSSSHConfig{}, "prod-edge", resolved)
+	if err := os.WriteFile(configPath, []byte("Host prod-edge\n  HostName 192.0.2.10\n  User deploy\n  BindAddress 192.0.2.20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = verifyOpenSSHConfigPin(context.Background(), pinned, sshPath)
+	if err == nil || !strings.Contains(err.Error(), "BindAddress") {
+		t.Fatalf("verifyOpenSSHConfigPin() error = %v, want stale pin rejection naming BindAddress", err)
+	}
 }
 
 func TestConfigureTargetSSHResolvesAndPinsConcreteAlias(t *testing.T) {
 	requireUnixSSHTest(t)
 	fixture := "hostname 192.0.2.10\nuser deploy\nport 2222\nidentityfile /home/operator/.ssh/id_ed25519\ncertificatefile none\nidentityagent /run/user/1000/ssh-agent.sock\nidentitiesonly yes\nproxycommand none\nproxyjump none\n"
-	_, sshPath, fixturePath := setUpAliasTestEnvironment(t, fixture)
+	home, sshPath, _ := setUpAliasTestEnvironment(t, fixture)
+	configPath := filepath.Join(home, ".ssh", "config")
+	profileConfig := "Host prod-edge\n  HostName 192.0.2.10\n  User deploy\n  Port 2222\n  IdentityFile /home/operator/.ssh/id_ed25519\n  CertificateFile none\n  IdentityAgent /run/user/1000/ssh-agent.sock\n  IdentitiesOnly yes\n"
+	if err := os.WriteFile(configPath, []byte(profileConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ui := &fakeSetupUI{interactive: true, selects: []int{sshAliasChoice(t, "prod-edge")}}
 
 	config, selected, err := configureTargetSSH(context.Background(), ui, VPSSSHConfig{}, true)
@@ -254,6 +724,9 @@ func TestConfigureTargetSSHResolvesAndPinsConcreteAlias(t *testing.T) {
 	}
 	if !selected {
 		t.Fatal("configureTargetSSH() returned no selection")
+	}
+	if len(ui.menus) == 0 || !strings.Contains(ui.menus[0], "destination=deploy@192.0.2.10:2222") {
+		t.Fatalf("SSH profile chooser did not show the resolved destination: %v", ui.menus)
 	}
 	if config.HostAlias != "prod-edge" || config.Host != "192.0.2.10" || config.User != "deploy" || config.Port != 2222 {
 		t.Fatalf("pinned target = %+v, want prod-edge resolving to deploy@192.0.2.10:2222", config)
@@ -264,13 +737,26 @@ func TestConfigureTargetSSHResolvesAndPinsConcreteAlias(t *testing.T) {
 	if err := config.Validate(); err != nil {
 		t.Fatalf("pinned alias profile validation error = %v", err)
 	}
-	output, err := os.ReadFile(fixturePath)
+	choices, err := listOpenSSHConfigAliasChoices()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("listOpenSSHConfigAliasChoices() error = %v", err)
 	}
-	digest := sha256.Sum256(output)
-	if got, want := config.ConfigSHA256, hex.EncodeToString(digest[:]); got != want {
-		t.Fatalf("saved config fingerprint = %q, want SHA-256 %q", got, want)
+	var selectedChoice *openSSHConfigAliasChoice
+	for index := range choices {
+		if choices[index].alias == "prod-edge" {
+			selectedChoice = &choices[index]
+			break
+		}
+	}
+	if selectedChoice == nil {
+		t.Fatalf("prod-edge profile disappeared after selection: %+v", choices)
+	}
+	resolved, err := resolveOpenSSHConfigAliasChoice(context.Background(), *selectedChoice, sshPath)
+	if err != nil {
+		t.Fatalf("resolveOpenSSHConfigAliasChoice() error = %v", err)
+	}
+	if config.ConfigSHA256 != resolved.fingerprint {
+		t.Fatalf("saved config fingerprint = %q, want resolved SHA-256 %q", config.ConfigSHA256, resolved.fingerprint)
 	}
 	if err := verifyOpenSSHConfigPin(context.Background(), config, sshPath); err != nil {
 		t.Fatalf("verifyOpenSSHConfigPin(unchanged) error = %v", err)
@@ -409,7 +895,12 @@ func TestAliasSSHStreamingInvocationUsesPinnedConfig(t *testing.T) {
 func TestRunTargetSetupSavesEditsAndCancelsAliasPinWithoutRedirectingRelease(t *testing.T) {
 	requireUnixSSHTest(t)
 	fixture := "hostname 192.0.2.10\nuser deploy\nport 2222\nidentityfile /home/operator/.ssh/id_ed25519\nidentityagent none\nidentitiesonly yes\nproxycommand none\nproxyjump none\n"
-	home, _, fixturePath := setUpAliasTestEnvironment(t, fixture)
+	home, _, _ := setUpAliasTestEnvironment(t, fixture)
+	configPath := filepath.Join(home, ".ssh", "config")
+	profileConfig := "Host prod-edge\n  " + strings.ReplaceAll(strings.TrimSpace(fixture), "\n", "\n  ") + "\n"
+	if err := os.WriteFile(configPath, []byte(profileConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	knownHosts := filepath.Join(home, ".ssh", "known_hosts")
 	if err := os.WriteFile(knownHosts, []byte("192.0.2.10 ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -453,8 +944,8 @@ func TestRunTargetSetupSavesEditsAndCancelsAliasPinWithoutRedirectingRelease(t *
 		t.Fatal("canceling alias edit changed the saved target profile")
 	}
 
-	changedFixture := strings.Replace(fixture, "192.0.2.10", "198.51.100.40", 1)
-	if err := os.WriteFile(fixturePath, []byte(changedFixture), 0o600); err != nil {
+	changedProfileConfig := strings.Replace(profileConfig, "192.0.2.10", "198.51.100.40", 1)
+	if err := os.WriteFile(configPath, []byte(changedProfileConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	editUI := &fakeSetupUI{interactive: true, selects: []int{1, sshAliasChoice(t, "prod-edge"), 1}, prompts: []string{"", "", "", "", ""}}
@@ -499,6 +990,10 @@ func TestRunTargetSetupAliasSelectionCancelDoesNotCreateProfile(t *testing.T) {
 
 func setUpAliasTestEnvironment(t *testing.T, fixture string) (string, string, string) {
 	t.Helper()
+	realSSHPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH executable is unavailable")
+	}
 	home := t.TempDir()
 	sshDir := filepath.Join(home, ".ssh")
 	binDir := filepath.Join(home, "bin")
@@ -517,7 +1012,7 @@ func setUpAliasTestEnvironment(t *testing.T, fixture string) (string, string, st
 	}
 	sshPath := filepath.Join(binDir, "ssh")
 	script := "#!/bin/sh\n" +
-		"if [ \"${1:-}\" = \"-G\" ]; then /bin/cat \"$SSH_G_FIXTURE\"; exit 0; fi\n" +
+		"if [ \"${1:-}\" = \"-G\" ]; then previous=; config=; for argument in \"$@\"; do if [ \"$previous\" = \"-F\" ]; then config=$argument; break; fi; previous=$argument; done; case \"$config\" in */.nexss-ops-ssh-resolve-*.conf) exec \"$REAL_SSH_PATH\" \"$@\";; esac; /bin/cat \"$SSH_G_FIXTURE\"; exit 0; fi\n" +
 		"if [ -n \"${SSH_CAPTURE:-}\" ]; then printf '%s\\n' \"$@\" > \"$SSH_CAPTURE\"; fi\n" +
 		"previous=; config=; for argument in \"$@\"; do if [ \"$previous\" = \"-F\" ]; then config=$argument; break; fi; previous=$argument; done\n" +
 		"if [ -n \"$config\" ] && [ -n \"${SSH_CAPTURE:-}\" ]; then printf '\\n--PINNED-CONFIG--\\n' >> \"$SSH_CAPTURE\"; /bin/cat \"$config\" >> \"$SSH_CAPTURE\"; fi\n" +
@@ -528,7 +1023,25 @@ func setUpAliasTestEnvironment(t *testing.T, fixture string) (string, string, st
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", binDir)
 	t.Setenv("SSH_G_FIXTURE", fixturePath)
+	t.Setenv("REAL_SSH_PATH", realSSHPath)
 	return home, sshPath, fixturePath
+}
+
+type configMutatingSetupUI struct {
+	*fakeSetupUI
+	configPath string
+	config     string
+}
+
+func (ui *configMutatingSetupUI) Select(title string, options []string) (int, error) {
+	choice, err := ui.fakeSetupUI.Select(title, options)
+	if err != nil {
+		return choice, err
+	}
+	if err := os.WriteFile(ui.configPath, []byte(ui.config), 0o600); err != nil {
+		return 0, err
+	}
+	return choice, nil
 }
 
 func requireUnixSSHTest(t *testing.T) {
@@ -550,5 +1063,35 @@ func sshAliasChoice(t *testing.T, alias string) int {
 		}
 	}
 	t.Fatalf("test SSH alias %q was not discovered in %v", alias, aliases)
+	return 0
+}
+
+func sshAliasVariantChoice(t *testing.T, alias, user string) int {
+	t.Helper()
+	choices, err := listOpenSSHConfigAliasChoices()
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoices() error = %v", err)
+	}
+	for index, choice := range choices {
+		if choice.alias == alias && choice.user == user {
+			return index + 1
+		}
+	}
+	t.Fatalf("test SSH alias variant %q for user %q was not discovered in %+v", alias, user, choices)
+	return 0
+}
+
+func sshAliasDestinationChoice(t *testing.T, alias, hostname string, port int) int {
+	t.Helper()
+	choices, err := listOpenSSHConfigAliasChoices()
+	if err != nil {
+		t.Fatalf("listOpenSSHConfigAliasChoices() error = %v", err)
+	}
+	for index, choice := range choices {
+		if choice.alias == alias && choice.hostname == hostname && choice.port == port {
+			return index + 1
+		}
+	}
+	t.Fatalf("test SSH alias variant %q for %s:%d was not discovered in %+v", alias, hostname, port, choices)
 	return 0
 }
