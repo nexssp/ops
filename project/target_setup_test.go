@@ -36,8 +36,8 @@ func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
 	ui := &fakeSetupUI{
 		interactive: true,
-		prompts:     []string{"vps.example.test", "nexss-boost"},
-		confirms:    []bool{true},
+		selects:     []int{1},
+		prompts:     []string{"vps.example.test", "nexss-boost", "", "", "", ""},
 	}
 
 	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
@@ -69,8 +69,8 @@ func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
 	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
 	ui := &fakeSetupUI{
 		interactive: true,
-		prompts:     []string{"vps.example.test", "deploy"},
-		confirms:    []bool{true},
+		selects:     []int{1},
+		prompts:     []string{"vps.example.test", "deploy", "", "", "", "", ""},
 	}
 
 	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
@@ -131,7 +131,7 @@ func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T)
 		t.Fatalf("SaveTargetProfiles() error = %v", err)
 	}
 	prompts := make([]string, 10)
-	ui := &fakeSetupUI{interactive: true, selects: []int{1}, prompts: prompts, confirms: []bool{true}}
+	ui := &fakeSetupUI{interactive: true, selects: []int{1, 1}, prompts: prompts}
 	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
@@ -182,7 +182,7 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 			if err := SaveTargetProfiles(profilesPath, config); err != nil {
 				t.Fatalf("SaveTargetProfiles() error = %v", err)
 			}
-			ui := &fakeSetupUI{interactive: true, selects: []int{1}, confirms: []bool{true}}
+			ui := &fakeSetupUI{interactive: true, selects: []int{1, 1}, prompts: []string{"", "", "", "", ""}}
 			if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
 				t.Fatalf("RunTargetSetup() error = %v", err)
 			}
@@ -205,6 +205,177 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 			}
 		})
 	}
+}
+
+func TestRunTargetSetupPromptsForNewProjectBindingOnSharedProfile(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/{project}/public"
+	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "systemd", PublicDirectory: "public"}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}}
+	manifest.OPS.Deployment.PostgresBackup = nil
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "openobserve", AuthSecretSetting: "OTEL_AUTH", BestEffort: true}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Deployment.Health.BaseURL = "https://project-example.example.test"
+	manifest.OPS.Setup.Settings = []Setting{
+		{ID: "APP_ENV", Label: "App environment", Type: SettingString},
+		{ID: "OTEL_AUTH", Label: "OpenObserve auth header", Type: SettingString, Secret: true},
+	}
+	project := testProjectContext(t, manifest)
+	profile := VPSProfile{
+		SSH:         VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+		Projects:    map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+		OpenObserve: &OpenObserveTarget{Endpoint: "https://observe.example.test/api/default", AuthSecretRef: "OTEL_AUTH"},
+	}
+	profilesPath, profileName := saveTargetSetupSharedProfile(t, project, profile)
+	ui := &fakeSetupUI{
+		interactive: true,
+		selects:     []int{1, 1},
+		prompts:     []string{"/srv/apps/project-example", "/srv/www/project-example", "worker.service", "/etc/project-example.env", "0640", "www-data", "https://project-example.example.test"},
+	}
+
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	updated, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	gotProfile := updated.Profiles[profileName]
+	binding := gotProfile.Projects[project.Manifest.Project.Name]
+	for label, values := range map[string][2]string{
+		"release root":      {binding.Root, "/srv/apps/project-example"},
+		"public root":       {binding.PublicRoot, "/srv/www/project-example"},
+		"systemd service":   {binding.Service, "worker.service"},
+		"environment file":  {binding.EnvironmentFile, "/etc/project-example.env"},
+		"environment mode":  {binding.EnvironmentFileMode, "0640"},
+		"environment group": {binding.EnvironmentFileGroup, "www-data"},
+		"health URL":        {binding.HealthBaseURL, "https://project-example.example.test"},
+	} {
+		if values[0] != values[1] {
+			t.Errorf("%s = %q, want %q", label, values[0], values[1])
+		}
+	}
+	if gotProfile.SSH.Host != "vps.example.test" || gotProfile.Projects["shared-project"].Root != "/srv/shared-project" {
+		t.Fatalf("adding a project binding changed shared profile data: %+v", gotProfile)
+	}
+	if gotProfile.OpenObserve == nil || *gotProfile.OpenObserve != *profile.OpenObserve {
+		t.Fatalf("adding a project binding changed shared OpenObserve settings: %+v", gotProfile.OpenObserve)
+	}
+	if !strings.Contains(strings.Join(ui.menus, "\n"), "project binding not configured") {
+		t.Fatalf("profile chooser did not identify the missing project binding: %s", strings.Join(ui.menus, "\n"))
+	}
+	wantPromptLabels := []string{"Remote release root", "External public root", "Systemd service", "Environment file", "Environment file mode", "Environment file group", "Health-check base URL"}
+	if len(ui.promptSettings) != len(wantPromptLabels) {
+		t.Fatalf("target prompt count = %d, want %d (%+v)", len(ui.promptSettings), len(wantPromptLabels), ui.promptSettings)
+	}
+	for index, want := range wantPromptLabels {
+		if got := ui.promptSettings[index].Label; got != want {
+			t.Errorf("target prompt %d label = %q, want %q", index, got, want)
+		}
+	}
+}
+
+func TestRunTargetSetupReturnToEditingReopensProjectBindingEditor(t *testing.T) {
+	project := testProjectContext(t, minimalTargetSetupManifest())
+	profile := VPSProfile{
+		SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+		Projects: map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+	}
+	profilesPath, profileName := saveTargetSetupSharedProfile(t, project, profile)
+	ui := &fakeSetupUI{
+		interactive: true,
+		selects:     []int{1, 2, 1},
+		prompts: []string{
+			"/srv/apps/project-example", "", "", "",
+			"", "", "22", "", "", "", "", "", "",
+		},
+	}
+
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	updated, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	if got := updated.Profiles[profileName].Projects[project.Manifest.Project.Name].Root; got != "/srv/apps/project-example" {
+		t.Fatalf("saved project root = %q, want edited root", got)
+	}
+	rootPrompts := 0
+	for _, setting := range ui.promptSettings {
+		if setting.Label == "Remote release root" {
+			rootPrompts++
+		}
+	}
+	if rootPrompts != 2 {
+		t.Fatalf("remote release root prompt count = %d, want 2 after Return to editing", rootPrompts)
+	}
+	if got := strings.Count(strings.Join(ui.menus, "\n"), "Save target profile\nReturn to editing"); got != 2 {
+		t.Fatalf("save review count = %d, want initial and reopened review", got)
+	}
+}
+
+func TestRunTargetSetupBackFromSaveDoesNotWriteNewBinding(t *testing.T) {
+	project := testProjectContext(t, minimalTargetSetupManifest())
+	profile := VPSProfile{
+		SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+		Projects: map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+	}
+	profilesPath, profileName := saveTargetSetupSharedProfile(t, project, profile)
+	before, err := os.ReadFile(profilesPath)
+	if err != nil {
+		t.Fatalf("ReadFile(before) error = %v", err)
+	}
+	ui := &fakeSetupUI{interactive: true, selects: []int{1, 0}, prompts: []string{"", "", "", ""}}
+
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	after, err := os.ReadFile(profilesPath)
+	if err != nil {
+		t.Fatalf("ReadFile(after) error = %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("backing out of save confirmation changed target profile file\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	loaded, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	if _, exists := loaded.Profiles[profileName].Projects[project.Manifest.Project.Name]; exists {
+		t.Fatalf("backing out of save confirmation persisted the new project binding")
+	}
+}
+
+func minimalTargetSetupManifest() Manifest {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static"}
+	manifest.OPS.Deployment.Environment = nil
+	manifest.OPS.Deployment.PostgresBackup = nil
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Deployment.Health.BaseURL = "https://project-example.example.test"
+	manifest.OPS.Setup.Settings = nil
+	return manifest
+}
+
+func saveTargetSetupSharedProfile(t *testing.T, project ProjectContext, profile VPSProfile) (string, string) {
+	t.Helper()
+	profileName := project.Manifest.OPS.Deployment.Profile
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	config := TargetProfilesFile{
+		Version:  TargetProfilesVersion,
+		Profiles: map[string]VPSProfile{profileName: profile},
+	}
+	if err := SaveTargetProfiles(profilesPath, config); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	return profilesPath, profileName
 }
 
 func TestEnsureTargetProfilesPathOutsideProject(t *testing.T) {

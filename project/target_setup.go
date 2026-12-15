@@ -99,115 +99,130 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	if err != nil {
 		return err
 	}
-	showTargetSetupChecklist(ui, targetSetupChecklistFields(project, profile, binding, profilesPath))
-	if !bindingExists {
-		ui.Info("Configure this project's release root and runtime bindings in the private target profile.")
-	} else if profileExists {
-		profile, binding, err = editSavedTargetProfile(ui, project, profile, binding)
-		if err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
-		if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps; do not overlap releases or current/previous code pointers. Example: /home/<ssh-user>/apps/<project>/backups/postgres.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
 	deployment := project.Manifest.OPS.Deployment
-	if deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
-		if binding.PublicRoot, err = promptTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release. Example: /home/<ssh-user>/htdocs/<configured-site-root>.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if binding.EnvironmentFileMode == "0640" && binding.EnvironmentFileGroup == "" {
-		if binding.EnvironmentFileGroup, err = promptTargetValue(ui, "Environment file group", "Existing Unix group that is allowed to read this project's environment file. Example: www-data.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if binding.HealthBaseURL == "" {
-		if binding.HealthBaseURL, err = promptTargetValue(ui, "Health-check base URL", "Absolute http(s) origin reachable from this OPS machine; the manifest supplies the endpoint path. Example: https://your-site.example.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-	}
-	if deployment.PostgresBackup != nil {
-		if binding.LocalBackupDirectory == "" {
-			return fmt.Errorf("local PostgreSQL backup download directory is required")
-		}
-		binding.LocalBackupDirectory, err = filepath.Abs(binding.LocalBackupDirectory)
-		if err != nil {
-			return fmt.Errorf("resolve local PostgreSQL backup download directory")
-		}
-		if err := ensureTargetProfilesPathOutsideProject(binding.LocalBackupDirectory, project.Dir); err != nil {
-			return fmt.Errorf("local PostgreSQL backup download directory: %w", err)
-		}
-	}
-	profile.Projects[projectName] = binding
-
-	if deployment.RedisACL != nil && profile.Redis == nil {
-		ui.Info("Configure the Redis provisioning endpoint. The administrator credential is entered later in project setup and stored only in the profile's native secret store.")
-		redis := &VPSRedisTarget{}
-		if redis.Host, err = promptTargetValue(ui, "Redis host", "Reachable from the VPS; use a private address where possible. Example: 127.0.0.1 when Redis runs on this VPS.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-		portText, err := promptTargetValue(ui, "Redis port", "Observed TCP port for the existing shared Redis service; common example: 6379.", true, "")
-		if err != nil {
-			return targetPromptError(err)
-		}
-		redis.Port, err = strconv.Atoi(portText)
-		if err != nil {
-			return fmt.Errorf("Redis port must be an integer")
-		}
-		if redis.AdminUser, err = promptTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision this project's ACL user. Example: ops-provisioner.", true, ""); err != nil {
-			return targetPromptError(err)
-		}
-		redis.TLS = deployment.RedisACL.RequireTLS
-		redis.Database = 0
-		profile.Redis = redis
-	}
-
-	if deployment.Observability.Provider == "openobserve" && profile.OpenObserve == nil {
-		ui.Info("OpenObserve is optional and best-effort. Leaving its endpoint blank does not block deployment or application startup.")
-		openObserve := &OpenObserveTarget{}
-		if openObserve.Endpoint, err = promptTargetValue(ui, "OpenObserve OTLP endpoint", "Shared collector endpoint; blank leaves export unconfigured.", false, ""); err != nil {
-			return targetPromptError(err)
-		}
-		openObserve.AuthSecretRef = deployment.Observability.AuthSecretSetting
-		if openObserve.AuthSecretRef == "" {
-			if openObserve.AuthSecretRef, err = promptTargetValue(ui, "OpenObserve auth secret reference", "Optional ID of a declared secret setting stored in the target's native secret store.", false, ""); err != nil {
+	editingAgain := false
+	for {
+		showTargetSetupChecklist(ui, targetSetupChecklistFields(project, profile, binding, profilesPath))
+		profileEditorUsed := bindingExists || editingAgain
+		if !bindingExists && !editingAgain {
+			ui.Info("Configure this project's release root and runtime bindings. Manifest defaults are prefilled; leave a value blank to keep it.")
+			binding, err = editTargetProjectBinding(ui, project, binding)
+			if err != nil {
+				return targetPromptError(err)
+			}
+		} else if profileExists || editingAgain {
+			profile, binding, err = editSavedTargetProfile(ui, project, profile, binding)
+			if err != nil {
 				return targetPromptError(err)
 			}
 		}
-		if openObserve.Endpoint != "" || openObserve.AuthSecretRef != "" {
-			profile.OpenObserve = openObserve
+		if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
+			if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps; do not overlap releases or current/previous code pointers. Example: /home/<ssh-user>/apps/<project>/backups/postgres.", true, ""); err != nil {
+				return targetPromptError(err)
+			}
+		}
+		if deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
+			if binding.PublicRoot, err = promptTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release. Example: /home/<ssh-user>/htdocs/<configured-site-root>.", true, ""); err != nil {
+				return targetPromptError(err)
+			}
+		}
+		if binding.EnvironmentFileMode == "0640" && binding.EnvironmentFileGroup == "" {
+			if binding.EnvironmentFileGroup, err = promptTargetValue(ui, "Environment file group", "Existing Unix group that is allowed to read this project's environment file. Example: www-data.", true, ""); err != nil {
+				return targetPromptError(err)
+			}
+		}
+		if binding.HealthBaseURL == "" {
+			if binding.HealthBaseURL, err = promptTargetValue(ui, "Health-check base URL", "Absolute http(s) origin reachable from this OPS machine; the manifest supplies the endpoint path. Example: https://your-site.example.", true, ""); err != nil {
+				return targetPromptError(err)
+			}
+		}
+		if deployment.PostgresBackup != nil {
+			if binding.LocalBackupDirectory == "" {
+				return fmt.Errorf("local PostgreSQL backup download directory is required")
+			}
+			binding.LocalBackupDirectory, err = filepath.Abs(binding.LocalBackupDirectory)
+			if err != nil {
+				return fmt.Errorf("resolve local PostgreSQL backup download directory")
+			}
+			if err := ensureTargetProfilesPathOutsideProject(binding.LocalBackupDirectory, project.Dir); err != nil {
+				return fmt.Errorf("local PostgreSQL backup download directory: %w", err)
+			}
+		}
+		profile.Projects[projectName] = binding
+
+		if !profileEditorUsed && deployment.RedisACL != nil && profile.Redis == nil {
+			ui.Info("Configure the Redis provisioning endpoint. The administrator credential is entered later in project setup and stored only in the profile's native secret store.")
+			redis := &VPSRedisTarget{}
+			if redis.Host, err = promptTargetValue(ui, "Redis host", "Reachable from the VPS; use a private address where possible. Example: 127.0.0.1 when Redis runs on this VPS.", true, ""); err != nil {
+				return targetPromptError(err)
+			}
+			portText, err := promptTargetValue(ui, "Redis port", "Observed TCP port for the existing shared Redis service; common example: 6379.", true, "")
+			if err != nil {
+				return targetPromptError(err)
+			}
+			redis.Port, err = strconv.Atoi(portText)
+			if err != nil {
+				return fmt.Errorf("Redis port must be an integer")
+			}
+			if redis.AdminUser, err = promptTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision this project's ACL user. Example: ops-provisioner.", true, ""); err != nil {
+				return targetPromptError(err)
+			}
+			redis.TLS = deployment.RedisACL.RequireTLS
+			redis.Database = 0
+			profile.Redis = redis
+		}
+
+		if !profileEditorUsed && deployment.Observability.Provider == "openobserve" && profile.OpenObserve == nil {
+			ui.Info("OpenObserve is optional and best-effort. Leaving its endpoint blank does not block deployment or application startup.")
+			openObserve := &OpenObserveTarget{}
+			if openObserve.Endpoint, err = promptTargetValue(ui, "OpenObserve OTLP endpoint", "Shared collector endpoint; blank leaves export unconfigured.", false, ""); err != nil {
+				return targetPromptError(err)
+			}
+			openObserve.AuthSecretRef = deployment.Observability.AuthSecretSetting
+			if openObserve.AuthSecretRef == "" {
+				if openObserve.AuthSecretRef, err = promptTargetValue(ui, "OpenObserve auth secret reference", "Optional ID of a declared secret setting stored in the target's native secret store.", false, ""); err != nil {
+					return targetPromptError(err)
+				}
+			}
+			if openObserve.Endpoint != "" || openObserve.AuthSecretRef != "" {
+				profile.OpenObserve = openObserve
+			}
+		}
+
+		config.Version = TargetProfilesVersion
+		config.Profiles[profileName] = profile
+		if err := ValidateTargetProfiles(config); err != nil {
+			return fmt.Errorf("private target profile is invalid: %w", err)
+		}
+		if profile.OpenObserve != nil && profile.OpenObserve.AuthSecretRef != "" && !hasSecretSetting(project.Manifest, profile.OpenObserve.AuthSecretRef) {
+			return fmt.Errorf("OpenObserve auth reference must name a secret setting in this project's manifest")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		choice, err := ui.Select("Save the private VPS target profile outside this project repository?", []string{"Save target profile", "Return to editing"})
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read target profile confirmation: %w", err)
+		}
+		switch choice {
+		case 0:
+			return nil
+		case 2:
+			editingAgain = true
+			continue
+		case 1:
+			if err := SaveTargetProfiles(profilesPath, config); err != nil {
+				return err
+			}
+			ui.Success("Private VPS target profile saved with mode 0600.")
+			return nil
+		default:
+			return fmt.Errorf("target setup UI returned an invalid save choice")
 		}
 	}
-
-	config.Version = TargetProfilesVersion
-	config.Profiles[profileName] = profile
-	if err := ValidateTargetProfiles(config); err != nil {
-		return fmt.Errorf("private target profile is invalid: %w", err)
-	}
-	if profile.OpenObserve != nil && profile.OpenObserve.AuthSecretRef != "" && !hasSecretSetting(project.Manifest, profile.OpenObserve.AuthSecretRef) {
-		return fmt.Errorf("OpenObserve auth reference must name a secret setting in this project's manifest")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	confirmed, err := ui.Confirm("Save the private VPS target profile outside this project repository?")
-	if errors.Is(err, io.EOF) || !confirmed && err == nil {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read target profile confirmation")
-	}
-	if !confirmed {
-		return nil
-	}
-	if err := SaveTargetProfiles(profilesPath, config); err != nil {
-		return err
-	}
-	ui.Success("Private VPS target profile saved with mode 0600.")
-	return nil
 }
 
 type targetSetupStatusField struct {

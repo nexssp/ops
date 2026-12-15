@@ -185,15 +185,21 @@ func runSetupWithState(ctx context.Context, project ProjectContext, client Adapt
 			continue
 		}
 		if resetChoice != 0 && choice == resetChoice {
-			confirmed, err := ui.Confirm("Discard all unsaved setup changes and restore the last saved values?")
+			resetConfirmation, err := ui.Select("Discard all unsaved setup changes and restore the last saved values?", []string{"Discard changes", "Keep editing"})
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			if err != nil {
 				return fmt.Errorf("read setup reset confirmation: %w", err)
 			}
-			if !confirmed {
+			switch resetConfirmation {
+			case 0:
+				return nil
+			case 2:
 				continue
+			case 1:
+			default:
+				return fmt.Errorf("setup UI returned an invalid reset choice")
 			}
 			state, err = stateStore.reset(ctx, settings)
 			if err != nil {
@@ -214,15 +220,21 @@ func runSetupWithState(ctx context.Context, project ProjectContext, client Adapt
 				continue
 			}
 			ui.Info(setupSummary(settings, values))
-			confirmed, err := ui.Confirm("Apply these setup changes?")
+			applyChoice, err := ui.Select("Apply these setup changes?", []string{"Apply changes", "Return to editing"})
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			if err != nil {
 				return fmt.Errorf("read setup confirmation: %w", err)
 			}
-			if !confirmed {
+			switch applyChoice {
+			case 0:
+				return nil
+			case 2:
 				continue
+			case 1:
+			default:
+				return fmt.Errorf("setup UI returned an invalid apply choice")
 			}
 
 			request := AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterConfigure, Project: project, Values: cloneSetupValues(values)}

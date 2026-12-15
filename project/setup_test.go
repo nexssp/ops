@@ -57,7 +57,7 @@ func TestRunSetupConfirmsBeforeApplyAndMasksSecretValues(t *testing.T) {
 		{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}},
 		{{ID: "DATABASE_URL", Status: CheckReady, Required: true}},
 	}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3, 1}, prompts: []string{"opaque-secret-value"}, interactive: true}
 
 	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
@@ -77,16 +77,38 @@ func TestRunSetupConfirmsBeforeApplyAndMasksSecretValues(t *testing.T) {
 	}
 }
 
-func TestRunSetupDeclinedConfirmationDoesNotApply(t *testing.T) {
+func TestRunSetupReturnToEditingDoesNotApply(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3, 2, 0}, prompts: []string{"opaque-secret-value"}, interactive: true}
 
 	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
 		t.Fatalf("adapter calls = %+v, want readiness only", client.calls)
+	}
+	if !strings.Contains(strings.Join(ui.menus, "\n"), "Apply changes\nReturn to editing") {
+		t.Fatalf("apply review menu did not expose apply and return choices: %s", strings.Join(ui.menus, "\n"))
+	}
+	if got := strings.Count(strings.Join(ui.menus, "\n"), "Choose a setup item"); got != 3 {
+		t.Fatalf("top-level setup menu shown %d times, want initial, post-edit, and post-return menus", got)
+	}
+}
+
+func TestRunSetupBackFromReviewExitsWithoutApplying(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3, 0}, prompts: []string{"opaque-secret-value"}, interactive: true}
+
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
+		t.Fatalf("adapter calls = %+v, want readiness only after backing out", client.calls)
+	}
+	if got := strings.Count(strings.Join(ui.menus, "\n"), "Choose a setup item"); got != 2 {
+		t.Fatalf("top-level setup menu shown %d times, want no additional menu after Back/exit", got)
 	}
 }
 
@@ -96,7 +118,7 @@ func TestRunSetupClearsOptionalValueExplicitly(t *testing.T) {
 	manifest.OPS.Setup.Settings = []Setting{{ID: "DATA_DIR", Label: "Data directory", Type: SettingString}}
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATA_DIR", Status: CheckReady}}, {}}}
-	ui := &fakeSetupUI{selects: []int{1, 2, 0, 3}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 2, 0, 3, 1}, interactive: true}
 
 	stateStore := &memorySetupStateStore{saved: map[string]setupDisplayedValue{"DATA_DIR": {value: "/srv/data", found: true}}}
 	if err := runSetupWithState(context.Background(), project, client, ui, stateStore); err != nil {
@@ -242,7 +264,7 @@ func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 		readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}},
 		callErrors:     map[AdapterAction]error{AdapterConfigure: AdapterError{Code: "apply_partial"}},
 	}
-	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3, 1}, prompts: []string{"secret-do-not-print"}, interactive: true}
 
 	err := runSetupForTest(context.Background(), project, client, ui)
 	if err == nil || !strings.Contains(err.Error(), "recovery guidance") {
@@ -533,7 +555,7 @@ func TestRunSetupResetRestoresLastSavedValue(t *testing.T) {
 	}
 
 	secondClient := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
-	secondUI := &fakeSetupUI{selects: []int{2, 1, 0, 0}, confirms: []bool{true}, interactive: true}
+	secondUI := &fakeSetupUI{selects: []int{2, 1, 1, 0, 0}, interactive: true}
 	if err := runSetupWithState(context.Background(), project, secondClient, secondUI, store); err != nil {
 		t.Fatalf("second RunSetup() error = %v", err)
 	}
@@ -545,6 +567,49 @@ func TestRunSetupResetRestoresLastSavedValue(t *testing.T) {
 	}
 	if len(firstClient.calls) != 1 || len(secondClient.calls) != 1 {
 		t.Fatalf("reset unexpectedly applied setup: first=%v second=%v", actions(firstClient.calls), actions(secondClient.calls))
+	}
+}
+
+func TestRunSetupBackFromResetConfirmationPreservesDraft(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	store := &memorySetupStateStore{
+		saved: map[string]setupDisplayedValue{"DATABASE_URL": {value: "before-secret-value", found: true}},
+		draft: SetupValues{"DATABASE_URL": {Action: SetupSet, Value: "after-secret-value"}},
+	}
+	ui := &fakeSetupUI{selects: []int{2, 0}, interactive: true}
+
+	if err := runSetupWithState(context.Background(), project, client, ui, store); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if got := store.draft["DATABASE_URL"]; got.Action != SetupSet || got.Value != "after-secret-value" {
+		t.Fatalf("draft after backing out of reset confirmation = %+v, want unchanged draft", got)
+	}
+	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
+		t.Fatalf("adapter calls = %+v, want readiness only", client.calls)
+	}
+}
+
+func TestRunSetupKeepEditingFromResetConfirmationPreservesDraft(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	store := &memorySetupStateStore{
+		saved: map[string]setupDisplayedValue{"DATABASE_URL": {value: "before-secret-value", found: true}},
+		draft: SetupValues{"DATABASE_URL": {Action: SetupSet, Value: "after-secret-value"}},
+	}
+	ui := &fakeSetupUI{selects: []int{2, 2, 0}, interactive: true}
+
+	if err := runSetupWithState(context.Background(), project, client, ui, store); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if got := store.draft["DATABASE_URL"]; got.Action != SetupSet || got.Value != "after-secret-value" {
+		t.Fatalf("draft after choosing Keep editing = %+v, want unchanged draft", got)
+	}
+	if got := strings.Count(strings.Join(ui.menus, "\n"), "Review and apply changes"); got != 2 {
+		t.Fatalf("top-level setup menu shown %d times, want it reopened after Keep editing", got)
+	}
+	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
+		t.Fatalf("adapter calls = %+v, want readiness only", client.calls)
 	}
 }
 

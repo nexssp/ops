@@ -34,62 +34,11 @@ func editSavedTargetProfile(ui SetupUI, project ProjectContext, profile VPSProfi
 		return profile, binding, err
 	}
 
-	binding.Root, err = promptEditableTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", binding.Root, true)
+	binding, err = editTargetProjectBinding(ui, project, binding)
 	if err != nil {
 		return profile, binding, err
-	}
-	if project.Manifest.OPS.Deployment.PostgresBackup != nil {
-		binding.BackupRoot, err = promptEditableTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps, outside live release paths.", binding.BackupRoot, true)
-		if err != nil {
-			return profile, binding, err
-		}
-		binding.LocalBackupDirectory, err = promptEditableTargetValue(ui, "Local PostgreSQL backup download directory", "Private local folder for verified snapshot bundles; stored only in the private target profile.", binding.LocalBackupDirectory, true)
-		if err != nil {
-			return profile, binding, err
-		}
-	}
-	publicRootRequired := project.Manifest.OPS.Deployment.Runtime.PublicDirectory != ""
-	binding.PublicRoot, err = promptEditableTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.", binding.PublicRoot, publicRootRequired)
-	if err != nil {
-		return profile, binding, err
-	}
-	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" {
-		binding.Service, err = promptEditableTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation.", binding.Service, true)
-		if err != nil {
-			return profile, binding, err
-		}
 	}
 	deployment := project.Manifest.OPS.Deployment
-	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != ""
-	binding.EnvironmentFile, err = promptEditableTargetValue(ui, "Environment file", "Absolute external path outside the repository; default mode is 0600.", binding.EnvironmentFile, needsEnvironmentFile)
-	if err != nil {
-		return profile, binding, err
-	}
-	if binding.EnvironmentFile != "" {
-		mode, modeErr := promptEditableTargetValue(ui, "Environment file mode", "Use 0640 only when the application needs direct file access and a specific Unix group is configured.", binding.EnvironmentFileMode, false)
-		if modeErr != nil {
-			return profile, binding, modeErr
-		}
-		if mode == "" {
-			mode = "0600"
-		}
-		binding.EnvironmentFileMode = mode
-		if mode == "0640" {
-			binding.EnvironmentFileGroup, err = promptEditableTargetValue(ui, "Environment file group", "Existing Unix group allowed to read this project's environment file.", binding.EnvironmentFileGroup, true)
-			if err != nil {
-				return profile, binding, err
-			}
-		} else {
-			binding.EnvironmentFileGroup = ""
-		}
-	} else {
-		binding.EnvironmentFileMode = ""
-		binding.EnvironmentFileGroup = ""
-	}
-	binding.HealthBaseURL, err = promptEditableTargetValue(ui, "Health-check base URL", "Absolute HTTP(S) origin reachable from the OPS controller or target as declared.", binding.HealthBaseURL, true)
-	if err != nil {
-		return profile, binding, err
-	}
 
 	if deployment.RedisACL != nil || profile.Redis != nil {
 		redis := VPSRedisTarget{}
@@ -168,6 +117,67 @@ func editSavedTargetProfile(ui SetupUI, project ProjectContext, profile VPSProfi
 		}
 	}
 	return profile, binding, nil
+}
+
+func editTargetProjectBinding(ui SetupUI, project ProjectContext, binding VPSProjectTarget) (VPSProjectTarget, error) {
+	var err error
+	binding.Root, err = promptEditableTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", binding.Root, true)
+	if err != nil {
+		return binding, err
+	}
+	if project.Manifest.OPS.Deployment.PostgresBackup != nil {
+		binding.BackupRoot, err = promptEditableTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps, outside live release paths.", binding.BackupRoot, true)
+		if err != nil {
+			return binding, err
+		}
+		binding.LocalBackupDirectory, err = promptEditableTargetValue(ui, "Local PostgreSQL backup download directory", "Private local folder for verified snapshot bundles; stored only in the private target profile.", binding.LocalBackupDirectory, true)
+		if err != nil {
+			return binding, err
+		}
+	}
+	publicRootRequired := project.Manifest.OPS.Deployment.Runtime.PublicDirectory != ""
+	binding.PublicRoot, err = promptEditableTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.", binding.PublicRoot, publicRootRequired)
+	if err != nil {
+		return binding, err
+	}
+	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" {
+		binding.Service, err = promptEditableTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation.", binding.Service, true)
+		if err != nil {
+			return binding, err
+		}
+	}
+	deployment := project.Manifest.OPS.Deployment
+	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != ""
+	binding.EnvironmentFile, err = promptEditableTargetValue(ui, "Environment file", "Absolute external path outside the repository; default mode is 0600.", binding.EnvironmentFile, needsEnvironmentFile)
+	if err != nil {
+		return binding, err
+	}
+	if binding.EnvironmentFile != "" {
+		mode, modeErr := promptEditableTargetValue(ui, "Environment file mode", "Use 0640 only when the application needs direct file access and a specific Unix group is configured.", binding.EnvironmentFileMode, false)
+		if modeErr != nil {
+			return binding, modeErr
+		}
+		if mode == "" {
+			mode = "0600"
+		}
+		binding.EnvironmentFileMode = mode
+		if mode == "0640" {
+			binding.EnvironmentFileGroup, err = promptEditableTargetValue(ui, "Environment file group", "Existing Unix group allowed to read this project's environment file.", binding.EnvironmentFileGroup, true)
+			if err != nil {
+				return binding, err
+			}
+		} else {
+			binding.EnvironmentFileGroup = ""
+		}
+	} else {
+		binding.EnvironmentFileMode = ""
+		binding.EnvironmentFileGroup = ""
+	}
+	binding.HealthBaseURL, err = promptEditableTargetValue(ui, "Health-check base URL", "Absolute HTTP(S) origin reachable from the OPS controller or target as declared.", binding.HealthBaseURL, true)
+	if err != nil {
+		return binding, err
+	}
+	return binding, nil
 }
 
 func promptEditableTargetValue(ui SetupUI, label, description, current string, required bool) (string, error) {

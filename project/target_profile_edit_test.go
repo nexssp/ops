@@ -38,6 +38,19 @@ func TestChooseTargetProfileCreatesSecondProfileWithoutOverwriting(t *testing.T)
 	}
 }
 
+func TestChooseTargetProfileBackReturnsNoSelection(t *testing.T) {
+	config := testTargetProfiles()
+	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+
+	name, selected, err := chooseTargetProfile(config, "project-example", "production", ui)
+	if err != nil {
+		t.Fatalf("chooseTargetProfile() error = %v", err)
+	}
+	if selected || name != "" {
+		t.Fatalf("chooseTargetProfile() = %q, %t; want empty name and no selection", name, selected)
+	}
+}
+
 func TestSelectedTargetProfileNameUsesPrivatePerProjectSelection(t *testing.T) {
 	manifest := deploymentTestManifest()
 	project := ProjectContext{Manifest: manifest}
