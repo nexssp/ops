@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestRunSetupExitNeverApplies(t *testing.T) {
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
 	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
 
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
@@ -32,11 +33,11 @@ func TestRunSetupShowsProviderTypesAndSettingsStorage(t *testing.T) {
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
 	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	message := strings.Join(ui.messages, "\n")
-	for _, want := range []string{"Login / Google", "Ordinary settings file (readable JSON, mode 0600)", "Secret settings are stored separately in the OS credential service"} {
+	for _, want := range []string{"Login / Google", "Ordinary settings file (readable JSON, mode 0600)", "Secret settings stay in the OS credential service; setup menus show only masked previews"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("setup output missing %q: %s", want, message)
 		}
@@ -50,15 +51,15 @@ func TestProviderDisplayNameUsesCategoryAndName(t *testing.T) {
 	}
 }
 
-func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
+func TestRunSetupConfirmsBeforeApplyAndMasksSecretValues(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{
 		{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}},
 		{{ID: "DATABASE_URL", Status: CheckReady, Required: true}},
 	}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 1, 0, 2}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3}, prompts: []string{"opaque-secret-value"}, confirms: []bool{true}, interactive: true}
 
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if len(client.calls) != 3 || client.calls[0].Action != AdapterReadiness || client.calls[1].Action != AdapterConfigure || client.calls[2].Action != AdapterReadiness {
@@ -70,14 +71,18 @@ func TestRunSetupConfirmsBeforeApplyAndNeverDisplaysValues(t *testing.T) {
 	if strings.Contains(strings.Join(ui.messages, "\n"), "opaque-secret-value") {
 		t.Fatal("setup UI displayed a secret value")
 	}
+	menus := strings.Join(ui.menus, "\n")
+	if !strings.Contains(menus, "opa...lue") || strings.Contains(menus, "opaque-secret-value") {
+		t.Fatalf("setup menu should show only a partial secret preview: %s", menus)
+	}
 }
 
 func TestRunSetupDeclinedConfirmationDoesNotApply(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 1, 0, 2, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3, 0}, prompts: []string{"opaque-secret-value"}, confirms: []bool{false}, interactive: true}
 
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
@@ -91,9 +96,10 @@ func TestRunSetupClearsOptionalValueExplicitly(t *testing.T) {
 	manifest.OPS.Setup.Settings = []Setting{{ID: "DATA_DIR", Label: "Data directory", Type: SettingString}}
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATA_DIR", Status: CheckReady}}, {}}}
-	ui := &fakeSetupUI{selects: []int{1, 1, 3, 0, 2}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 2, 0, 3}, confirms: []bool{true}, interactive: true}
 
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	stateStore := &memorySetupStateStore{saved: map[string]setupDisplayedValue{"DATA_DIR": {value: "/srv/data", found: true}}}
+	if err := runSetupWithState(context.Background(), project, client, ui, stateStore); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if len(client.calls) != 3 || client.calls[1].Action != AdapterConfigure {
@@ -108,7 +114,7 @@ func TestRunSetupRequiresInteractiveTerminalBeforeCallingAdapter(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{}
 	ui := &fakeSetupUI{interactive: false}
-	if err := RunSetup(context.Background(), project, client, ui); err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+	if err := runSetupForTest(context.Background(), project, client, ui); err == nil || !strings.Contains(err.Error(), "interactive terminal") {
 		t.Fatalf("RunSetup() error = %v, want interactive terminal error", err)
 	}
 	if len(client.calls) != 0 {
@@ -236,9 +242,9 @@ func TestRunSetupSurfacesPartialApplyCodeWithoutValue(t *testing.T) {
 		readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}},
 		callErrors:     map[AdapterAction]error{AdapterConfigure: AdapterError{Code: "apply_partial"}},
 	}
-	ui := &fakeSetupUI{selects: []int{1, 1, 1, 0, 2}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
+	ui := &fakeSetupUI{selects: []int{1, 1, 0, 3}, prompts: []string{"secret-do-not-print"}, confirms: []bool{true}, interactive: true}
 
-	err := RunSetup(context.Background(), project, client, ui)
+	err := runSetupForTest(context.Background(), project, client, ui)
 	if err == nil || !strings.Contains(err.Error(), "recovery guidance") {
 		t.Fatalf("RunSetup() error = %v, want partial-apply recovery guidance", err)
 	}
@@ -257,7 +263,7 @@ func TestRunSetupGroupsUnlinkedOrdinaryAndSecretSettingsTogether(t *testing.T) {
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{}}}
 	ui := &fakeSetupUI{selects: []int{1, 0, 0}, interactive: true}
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if !strings.Contains(ui.menus[0], "Project settings") || strings.Contains(ui.menus[0], "Edit secrets") || strings.Contains(ui.menus[0], "Edit ordinary settings") {
@@ -274,11 +280,11 @@ func TestRunSetupGroupsProviderFieldsAndStaysInProviderMenu(t *testing.T) {
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
 	ui := &fakeSetupUI{
-		selects:     []int{2, 2, 1, 1, 1, 0, 0},
+		selects:     []int{2, 2, 1, 0, 0},
 		prompts:     []string{"private-google-secret", "public-google-client-id"},
 		interactive: true,
 	}
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if !strings.Contains(ui.menus[0], "Login / Google") || strings.Contains(ui.menus[0], "Edit secrets") {
@@ -309,7 +315,7 @@ func TestRunSetupShowsTurnstileAsOneSecuritySetupItem(t *testing.T) {
 	}}}
 	ui := &fakeSetupUI{selects: []int{2, 0, 0}, interactive: true}
 
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
 	if !strings.Contains(ui.menus[0], "Security / Cloudflare Turnstile") || strings.Contains(ui.menus[0], "TURNSTILE_SITE_KEY") || strings.Contains(ui.menus[0], "TURNSTILE_SECRET_KEY") {
@@ -341,36 +347,36 @@ func TestSetupSettingStatusReflectsConfigurationAndRequirement(t *testing.T) {
 	}
 }
 
-func TestEditSettingOffersKeepAndClearOnlyForConfiguredValues(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		required  bool
-		status    CheckStatus
-		wantKeep  bool
-		wantClear bool
-	}{
-		{name: "required unset", required: true, status: CheckMissing},
-		{name: "optional unset", status: CheckMissing},
-		{name: "configured required", required: true, status: CheckReady, wantKeep: true},
-		{name: "configured optional", status: CheckReady, wantKeep: true, wantClear: true},
-		{name: "configured but invalid optional", status: CheckInvalid, wantKeep: true, wantClear: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			ui := &fakeSetupUI{selects: []int{0}, interactive: true}
-			setting := Setting{ID: "VALUE", Label: "Value"}
-			checks := []Check{{ID: setting.ID, Status: test.status}}
-			if err := editSetting(context.Background(), ui, setting, setting.Label, test.required, SetupValues{}, checks); err != nil {
-				t.Fatalf("editSetting() error = %v", err)
-			}
-			gotKeep := strings.Contains(ui.menus[0], "Keep current value")
-			if gotKeep != test.wantKeep {
-				t.Fatalf("keep-current option present = %t, want %t: %s", gotKeep, test.wantKeep, ui.menus[0])
-			}
-			gotClear := strings.Contains(ui.menus[0], "Clear this optional value")
-			if gotClear != test.wantClear {
-				t.Fatalf("clear option present = %t, want %t: %s", gotClear, test.wantClear, ui.menus[0])
-			}
-		})
+func TestEditSettingPromptsImmediatelyWithoutActionMenu(t *testing.T) {
+	ui := &fakeSetupUI{prompts: []string{"entered-value"}, interactive: true}
+	values := SetupValues{"VALUE": {Action: SetupKeep}}
+	setting := Setting{ID: "VALUE", Label: "Value", Type: SettingString}
+	if err := editSetting(context.Background(), ui, setting, setting.Label, true, values); err != nil {
+		t.Fatalf("editSetting() error = %v", err)
+	}
+	if len(ui.promptSettings) != 1 || !ui.promptSettings[0].Required {
+		t.Fatalf("prompt settings = %+v, want effective required flag", ui.promptSettings)
+	}
+	if got := values[setting.ID]; got.Action != SetupSet || got.Value != "entered-value" {
+		t.Fatalf("edited value = %+v, want direct set", got)
+	}
+	if len(ui.menus) != 0 {
+		t.Fatalf("editSetting() showed an extra action menu: %v", ui.menus)
+	}
+}
+
+func TestEditSettingRetriesInvalidValueInSamePrompt(t *testing.T) {
+	ui := &fakeSetupUI{prompts: []string{"not a URL", "https://service.example.test"}, interactive: true}
+	values := SetupValues{"SERVICE_URL": {Action: SetupKeep}}
+	setting := Setting{ID: "SERVICE_URL", Label: "Service URL", Type: SettingURL}
+	if err := editSetting(context.Background(), ui, setting, setting.Label, false, values); err != nil {
+		t.Fatalf("editSetting() error = %v", err)
+	}
+	if got := values[setting.ID]; got.Action != SetupSet || got.Value != "https://service.example.test" {
+		t.Fatalf("edited value = %+v, want valid URL", got)
+	}
+	if len(ui.menus) != 0 || !strings.Contains(strings.Join(ui.messages, "\n"), "must be an absolute http or https URL") {
+		t.Fatalf("invalid value should be reported and retried without a menu: menus=%v messages=%v", ui.menus, ui.messages)
 	}
 }
 
@@ -390,7 +396,7 @@ func TestTerminalUISelectColorsSetupStatuses(t *testing.T) {
 	if _, err := ui.Select("Settings", []string{
 		"[REQUIRED] Database URL",
 		"[SET] API endpoint",
-		"[PENDING] API token — new value entered",
+		"[SET-NOT-APPLIED] API token",
 		"[NEEDS ATTENTION] Optional key",
 		"[OPTIONAL] Debug mode",
 	}); err != nil {
@@ -406,7 +412,7 @@ func TestTerminalUISelectColorsSetupStatuses(t *testing.T) {
 	for _, want := range []string{
 		"\x1b[91m  1) [REQUIRED] Database URL\x1b[0m\n",
 		"\x1b[32m  2) [SET] API endpoint\x1b[0m\n",
-		"\x1b[36m  3) [PENDING] API token — new value entered\x1b[0m\n",
+		"\x1b[36m  3) [SET-NOT-APPLIED] API token\x1b[0m\n",
 		"\x1b[33m  4) [NEEDS ATTENTION] Optional key\x1b[0m\n",
 		"  5) [OPTIONAL] Debug mode\n",
 	} {
@@ -416,28 +422,259 @@ func TestTerminalUISelectColorsSetupStatuses(t *testing.T) {
 	}
 }
 
-func TestRunSetupShowsNewValueAsPendingUntilApplied(t *testing.T) {
+func TestRunSetupShowsNewValueAsNotAppliedUntilApplied(t *testing.T) {
 	project := testProjectContext(t, validManifest())
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
 	ui := &fakeSetupUI{
-		selects:     []int{1, 1, 1, 0, 0},
+		selects:     []int{1, 1, 0, 0},
 		prompts:     []string{"staged-secret-value"},
 		interactive: true,
 	}
 
-	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunSetup() error = %v", err)
 	}
-	if len(ui.menus) < 4 {
+	if len(ui.menus) < 3 {
 		t.Fatalf("setup menus = %d, want pending status menu after editing", len(ui.menus))
 	}
-	menu := ui.menus[3]
-	if !strings.Contains(menu, "[PENDING]") || !strings.Contains(menu, "new value entered") || strings.Contains(menu, "[REQUIRED]") {
+	menu := ui.menus[2]
+	if !strings.Contains(menu, "[SET-NOT-APPLIED]") || !strings.Contains(menu, "DATABASE_URL = sta...lue") || strings.Contains(menu, "staged-secret-value") || strings.Contains(menu, "[REQUIRED]") {
 		t.Fatalf("newly entered required value did not show pending status: %s", menu)
 	}
-	if strings.Contains(menu, "staged-secret-value") {
-		t.Fatal("setup menu displayed the staged secret value")
+}
+
+func TestRunSetupMarksMissingProviderGroupRequired(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
+	ui := &fakeSetupUI{selects: []int{0}, interactive: true}
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
 	}
+	if !strings.Contains(ui.menus[0], "[REQUIRED] Database / PostgreSQL") {
+		t.Fatalf("missing required database group is not marked required: %s", ui.menus[0])
+	}
+}
+
+func TestSetupDisplaysOrdinaryValuesAndMasksSecrets(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Catalog = nil
+	manifest.OPS.Setup.Settings = []Setting{
+		{ID: "DB_MAX_CONNS", Label: "DB_MAX_CONNS", Type: SettingString},
+		{ID: "RESEND_API_KEY", Label: "Resend API key", Type: SettingString, Secret: true},
+	}
+	project := testProjectContext(t, manifest)
+	store := &memorySetupStateStore{saved: map[string]setupDisplayedValue{
+		"DB_MAX_CONNS":   {value: "25", found: true},
+		"RESEND_API_KEY": {value: "abcdefghijklmnop", found: true},
+	}}
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{
+		{ID: "DB_MAX_CONNS", Status: CheckReady},
+		{ID: "RESEND_API_KEY", Status: CheckReady},
+	}}}
+	ui := &fakeSetupUI{selects: []int{1, 0, 0}, interactive: true}
+	if err := runSetupWithState(context.Background(), project, client, ui, store); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	menu := ui.menus[1]
+	if !strings.Contains(menu, "[SET] DB_MAX_CONNS = 25") || strings.Contains(menu, "DB_MAX_CONNS — DB_MAX_CONNS") {
+		t.Fatalf("ordinary configured value was duplicated or not shown once: %s", menu)
+	}
+	if !strings.Contains(menu, "RESEND_API_KEY — Resend API key = abc...nop") || strings.Contains(menu, "abcdefghijklmnop") {
+		t.Fatalf("secret value preview was not masked: %s", menu)
+	}
+}
+
+func TestSetupSettingNameAvoidsDuplicateIdentifier(t *testing.T) {
+	for _, test := range []struct {
+		setting Setting
+		want    string
+	}{
+		{setting: Setting{ID: "DB_MAX_CONNS", Label: "DB_MAX_CONNS"}, want: "DB_MAX_CONNS"},
+		{setting: Setting{ID: "DB_MAX_CONNS", Label: "Maximum database connections"}, want: "DB_MAX_CONNS — Maximum database connections"},
+	} {
+		if got := setupSettingName(test.setting); got != test.want {
+			t.Errorf("setupSettingName(%+v) = %q, want %q", test.setting, got, test.want)
+		}
+	}
+}
+
+func TestMaskSetupSecretShowsThreeCharactersAtEachEndAndOnlyEndsWhenShort(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  string
+	}{
+		{value: "abcdefghijkl", want: "abc...jkl"},
+		{value: "123456", want: "1****6"},
+		{value: "12345", want: "1****5"},
+		{value: "x", want: "*"},
+	} {
+		if got := maskSetupSecret(test.value); got != test.want {
+			t.Errorf("maskSetupSecret(%q) = %q, want %q", test.value, got, test.want)
+		}
+	}
+}
+
+func TestRunSetupResetRestoresLastSavedValue(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	store := &memorySetupStateStore{saved: map[string]setupDisplayedValue{
+		"DATABASE_URL": {value: "before-secret-value", found: true},
+	}}
+	firstClient := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	firstUI := &fakeSetupUI{
+		selects:     []int{1, 1, 0, 0},
+		prompts:     []string{"after-secret-value"},
+		interactive: true,
+	}
+	if err := runSetupWithState(context.Background(), project, firstClient, firstUI, store); err != nil {
+		t.Fatalf("first RunSetup() error = %v", err)
+	}
+	if got := store.draft["DATABASE_URL"]; got.Action != SetupSet || got.Value != "after-secret-value" {
+		t.Fatalf("persisted draft = %+v, want changed value", got)
+	}
+
+	secondClient := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
+	secondUI := &fakeSetupUI{selects: []int{2, 1, 0, 0}, confirms: []bool{true}, interactive: true}
+	if err := runSetupWithState(context.Background(), project, secondClient, secondUI, store); err != nil {
+		t.Fatalf("second RunSetup() error = %v", err)
+	}
+	if len(store.draft) != 0 {
+		t.Fatalf("draft after reset = %+v, want empty", store.draft)
+	}
+	if got := strings.Join(secondUI.menus, "\n"); !strings.Contains(got, "bef...lue") || strings.Contains(got, "aft...lue") {
+		t.Fatalf("reset did not restore and display the saved secret: %s", got)
+	}
+	if len(firstClient.calls) != 1 || len(secondClient.calls) != 1 {
+		t.Fatalf("reset unexpectedly applied setup: first=%v second=%v", actions(firstClient.calls), actions(secondClient.calls))
+	}
+}
+
+func TestProjectSetupDraftPersistsSecretsSeparatelyAndResetRestoresAppliedValues(t *testing.T) {
+	manifest := validManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
+		Setting{ID: "RESEND_API_KEY", Label: "Resend API key", Type: SettingString, Secret: true},
+	)
+	project := testProjectContext(t, manifest)
+	settingsPath := filepath.Join(t.TempDir(), "settings.json")
+	backend := newFakeKeyring()
+	ctx := context.Background()
+	settings := project.Manifest.OPS.Setup.Settings
+	store, err := newProjectSetupStateStoreWithBackend(project, backend, settingsPath)
+	if err != nil {
+		t.Fatalf("newProjectSetupStateStoreWithBackend() error = %v", err)
+	}
+	for _, applied := range []struct{ id, value string }{
+		{id: "DB_MAX_CONNS", value: "12"},
+		{id: "RESEND_API_KEY", value: "applied-secret-value"},
+	} {
+		if err := store.applied.Set(ctx, applied.id, applied.value); err != nil {
+			t.Fatalf("save applied setting %q: %v", applied.id, err)
+		}
+	}
+	draft := make(SetupValues, len(settings))
+	for _, setting := range settings {
+		draft[setting.ID] = SettingInput{Action: SetupKeep}
+	}
+	draft["DB_MAX_CONNS"] = SettingInput{Action: SetupSet, Value: "24"}
+	draft["RESEND_API_KEY"] = SettingInput{Action: SetupSet, Value: "draft-secret-value"}
+	if err := store.save(ctx, settings, draft); err != nil {
+		t.Fatalf("save setup draft: %v", err)
+	}
+
+	draftData, err := os.ReadFile(settingsPath + ".draft")
+	if err != nil {
+		t.Fatalf("read draft file: %v", err)
+	}
+	if !strings.Contains(string(draftData), "24") || strings.Contains(string(draftData), "draft-secret-value") || strings.Contains(string(draftData), "applied-secret-value") {
+		t.Fatalf("draft file must contain ordinary values only: %s", draftData)
+	}
+
+	reloaded, err := newProjectSetupStateStoreWithBackend(project, backend, settingsPath)
+	if err != nil {
+		t.Fatalf("reopen setup state store: %v", err)
+	}
+	state, err := reloaded.load(ctx, settings)
+	if err != nil {
+		t.Fatalf("load setup draft after reopening: %v", err)
+	}
+	if got := state.values["DB_MAX_CONNS"]; got.Action != SetupSet || got.Value != "24" {
+		t.Fatalf("reloaded ordinary draft = %+v, want 24", got)
+	}
+	if got := state.values["RESEND_API_KEY"]; got.Action != SetupSet || got.Value != "draft-secret-value" {
+		t.Fatalf("reloaded secret draft = %+v, want draft secret", got)
+	}
+
+	reset, err := reloaded.reset(ctx, settings)
+	if err != nil {
+		t.Fatalf("reset setup draft: %v", err)
+	}
+	for id, want := range map[string]string{"DB_MAX_CONNS": "12", "RESEND_API_KEY": "applied-secret-value"} {
+		if got := reset.values[id]; got.Action != SetupKeep {
+			t.Errorf("reset value for %s = %+v, want keep", id, got)
+		}
+		if got := reset.current[id]; !got.found || got.value != want {
+			t.Errorf("reset current value for %s = %+v, want %q", id, got, want)
+		}
+	}
+	if _, err := os.Stat(settingsPath + ".draft"); !os.IsNotExist(err) {
+		t.Errorf("draft file after reset stat error = %v, want not-exist", err)
+	}
+	if _, found, err := reloaded.secretDrafts.Get(ctx, setupDraftSecretKey("RESEND_API_KEY")); err != nil || found {
+		t.Errorf("secret draft after reset = (found %t, error %v), want absent", found, err)
+	}
+}
+
+func runSetupForTest(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) error {
+	return runSetupWithState(ctx, project, client, ui, &memorySetupStateStore{})
+}
+
+type memorySetupStateStore struct {
+	saved map[string]setupDisplayedValue
+	draft SetupValues
+}
+
+func (store *memorySetupStateStore) load(ctx context.Context, settings []Setting) (setupState, error) {
+	if err := ctx.Err(); err != nil {
+		return setupState{}, err
+	}
+	state := setupState{values: make(SetupValues, len(settings)), current: make(map[string]setupDisplayedValue, len(settings))}
+	for _, setting := range settings {
+		state.values[setting.ID] = SettingInput{Action: SetupKeep}
+		state.current[setting.ID] = store.saved[setting.ID]
+		if input, found := store.draft[setting.ID]; found {
+			state.values[setting.ID] = input
+			state.draftSet = true
+			if input.Action == SetupSet {
+				state.current[setting.ID] = setupDisplayedValue{value: input.Value, found: true, isDraft: true}
+			} else if input.Action == SetupClear {
+				state.current[setting.ID] = setupDisplayedValue{isDraft: true}
+			}
+		}
+	}
+	return state, nil
+}
+
+func (store *memorySetupStateStore) save(ctx context.Context, settings []Setting, values SetupValues) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	store.draft = make(SetupValues)
+	for _, setting := range settings {
+		input := values[setting.ID]
+		if input.Action != SetupKeep {
+			store.draft[setting.ID] = input
+		}
+	}
+	return nil
+}
+
+func (store *memorySetupStateStore) reset(ctx context.Context, settings []Setting) (setupState, error) {
+	store.draft = nil
+	return store.load(ctx, settings)
+}
+
+func (store *memorySetupStateStore) clear(ctx context.Context, settings []Setting) error {
+	store.draft = nil
+	return ctx.Err()
 }
 
 type fakeAdapterClient struct {
@@ -465,12 +702,13 @@ func (client *fakeAdapterClient) Call(_ context.Context, request AdapterRequest)
 }
 
 type fakeSetupUI struct {
-	interactive bool
-	selects     []int
-	prompts     []string
-	confirms    []bool
-	messages    []string
-	menus       []string
+	interactive    bool
+	selects        []int
+	prompts        []string
+	promptSettings []Setting
+	confirms       []bool
+	messages       []string
+	menus          []string
 }
 
 func (ui *fakeSetupUI) Interactive() bool      { return ui.interactive }
@@ -489,7 +727,8 @@ func (ui *fakeSetupUI) Select(title string, options []string) (int, error) {
 	return choice, nil
 }
 
-func (ui *fakeSetupUI) Prompt(_ Setting) (string, error) {
+func (ui *fakeSetupUI) Prompt(setting Setting) (string, error) {
+	ui.promptSettings = append(ui.promptSettings, setting)
 	if len(ui.prompts) == 0 {
 		return "", io.EOF
 	}

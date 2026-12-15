@@ -34,6 +34,20 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 	if !ui.Interactive() {
 		return fmt.Errorf("setup requires an interactive terminal")
 	}
+	stateStore, err := newProjectSetupStateStore(project)
+	if err != nil {
+		return fmt.Errorf("open setup settings: %w", err)
+	}
+	return runSetupWithState(ctx, project, client, ui, stateStore)
+}
+
+func runSetupWithState(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI, stateStore setupStateStore) error {
+	if err := validateRunInputs(project, client, ui); err != nil {
+		return err
+	}
+	if !ui.Interactive() {
+		return fmt.Errorf("setup requires an interactive terminal")
+	}
 	checks, err := fetchReadiness(ctx, project, client)
 	if err != nil {
 		return err
@@ -63,21 +77,27 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		ui.Info(fmt.Sprintf("Ordinary settings file (readable JSON, mode 0600): %s", settingsPath))
 	}
 	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, true) {
-		ui.Info("Secret settings are stored separately in the OS credential service; values are not displayed.")
+		ui.Info("Secret settings stay in the OS credential service; setup menus show only masked previews.")
 	}
 	showChecks(ui, project.Manifest, checks)
 
 	settings := project.Manifest.OPS.Setup.Settings
-	values := make(SetupValues, len(settings))
-	for _, setting := range settings {
-		values[setting.ID] = SettingInput{Action: SetupKeep}
+	state, err := stateStore.load(ctx, settings)
+	if err != nil {
+		return fmt.Errorf("load saved setup values: %w", err)
 	}
+	values := state.values
 
 	groups := setupSettingGroups(settings, project.Manifest.OPS.Setup.Providers)
 	for {
 		choices := make([]string, 0, len(groups)+1)
 		for _, group := range groups {
-			choices = append(choices, group.label)
+			choices = append(choices, fmt.Sprintf("[%s] %s", setupGroupStatus(group, settings, values, state.current, checks), group.label))
+		}
+		resetChoice := 0
+		if state.draftSet {
+			resetChoice = len(choices) + 1
+			choices = append(choices, "RESET unsaved changes (restore saved values)")
 		}
 		choices = append(choices, "Review and apply changes")
 		choice, err := ui.Select("Choose a setup item", choices)
@@ -96,24 +116,30 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 		if choice <= len(groups) {
 			group := groups[choice-1]
 			for {
-				settingChoices := make([]string, 0, len(group.settings)+1)
+				settingChoices := make([]string, 0, len(group.settings)*2+1)
+				entries := make([]setupSettingChoice, 0, len(group.settings)*2)
 				statusByID := checkStatusMap(checks)
 				for _, setting := range group.settings {
 					required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
 					status := setupSettingStatus(required, statusByID[setting.ID])
-					label := setting.Label
 					operation := values[setting.ID].Action
 					switch operation {
 					case SetupSet:
-						status = setupStatusPending
-						label += " — new value entered"
+						status = setupStatusNotApplied
 					case SetupClear:
-						label += " — clear scheduled"
+						status = setupStatusNotApplied
 					}
-					if setting.Secret {
-						label += " (secret)"
+					current := state.current[setting.ID]
+					if current.found && status == setupStatusOptional {
+						status = setupStatusSet
 					}
+					label := setupSettingChoiceLabel(setting, current, operation)
 					settingChoices = append(settingChoices, fmt.Sprintf("[%s] %s", status, label))
+					entries = append(entries, setupSettingChoice{setting: setting})
+					if operation != SetupClear && !required && current.found {
+						settingChoices = append(settingChoices, fmt.Sprintf("[%s] Clear %s", setupStatusOptional, setupSettingName(setting)))
+						entries = append(entries, setupSettingChoice{setting: setting, clear: true})
+					}
 				}
 				settingChoices = append(settingChoices, "Back to setup items")
 				settingChoice, err := ui.Select(group.label, settingChoices)
@@ -126,16 +152,55 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 				if settingChoice == 0 || settingChoice == len(settingChoices) {
 					break
 				}
-				if settingChoice < 1 || settingChoice > len(group.settings) {
+				if settingChoice < 1 || settingChoice > len(entries) {
 					return fmt.Errorf("setup UI returned an invalid setting choice")
 				}
-				setting := group.settings[settingChoice-1]
-				required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
-				displayLabel := group.label + " — " + setting.Label
-				if err := editSetting(ctx, ui, setting, displayLabel, required, values, checks); err != nil {
-					return err
+				entry := entries[settingChoice-1]
+				setting := entry.setting
+				if entry.clear {
+					values[setting.ID] = SettingInput{Action: SetupClear}
+					ui.Info("Clear scheduled; the saved value stays unchanged until you apply setup.")
+				} else {
+					before := values[setting.ID]
+					required := settingRequiredForSetup(setting, settingsByID(settings), values, checksByID(checks))
+					displayLabel := fmt.Sprintf("%s — %s", group.label, setupSettingName(setting))
+					if err := editSetting(ctx, ui, setting, displayLabel, required, values); err != nil {
+						return err
+					}
+					if values[setting.ID] == before {
+						continue
+					}
+				}
+				if err := stateStore.save(ctx, settings, values); err != nil {
+					return fmt.Errorf("save setup draft: %w", err)
+				}
+				state.draftSet = true
+				input := values[setting.ID]
+				if input.Action == SetupSet {
+					state.current[setting.ID] = setupDisplayedValue{value: input.Value, found: true, isDraft: true}
+				} else {
+					state.current[setting.ID] = setupDisplayedValue{isDraft: true}
 				}
 			}
+			continue
+		}
+		if resetChoice != 0 && choice == resetChoice {
+			confirmed, err := ui.Confirm("Discard all unsaved setup changes and restore the last saved values?")
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("read setup reset confirmation: %w", err)
+			}
+			if !confirmed {
+				continue
+			}
+			state, err = stateStore.reset(ctx, settings)
+			if err != nil {
+				return fmt.Errorf("reset setup draft: %w", err)
+			}
+			values = state.values
+			ui.Success("Unsaved changes discarded; saved values restored.")
 			continue
 		}
 
@@ -163,6 +228,9 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 			request := AdapterRequest{Version: AdapterProtocolVersion, Action: AdapterConfigure, Project: project, Values: cloneSetupValues(values)}
 			if _, err := client.Call(ctx, request); err != nil {
 				return fmt.Errorf("setup apply failed: %w", err)
+			}
+			if err := stateStore.clear(ctx, settings); err != nil {
+				return fmt.Errorf("setup was applied, but its saved draft could not be cleared: %w", err)
 			}
 			ui.Success("Setup changes applied.")
 			checks, err = fetchReadiness(ctx, project, client)
@@ -214,6 +282,85 @@ func setupSettingGroups(settings []Setting, providers []Provider) []setupSetting
 	return result
 }
 
+type setupSettingChoice struct {
+	setting Setting
+	clear   bool
+}
+
+func setupGroupStatus(group setupSettingGroup, settings []Setting, values SetupValues, current map[string]setupDisplayedValue, checks []Check) string {
+	settingsByID := settingsByID(settings)
+	readiness := checksByID(checks)
+	statusByID := checkStatusMap(checks)
+	var configured, requiredMissing, attention, pending bool
+	for _, setting := range group.settings {
+		status := statusByID[setting.ID]
+		input := values[setting.ID]
+		if input.Action == SetupSet || input.Action == SetupClear {
+			pending = true
+			continue
+		}
+		if status == CheckInvalid || status == CheckWarning {
+			attention = true
+		}
+		if settingRequiredForSetup(setting, settingsByID, values, readiness) && status == CheckMissing {
+			requiredMissing = true
+		}
+		if status == CheckReady || current[setting.ID].found {
+			configured = true
+		}
+	}
+	switch {
+	case requiredMissing:
+		return setupStatusRequired
+	case attention:
+		return setupStatusAttention
+	case pending:
+		return setupStatusNotApplied
+	case configured:
+		return setupStatusSet
+	default:
+		return setupStatusOptional
+	}
+}
+
+func setupSettingChoiceLabel(setting Setting, current setupDisplayedValue, action SetupAction) string {
+	label := setupSettingName(setting)
+	if action == SetupClear {
+		return label + " — will be cleared"
+	}
+	if current.found {
+		value := current.value
+		if setting.Secret {
+			value = maskSetupSecret(value)
+		}
+		label += " = " + value
+	} else if setting.Secret {
+		label += " (secret)"
+	}
+	return label
+}
+
+func setupSettingName(setting Setting) string {
+	if setting.Label == "" || setting.Label == setting.ID {
+		return setting.ID
+	}
+	return setting.ID + " — " + setting.Label
+}
+
+func maskSetupSecret(value string) string {
+	characters := []rune(value)
+	switch {
+	case len(characters) == 0:
+		return "(empty)"
+	case len(characters) == 1:
+		return "*"
+	case len(characters) <= 6:
+		return string(characters[0]) + "****" + string(characters[len(characters)-1])
+	default:
+		return string(characters[:3]) + "..." + string(characters[len(characters)-3:])
+	}
+}
+
 func providerDisplayName(provider Provider) string {
 	if provider.Category == "" {
 		return provider.Name
@@ -238,10 +385,6 @@ func setupSettingStatus(required bool, status CheckStatus) string {
 	}
 }
 
-func settingHasConfiguredValue(status CheckStatus) bool {
-	return status == CheckReady || status == CheckInvalid
-}
-
 func hasSetupSettingClass(settings []Setting, secret bool) bool {
 	for _, setting := range settings {
 		if setting.Secret == secret {
@@ -251,73 +394,32 @@ func hasSetupSettingClass(settings []Setting, secret bool) bool {
 	return false
 }
 
-func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel string, required bool, values SetupValues, checks []Check) error {
-	status := checkStatusMap(checks)[setting.ID]
-	canKeep := settingHasConfiguredValue(status)
-	canClear := !required && canKeep
-	options := make([]string, 0, 3)
-	operations := make([]SetupAction, 0, 3)
-	if canKeep {
-		options = append(options, "Keep current value")
-		operations = append(operations, SetupKeep)
+func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel string, required bool, values SetupValues) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	options = append(options, "Enter or replace value")
-	operations = append(operations, SetupSet)
-	if canClear {
-		options = append(options, "Clear this optional value")
-		operations = append(operations, SetupClear)
-	}
-
+	ui.Info("Enter a new value; leave it blank to keep the current value.")
+	promptSetting := setting
+	promptSetting.Label = displayLabel
+	promptSetting.Required = required
 	for {
-		choice, err := ui.Select(fmt.Sprintf("%s — choose an action", displayLabel), options)
+		value, err := ui.Prompt(promptSetting)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read setting action: %w", err)
+			return fmt.Errorf("read setting %q: %w", setting.ID, err)
 		}
-		if choice == 0 {
+		if value == "" {
 			return nil
 		}
-		if choice < 0 || choice > len(operations) {
-			return fmt.Errorf("setup UI returned an invalid setting action")
+		if err := ValidateValue(setting, value); err != nil {
+			ui.Error(err.Error())
+			continue
 		}
-		action := operations[choice-1]
-		switch action {
-		case SetupKeep:
-			values[setting.ID] = SettingInput{Action: SetupKeep}
-			return nil
-		case SetupClear:
-			values[setting.ID] = SettingInput{Action: SetupClear}
-			ui.Info("Clear scheduled; nothing has been changed yet.")
-			return nil
-		case SetupSet:
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			ui.Info("Leave the value blank to return without changing it.")
-			promptSetting := setting
-			promptSetting.Label = displayLabel
-			value, err := ui.Prompt(promptSetting)
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("read setting %q: %w", setting.ID, err)
-			}
-			if value == "" {
-				return nil
-			}
-			if err := ValidateValue(setting, value); err != nil {
-				ui.Error(err.Error())
-				continue
-			}
-			values[setting.ID] = SettingInput{Action: SetupSet, Value: value}
-			ui.Success("Value collected; it will not be saved until you apply setup.")
-			return nil
-		default:
-			return fmt.Errorf("unsupported setup action %q", action)
-		}
+		values[setting.ID] = SettingInput{Action: SetupSet, Value: value}
+		ui.Success("Value staged; it will stay in this setup draft until you apply or reset it.")
+		return nil
 	}
 }
 
