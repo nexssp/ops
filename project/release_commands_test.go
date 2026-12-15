@@ -12,6 +12,44 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestRunBuildReportsProgressBeforeStarting(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	ui := &fakeSetupUI{}
+	client := &buildProgressTestClient{ui: ui, releaseID: "20261215T113000Z-abcdef12"}
+	if err := RunBuild(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunBuild() error = %v", err)
+	}
+	if len(client.messagesAtBuild) != 1 || client.messagesAtBuild[0] != "Building local release..." {
+		t.Fatalf("messages before BuildRelease() = %v, want the build-start message", client.messagesAtBuild)
+	}
+	if got := ui.messages[len(ui.messages)-1]; got != "Built local release "+client.releaseID+"." {
+		t.Fatalf("final UI message = %q, want build completion", got)
+	}
+}
+
+type buildProgressTestClient struct {
+	ui              *fakeSetupUI
+	releaseID       string
+	messagesAtBuild []string
+}
+
+func (*buildProgressTestClient) Call(context.Context, AdapterRequest) (AdapterResponse, error) {
+	return AdapterResponse{Version: AdapterProtocolVersion}, nil
+}
+
+func (client *buildProgressTestClient) BuildRelease(context.Context, ProjectContext) (string, error) {
+	client.messagesAtBuild = append([]string(nil), client.ui.messages...)
+	return client.releaseID, nil
+}
+
+func (*buildProgressTestClient) UploadRelease(context.Context, ProjectContext, string) error {
+	return nil
+}
+
+func (*buildProgressTestClient) ActivateRelease(context.Context, ProjectContext, string) error {
+	return nil
+}
+
 func TestRunUploadSelectsFromNewestFirstBuildsAndShowsTargetPresence(t *testing.T) {
 	project := testProjectContext(t, deploymentTestManifest())
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))

@@ -230,10 +230,17 @@ func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 	projectDir := t.TempDir()
 	outputPath := filepath.Join(projectDir, "build-env.txt")
 	project := ProjectContext{Dir: projectDir}
+	var progress []string
+	ctx := withBuildProgressReporter(context.Background(), func(message string) {
+		progress = append(progress, message)
+	})
 	driver := &VPSReleaseDriver{}
 	command := CommandSpec{Run: []string{"/bin/sh", "-c", "printf '%s|%s' \"$PUBLIC_TURNSTILE_SITE_KEY\" \"$PATH\" > \"" + outputPath + "\""}}
-	if err := driver.runBuild(context.Background(), project, []CommandSpec{command}, map[string]string{"PUBLIC_TURNSTILE_SITE_KEY": "public-test-key"}); err != nil {
+	if err := driver.runBuild(ctx, project, []CommandSpec{command}, map[string]string{"PUBLIC_TURNSTILE_SITE_KEY": "public-test-key"}); err != nil {
 		t.Fatalf("runBuild() error = %v", err)
+	}
+	if len(progress) != 1 || progress[0] != "Build step 1/1: sh" {
+		t.Fatalf("build progress = %v, want concise command label", progress)
 	}
 	contents, err := os.ReadFile(outputPath)
 	if err != nil {
@@ -260,17 +267,26 @@ func TestBuildReleaseWithoutBuildSettingsDoesNotOpenSecretStore(t *testing.T) {
 	manifest.OPS.Deployment.Build = nil
 	project := ProjectContext{Dir: projectDir, Manifest: manifest}
 	secretStoreOpened := false
-	client := VPSAdapterClient{NewProjectSecretStore: func(ProjectContext) (SecretStore, error) {
-		secretStoreOpened = true
-		return nil, nil
-	}}
+	var progress []string
+	ctx := withBuildProgressReporter(context.Background(), func(message string) {
+		progress = append(progress, message)
+	})
+	client := VPSAdapterClient{
+		NewProjectSecretStore: func(ProjectContext) (SecretStore, error) {
+			secretStoreOpened = true
+			return nil, nil
+		},
+	}
 
-	releaseID, err := client.BuildRelease(context.Background(), project)
+	releaseID, err := client.BuildRelease(ctx, project)
 	if err != nil {
 		t.Fatalf("BuildRelease() error = %v", err)
 	}
 	if secretStoreOpened {
 		t.Fatal("BuildRelease() opened the project secret store without build setting bindings")
+	}
+	if len(progress) != 2 || progress[0] != "Packaging local release artifact..." || progress[1] != "Saving local release artifact and checksum..." {
+		t.Fatalf("build progress = %v, want packaging and save steps", progress)
 	}
 	artifact, err := loadBuiltArtifact(project, releaseID)
 	if err != nil {

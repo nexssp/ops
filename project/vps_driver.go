@@ -349,7 +349,7 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 
 func (driver *VPSReleaseDriver) runBuild(ctx context.Context, project ProjectContext, commands []CommandSpec, environmentValues map[string]string) error {
 	environment := buildEnvironment(environmentValues)
-	for _, specification := range commands {
+	for index, specification := range commands {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -362,11 +362,12 @@ func (driver *VPSReleaseDriver) runBuild(ctx context.Context, project ProjectCon
 			}
 			command.Dir = resolved
 		}
+		reportBuildProgress(ctx, fmt.Sprintf("Build step %d/%d: %s", index+1, len(commands), safeTerminalText(filepath.Base(specification.Run[0]))))
 		command.Stdout = io.Discard
 		command.Stderr = io.Discard
 		command.Env = environment
 		if err := command.Run(); err != nil {
-			return fmt.Errorf("local build command failed")
+			return fmt.Errorf("local build command %q failed: %w", specification.Run[0], err)
 		}
 	}
 	return nil

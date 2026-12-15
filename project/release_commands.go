@@ -16,7 +16,12 @@ func RunBuild(ctx context.Context, project ProjectContext, client AdapterClient,
 	if !ok {
 		return fmt.Errorf("the selected project adapter does not support separate release builds")
 	}
-	releaseID, err := phases.BuildRelease(ctx, project)
+	var releaseID string
+	err := runBuildWithProgress(ctx, ui, "Building local release...", func(buildContext context.Context) error {
+		var err error
+		releaseID, err = phases.BuildRelease(buildContext, project)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("build failed: %w", err)
 	}

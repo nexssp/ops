@@ -62,6 +62,7 @@ func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContex
 			return "", err
 		}
 	}
+	reportBuildProgress(ctx, "Packaging local release artifact...")
 	artifact, err := packageArtifact(project.Dir, deployment.Artifact)
 	if err != nil {
 		return "", err
@@ -85,6 +86,7 @@ func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContex
 			return releaseID, nil
 		}
 	}
+	reportBuildProgress(ctx, "Saving local release artifact and checksum...")
 	if err := saveBuiltArtifact(project, releaseID, artifact); err != nil {
 		return "", err
 	}

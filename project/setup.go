@@ -446,7 +446,12 @@ func RunDeploy(ctx context.Context, project ProjectContext, client AdapterClient
 			ui.Info("Deploy cancelled.")
 			return nil
 		}
-		releaseID, err := phases.BuildRelease(ctx, project)
+		var releaseID string
+		err = runBuildWithProgress(ctx, ui, "Building local release...", func(buildContext context.Context) error {
+			var err error
+			releaseID, err = phases.BuildRelease(buildContext, project)
+			return err
+		})
 		if err != nil {
 			return fmt.Errorf("deploy build failed: %w", err)
 		}
