@@ -105,6 +105,7 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 					operation := values[setting.ID].Action
 					switch operation {
 					case SetupSet:
+						status = setupStatusPending
 						label += " — new value entered"
 					case SetupClear:
 						label += " — clear scheduled"

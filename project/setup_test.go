@@ -390,6 +390,7 @@ func TestTerminalUISelectColorsSetupStatuses(t *testing.T) {
 	if _, err := ui.Select("Settings", []string{
 		"[REQUIRED] Database URL",
 		"[SET] API endpoint",
+		"[PENDING] API token — new value entered",
 		"[NEEDS ATTENTION] Optional key",
 		"[OPTIONAL] Debug mode",
 	}); err != nil {
@@ -405,12 +406,37 @@ func TestTerminalUISelectColorsSetupStatuses(t *testing.T) {
 	for _, want := range []string{
 		"\x1b[91m  1) [REQUIRED] Database URL\x1b[0m\n",
 		"\x1b[32m  2) [SET] API endpoint\x1b[0m\n",
-		"\x1b[33m  3) [NEEDS ATTENTION] Optional key\x1b[0m\n",
-		"  4) [OPTIONAL] Debug mode\n",
+		"\x1b[36m  3) [PENDING] API token — new value entered\x1b[0m\n",
+		"\x1b[33m  4) [NEEDS ATTENTION] Optional key\x1b[0m\n",
+		"  5) [OPTIONAL] Debug mode\n",
 	} {
 		if !strings.Contains(string(contents), want) {
 			t.Errorf("terminal output missing %q: %q", want, contents)
 		}
+	}
+}
+
+func TestRunSetupShowsNewValueAsPendingUntilApplied(t *testing.T) {
+	project := testProjectContext(t, validManifest())
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckMissing, Required: true}}}}
+	ui := &fakeSetupUI{
+		selects:     []int{1, 1, 1, 0, 0},
+		prompts:     []string{"staged-secret-value"},
+		interactive: true,
+	}
+
+	if err := RunSetup(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("RunSetup() error = %v", err)
+	}
+	if len(ui.menus) < 4 {
+		t.Fatalf("setup menus = %d, want pending status menu after editing", len(ui.menus))
+	}
+	menu := ui.menus[3]
+	if !strings.Contains(menu, "[PENDING]") || !strings.Contains(menu, "new value entered") || strings.Contains(menu, "[REQUIRED]") {
+		t.Fatalf("newly entered required value did not show pending status: %s", menu)
+	}
+	if strings.Contains(menu, "staged-secret-value") {
+		t.Fatal("setup menu displayed the staged secret value")
 	}
 }
 
