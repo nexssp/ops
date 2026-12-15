@@ -19,11 +19,11 @@ func TestRunBuildReportsProgressBeforeStarting(t *testing.T) {
 	if err := RunBuild(context.Background(), project, client, ui); err != nil {
 		t.Fatalf("RunBuild() error = %v", err)
 	}
-	if len(client.messagesAtBuild) != 1 || client.messagesAtBuild[0] != "Building local release..." {
+	if len(client.messagesAtBuild) != 1 || client.messagesAtBuild[0] != "Preparing local release..." {
 		t.Fatalf("messages before BuildRelease() = %v, want the build-start message", client.messagesAtBuild)
 	}
-	if got := ui.messages[len(ui.messages)-1]; got != "Built local release "+client.releaseID+"." {
-		t.Fatalf("final UI message = %q, want build completion", got)
+	if got := ui.messages[len(ui.messages)-1]; got != "Local release "+client.releaseID+" is ready." {
+		t.Fatalf("final UI message = %q, want release readiness", got)
 	}
 }
 

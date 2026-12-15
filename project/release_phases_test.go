@@ -228,6 +228,41 @@ func makeReleaseArchiveForTest(t *testing.T) []byte {
 	return append([]byte(nil), buffer.Bytes()...)
 }
 
+func TestRunBuildStreamsCommandOutputAndReportsFailedStep(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("POSIX sh is unavailable for local build command checks")
+	}
+	project := testProjectContext(t, deploymentTestManifest())
+	var stdout, stderr bytes.Buffer
+	driver := &VPSReleaseDriver{}
+	err = driver.runBuildWithOutput(context.Background(), project, []CommandSpec{{Run: []string{sh, "-c", "printf 'compile output\\n'; printf 'artifact packaging failed\\n' >&2; exit 7"}}}, nil, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "build step 1/1 (sh) failed") || !strings.Contains(err.Error(), "exit status 7") {
+		t.Fatalf("runBuildWithOutput() error = %v, want failed step and process status", err)
+	}
+	if got := stdout.String(); !strings.Contains(got, "compile output") {
+		t.Fatalf("build stdout = %q, want command output", got)
+	}
+	if got := stderr.String(); !strings.Contains(got, "artifact packaging failed") {
+		t.Fatalf("build stderr = %q, want command diagnostics", got)
+	}
+}
+
+func TestPackageArtifactIncludesUnderlyingError(t *testing.T) {
+	projectDir := t.TempDir()
+	artifactDir := filepath.Join(projectDir, "dist")
+	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(artifactDir, "app"), []byte("application"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := packageArtifact(projectDir, ArtifactSpec{Path: "dist", ExecutableFiles: []string{"missing"}})
+	if err == nil || !strings.Contains(err.Error(), "declared executable artifact path") {
+		t.Fatalf("packageArtifact() error = %v, want the underlying packaging failure", err)
+	}
+}
+
 func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	project := testProjectContext(t, deploymentTestManifest())
 	if err := os.MkdirAll(filepath.Join(project.Dir, "cmd", "app"), 0o700); err != nil {
@@ -249,7 +284,7 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project.Dir, "known_hosts"), []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 	deployment := project.Manifest.OPS.Deployment
 	deployment.Runtime = RuntimeSpec{Kind: "static"}
 	deployment.Environment = nil
@@ -276,6 +311,10 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	}
 	profile.profileName = "test-profile"
 	binding := profile.Projects["project-example"]
+	if err := os.WriteFile(filepath.Join(project.Dir, ".gitignore"), []byte("/dist/app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initReleaseTestGitRepo(t, project.Dir, "v1.2.3")
 	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t), HTTPClient: server.Client(), HealthAttempts: 1, PollInterval: time.Millisecond}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -345,7 +384,7 @@ func TestActivateRestoresEnvironmentWhenHookInvalidatesPublicDirectory(t *testin
 	if err := os.WriteFile(knownHosts, []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 	deployment := project.Manifest.OPS.Deployment
 	deployment.Runtime = RuntimeSpec{Kind: "static", PublicDirectory: "public"}
 	deployment.Environment = nil
@@ -372,6 +411,10 @@ func TestActivateRestoresEnvironmentWhenHookInvalidatesPublicDirectory(t *testin
 	}
 	profile.profileName = "test-profile"
 	binding := profile.Projects["project-example"]
+	if err := os.WriteFile(filepath.Join(project.Dir, ".gitignore"), []byte("/dist/app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initReleaseTestGitRepo(t, project.Dir, "v1.2.3")
 	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

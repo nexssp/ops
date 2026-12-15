@@ -26,6 +26,8 @@ type releasePlanRecord struct {
 	ManifestSHA256 string                   `json:"manifest_sha256"`
 	TargetSHA256   string                   `json:"target_sha256,omitempty"`
 	GitHubRelease  *GitHubReleaseProvenance `json:"github_release,omitempty"`
+	GitTag         string                   `json:"git_tag,omitempty"`
+	GitCommit      string                   `json:"git_commit,omitempty"`
 }
 
 type releaseTargetPlan struct {
@@ -159,7 +161,7 @@ func writeReleasePlan(project ProjectContext, releaseID string, plan releasePlan
 	if err != nil {
 		return err
 	}
-	if plan.Version != releasePlanVersion || !isSHA256Digest(plan.ArtifactSHA256) || !isSHA256Digest(plan.ManifestSHA256) || (plan.TargetSHA256 != "" && !isSHA256Digest(plan.TargetSHA256)) || (plan.GitHubRelease != nil && !validGitHubProvenance(*plan.GitHubRelease, releaseID)) {
+	if plan.Version != releasePlanVersion || !isSHA256Digest(plan.ArtifactSHA256) || !isSHA256Digest(plan.ManifestSHA256) || (plan.TargetSHA256 != "" && !isSHA256Digest(plan.TargetSHA256)) || (plan.GitHubRelease != nil && !validGitHubProvenance(*plan.GitHubRelease, releaseID)) || !validReleaseTagProvenance(plan.GitTag, plan.GitCommit, releaseID) || (plan.GitHubRelease != nil && plan.GitTag != "") {
 		return fmt.Errorf("release plan is invalid")
 	}
 	data, err := json.MarshalIndent(plan, "", "  ")
@@ -225,7 +227,7 @@ func loadReleasePlan(project ProjectContext, releaseID string) (releasePlanRecor
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return releasePlanRecord{}, fmt.Errorf("local release plan contains trailing data")
 	}
-	if plan.Version != releasePlanVersion || !isSHA256Digest(plan.ArtifactSHA256) || !isSHA256Digest(plan.ManifestSHA256) || (plan.TargetSHA256 != "" && !isSHA256Digest(plan.TargetSHA256)) || (plan.GitHubRelease != nil && !validGitHubProvenance(*plan.GitHubRelease, releaseID)) {
+	if plan.Version != releasePlanVersion || !isSHA256Digest(plan.ArtifactSHA256) || !isSHA256Digest(plan.ManifestSHA256) || (plan.TargetSHA256 != "" && !isSHA256Digest(plan.TargetSHA256)) || (plan.GitHubRelease != nil && !validGitHubProvenance(*plan.GitHubRelease, releaseID)) || !validReleaseTagProvenance(plan.GitTag, plan.GitCommit, releaseID) || (plan.GitHubRelease != nil && plan.GitTag != "") {
 		return releasePlanRecord{}, fmt.Errorf("local release plan is invalid")
 	}
 	return plan, nil

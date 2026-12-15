@@ -58,9 +58,7 @@ func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContex
 			return "", err
 		}
 	} else {
-		if err := driver.runBuild(ctx, project, deployment.Build, buildValues); err != nil {
-			return "", err
-		}
+		return driver.buildVersionedRelease(ctx, project, deployment, buildValues)
 	}
 	reportBuildProgress(ctx, "Packaging local release artifact...")
 	artifact, err := packageArtifact(project.Dir, deployment.Artifact)
@@ -68,29 +66,131 @@ func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContex
 		return "", err
 	}
 	defer clear(artifact)
-	if !commitAddressed {
-		releaseID, err = driver.newReleaseID()
-		if err != nil {
-			return "", fmt.Errorf("create release identifier")
+	existing, exists, err := loadBuiltArtifactIfPresent(project, releaseID)
+	if err != nil {
+		return "", err
+	}
+	if exists {
+		defer clear(existing)
+		if !bytes.Equal(existing, artifact) {
+			return "", fmt.Errorf("commit-addressed local release already exists with different contents")
 		}
-	} else {
-		existing, exists, err := loadBuiltArtifactIfPresent(project, releaseID)
-		if err != nil {
-			return "", err
-		}
-		if exists {
-			defer clear(existing)
-			if !bytes.Equal(existing, artifact) {
-				return "", fmt.Errorf("commit-addressed local release already exists with different contents")
-			}
-			return releaseID, nil
-		}
+		return releaseID, nil
 	}
 	reportBuildProgress(ctx, "Saving local release artifact and checksum...")
 	if err := saveBuiltArtifact(project, releaseID, artifact); err != nil {
 		return "", err
 	}
 	return releaseID, nil
+}
+
+func (driver *VPSReleaseDriver) buildVersionedRelease(ctx context.Context, project ProjectContext, deployment *DeploymentSpec, buildValues map[string]string) (string, error) {
+	reportBuildProgress(ctx, "Checking clean Git tree and release version tag...")
+	tag, commit, err := resolveGitVersionTag(ctx, project.Dir)
+	if err != nil {
+		return "", err
+	}
+	unlock, err := acquireReleaseBuildLock(project, tag)
+	if err != nil {
+		return "", err
+	}
+	lockedTag, lockedCommit, err := resolveGitVersionTag(ctx, project.Dir)
+	if err != nil {
+		unlockErr := unlock()
+		if unlockErr != nil {
+			return "", fmt.Errorf("revalidate release source: %w (release build lock cleanup failed: %v)", err, unlockErr)
+		}
+		return "", err
+	}
+	if lockedTag != tag || lockedCommit != commit {
+		unlockErr := unlock()
+		if unlockErr != nil {
+			return "", fmt.Errorf("Git HEAD or version tag changed while acquiring the release lock; lock cleanup failed: %w", unlockErr)
+		}
+		return "", fmt.Errorf("Git HEAD or version tag changed while acquiring the release lock; retry from the intended clean version tag")
+	}
+	releaseID, buildErr := driver.buildLockedVersionedRelease(ctx, project, deployment, buildValues, tag, commit)
+	unlockErr := unlock()
+	if buildErr != nil {
+		if unlockErr != nil {
+			return "", fmt.Errorf("%w (release build lock cleanup failed: %v)", buildErr, unlockErr)
+		}
+		return "", buildErr
+	}
+	if unlockErr != nil {
+		return "", unlockErr
+	}
+	return releaseID, nil
+}
+
+func (driver *VPSReleaseDriver) buildLockedVersionedRelease(ctx context.Context, project ProjectContext, deployment *DeploymentSpec, buildValues map[string]string, tag, commit string) (string, error) {
+	if exists, err := verifyCachedVersionedArtifact(project, tag, commit); err != nil {
+		return "", err
+	} else if exists {
+		if err := verifyGitVersionTagAtHead(ctx, project.Dir, tag, commit); err != nil {
+			return "", err
+		}
+		reportBuildProgress(ctx, "Reusing verified cached artifact for "+tag+"; build commands were not run.")
+		return tag, nil
+	}
+	reportBuildProgress(ctx, "Building release "+tag+" from clean tagged commit "+commit[:12]+"...")
+	if err := driver.runBuild(ctx, project, deployment.Build, buildValues); err != nil {
+		return "", err
+	}
+	if err := verifyGitVersionTagAtHead(ctx, project.Dir, tag, commit); err != nil {
+		return "", err
+	}
+	reportBuildProgress(ctx, "Packaging release artifact for "+tag+"...")
+	artifact, err := packageArtifact(project.Dir, deployment.Artifact)
+	if err != nil {
+		return "", err
+	}
+	defer clear(artifact)
+	if err := verifyGitVersionTagAtHead(ctx, project.Dir, tag, commit); err != nil {
+		return "", err
+	}
+	reportBuildProgress(ctx, "Saving verified release artifact and version provenance...")
+	if err := saveBuiltArtifactWithTagProvenance(project, tag, artifact, tag, commit); err != nil {
+		return "", err
+	}
+	return tag, nil
+}
+
+func verifyCachedVersionedArtifact(project ProjectContext, tag, commit string) (bool, error) {
+	directory, err := builtArtifactDirectory(project)
+	if err != nil {
+		return false, err
+	}
+	archivePath := filepath.Join(directory, tag+".tar.gz")
+	sumPath := archivePath + ".sha256"
+	planPath, err := releasePlanPath(project, tag)
+	if err != nil {
+		return false, err
+	}
+	cachePresent := false
+	for _, cachePath := range []string{archivePath, sumPath, planPath} {
+		if _, err := os.Lstat(cachePath); err == nil {
+			cachePresent = true
+		} else if !os.IsNotExist(err) {
+			return false, fmt.Errorf("inspect cached release %q: %w", tag, err)
+		}
+	}
+	if !cachePresent {
+		return false, nil
+	}
+	artifact, err := loadBuiltArtifact(project, tag)
+	if err != nil {
+		return false, fmt.Errorf("cached release %q is incomplete or invalid; refusing to rebuild: %w", tag, err)
+	}
+	clear(artifact)
+	plan, err := loadReleasePlan(project, tag)
+	if err != nil {
+		return false, fmt.Errorf("cached release %q has no valid version provenance; refusing to rebuild: %w", tag, err)
+	}
+	if plan.GitTag != tag || plan.GitCommit != commit {
+		return false, fmt.Errorf("cached artifact for release tag %q does not match current commit %s; refusing to rebuild or replace it—create a new version tag for corrections", tag, commit)
+	}
+	return true, nil
 }
 
 // Upload resumes a previously built archive from the verified remote byte offset.
@@ -103,6 +203,9 @@ func (driver *VPSReleaseDriver) Upload(ctx context.Context, project ProjectConte
 		return err
 	}
 	defer clear(artifact)
+	if err := verifyBuiltReleaseTag(ctx, project, releaseID); err != nil {
+		return err
+	}
 	if err := bindReleasePlanTarget(project, releaseID, profile, binding); err != nil {
 		return err
 	}
@@ -184,6 +287,10 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	}
 	artifact, err := loadBuiltArtifact(project, releaseID)
 	if err != nil {
+		return err
+	}
+	if err := verifyBuiltReleaseTag(ctx, project, releaseID); err != nil {
+		clear(artifact)
 		return err
 	}
 	digest := sha256.Sum256(artifact)
@@ -476,6 +583,17 @@ func saveBuiltArtifact(project ProjectContext, releaseID string, artifact []byte
 }
 
 func saveBuiltArtifactWithPlan(project ProjectContext, releaseID string, artifact []byte, provenance *GitHubReleaseProvenance) error {
+	return saveBuiltArtifactWithPlanAndTag(project, releaseID, artifact, provenance, "", "")
+}
+
+func saveBuiltArtifactWithTagProvenance(project ProjectContext, releaseID string, artifact []byte, tag, commit string) error {
+	if !validReleaseTagProvenance(tag, commit, releaseID) || tag == "" {
+		return fmt.Errorf("release tag provenance is invalid")
+	}
+	return saveBuiltArtifactWithPlanAndTag(project, releaseID, artifact, nil, tag, commit)
+}
+
+func saveBuiltArtifactWithPlanAndTag(project ProjectContext, releaseID string, artifact []byte, provenance *GitHubReleaseProvenance, tag, commit string) error {
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
@@ -511,6 +629,10 @@ func saveBuiltArtifactWithPlan(project ProjectContext, releaseID string, artifac
 	if provenance != nil {
 		copy := *provenance
 		plan.GitHubRelease = &copy
+	}
+	if tag != "" {
+		plan.GitTag = tag
+		plan.GitCommit = commit
 	}
 	archiveTemp, err := os.CreateTemp(directory, ".release-*.tmp")
 	if err != nil {

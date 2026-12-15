@@ -77,7 +77,7 @@ mv -T -- "$temporary" "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME"
 trap - EXIT
 `
 
-var safeReleaseIDPattern = regexp.MustCompile(`^(?:[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}|[0-9a-f]{40,64})$`)
+var safeReleaseIDPattern = regexp.MustCompile(`^(?:[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}|[0-9a-f]{40,64}|v(?:0|[1-9][0-9]{0,62})\.(?:0|[1-9][0-9]{0,62})\.(?:0|[1-9][0-9]{0,62}))$`)
 
 // VPSReleaseDriver activates immutable code releases over strict-host-key SSH.
 // Remote paths and service names come only from a validated private profile.
@@ -348,26 +348,30 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 }
 
 func (driver *VPSReleaseDriver) runBuild(ctx context.Context, project ProjectContext, commands []CommandSpec, environmentValues map[string]string) error {
+	return driver.runBuildWithOutput(ctx, project, commands, environmentValues, os.Stdout, os.Stderr)
+}
+
+func (driver *VPSReleaseDriver) runBuildWithOutput(ctx context.Context, project ProjectContext, commands []CommandSpec, environmentValues map[string]string, stdout, stderr io.Writer) error {
 	environment := buildEnvironment(environmentValues)
 	for index, specification := range commands {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("build step %d/%d canceled: %w", index+1, len(commands), err)
 		}
 		command := exec.CommandContext(ctx, specification.Run[0], specification.Run[1:]...)
 		command.Dir = project.Dir
 		if specification.Dir != "" {
 			resolved, err := safeProjectDirectory(project.Dir, specification.Dir)
 			if err != nil {
-				return err
+				return fmt.Errorf("build step %d/%d working directory: %w", index+1, len(commands), err)
 			}
 			command.Dir = resolved
 		}
 		reportBuildProgress(ctx, fmt.Sprintf("Build step %d/%d: %s", index+1, len(commands), safeTerminalText(filepath.Base(specification.Run[0]))))
-		command.Stdout = io.Discard
-		command.Stderr = io.Discard
+		command.Stdout = stdout
+		command.Stderr = stderr
 		command.Env = environment
 		if err := command.Run(); err != nil {
-			return fmt.Errorf("local build command %q failed: %w", specification.Run[0], err)
+			return fmt.Errorf("build step %d/%d (%s) failed: %w", index+1, len(commands), safeTerminalText(filepath.Base(specification.Run[0])), err)
 		}
 	}
 	return nil
@@ -574,7 +578,7 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 	}
 	if err != nil {
 		clear(output.Bytes())
-		return nil, fmt.Errorf("package deployment artifact")
+		return nil, fmt.Errorf("package deployment artifact: %w", err)
 	}
 	return output.Bytes(), nil
 }

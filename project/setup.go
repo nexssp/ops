@@ -447,7 +447,7 @@ func RunDeploy(ctx context.Context, project ProjectContext, client AdapterClient
 			return nil
 		}
 		var releaseID string
-		err = runBuildWithProgress(ctx, ui, "Building local release...", func(buildContext context.Context) error {
+		err = runBuildWithProgress(ctx, ui, "Preparing local release...", func(buildContext context.Context) error {
 			var err error
 			releaseID, err = phases.BuildRelease(buildContext, project)
 			return err
@@ -455,7 +455,7 @@ func RunDeploy(ctx context.Context, project ProjectContext, client AdapterClient
 		if err != nil {
 			return fmt.Errorf("deploy build failed: %w", err)
 		}
-		ui.Info("Built release " + releaseID + "; uploading with resumable verification.")
+		ui.Info("Release " + releaseID + " is ready; uploading with resumable verification.")
 		if err := phases.UploadRelease(ctx, project, releaseID); err != nil {
 			return fmt.Errorf("deploy upload failed: %w", err)
 		}
