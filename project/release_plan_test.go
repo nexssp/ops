@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -86,7 +87,7 @@ func TestReleasePlanBindsManifestArtifactAndTargetWithoutStoringValues(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if planInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && planInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("release plan mode = %04o, want 0600", planInfo.Mode().Perm())
 	}
 	if _, err := loadBuiltArtifact(project, releaseID); err != nil {
@@ -208,14 +209,16 @@ func TestReleasePlanFailsClosedForMissingUnreadableAndTamperedState(t *testing.T
 	if _, err := readKnownHostsState(profile.SSH); err != nil {
 		t.Fatalf("readKnownHostsState() rejected readable file: %v", err)
 	}
-	if err := os.Chmod(knownHosts, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readKnownHostsState(profile.SSH); err == nil {
-		t.Fatal("known-hosts state with no read permission was accepted")
-	}
-	if err := os.Chmod(knownHosts, 0o600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(knownHosts, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readKnownHostsState(profile.SSH); err == nil {
+			t.Fatal("known-hosts state with no read permission was accepted")
+		}
+		if err := os.Chmod(knownHosts, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	archivePath := filepath.Join(filepath.Dir(planPath), releaseID+".tar.gz")
@@ -245,11 +248,13 @@ func TestReleasePlanFailsClosedForMissingUnreadableAndTamperedState(t *testing.T
 		t.Fatal("artifact load accepted a tampered plan digest")
 	}
 
-	if err := os.Chmod(planPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadReleasePlan(project, releaseID); err == nil {
-		t.Fatal("release plan with group/world permissions was accepted")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(planPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadReleasePlan(project, releaseID); err == nil {
+			t.Fatal("release plan with group/world permissions was accepted")
+		}
 	}
 }
 

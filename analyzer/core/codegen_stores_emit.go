@@ -184,7 +184,7 @@ func emitStreamStore(act ActionContract, report *Report, colliding map[string]bo
 	}
 	fmt.Fprintf(&b, "\n")
 	fmt.Fprintf(&b, "export const %s = createStreamStore<%s>({\n", camel, typeParam)
-	fmt.Fprintf(&b, "  url: %q,\n", act.Path)
+	fmt.Fprintf(&b, "  url: %s,\n", typescriptStringLiteral(act.Path))
 	if ch := streamChannel(act); ch != "" {
 		fmt.Fprintf(&b, "  channel: %q,\n", ch)
 	}

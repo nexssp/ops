@@ -15,7 +15,7 @@ func TestConfiguredAPIClientOutputs(t *testing.T) {
 			t.Errorf("client missing %s", want)
 		}
 	}
-	for _, want := range []string{"export interface EndpointMeta { name: string; path: string; }", "export interface FieldMeta { key: string; required: boolean; }", "export { api as generatedApi };", "export const createGeneratedApi = () => api;", "resolvePathUnencoded('/files/{id}', req)", "responseMode: 'blob'"} {
+	for _, want := range []string{"export interface EndpointMeta { name: string; path: string; }", "export interface FieldMeta { key: string; required: boolean; }", "export { api as generatedApi };", "export const createGeneratedApi = () => api;", `resolvePathUnencoded("/files/{id}", req)`, "responseMode: 'blob'"} {
 		if !strings.Contains(endpoints, want) {
 			t.Errorf("endpoints missing %s\\n%s", want, endpoints)
 		}

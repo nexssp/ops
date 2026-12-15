@@ -71,6 +71,9 @@ func TestTerminalUISelectDiscardsOversizedInputWithoutLeakingIt(t *testing.T) {
 			if strings.Contains(string(contents), test.pasted) {
 				t.Fatal("selector output leaked the pasted input")
 			}
+			if !strings.Contains(string(contents), "Choice (input hidden): ") {
+				t.Fatal("selector prompt did not state that choice input is hidden")
+			}
 			if !strings.Contains(string(contents), "Enter one of the listed numbers") {
 				t.Fatal("oversized input was not rejected with the generic selector message")
 			}

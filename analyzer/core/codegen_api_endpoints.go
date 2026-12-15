@@ -364,6 +364,11 @@ func pathResolverFor(method string) string {
 	}
 }
 
+func typescriptStringLiteral(value string) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
+}
+
 func queryRequestIsOptional(act ActionContract) bool {
 	if act.Method != "GET" && act.Method != "DELETE" {
 		return false
@@ -476,6 +481,7 @@ func emitEndpointMethodConfigured(
 ) {
 	mName := SDKMethodName(act)
 	resolver := pathResolverFor(act.Method)
+	pathLiteral := typescriptStringLiteral(act.Path)
 	if config != nil && config.PathParameterEncoding == "none" {
 		resolver += "Unencoded"
 	}
@@ -506,8 +512,8 @@ func emitEndpointMethodConfigured(
 		}
 		if reqT == "void" {
 			fmt.Fprintf(buf,
-				"  %s: (): Promise<Blob> => {\n    return %s%s({ method: '%s', path: '%s'%s });\n  },\n\n",
-				mName, blobFetcher, blobTypeArg, act.Method, act.Path, blobMode,
+				"  %s: (): Promise<Blob> => {\n    return %s%s({ method: '%s', path: %s%s });\n  },\n\n",
+				mName, blobFetcher, blobTypeArg, act.Method, pathLiteral, blobMode,
 			)
 			return
 		}
@@ -517,8 +523,8 @@ func emitEndpointMethodConfigured(
 				optional = "?"
 			}
 			fmt.Fprintf(buf,
-				"  %s: (req%s: %s): Promise<Blob> => {%s\n    return %s%s({ method: '%s', path: %s('%s', req)%s });\n  },\n\n",
-				mName, optional, reqT, valCheck, blobFetcher, blobTypeArg, act.Method, resolver, act.Path, blobMode,
+				"  %s: (req%s: %s): Promise<Blob> => {%s\n    return %s%s({ method: '%s', path: %s(%s, req)%s });\n  },\n\n",
+				mName, optional, reqT, valCheck, blobFetcher, blobTypeArg, act.Method, resolver, pathLiteral, blobMode,
 			)
 			return
 		}
@@ -527,8 +533,8 @@ func emitEndpointMethodConfigured(
 			requestArgument = "req?: " + reqT
 		}
 		fmt.Fprintf(buf,
-			"  %s: (%s): Promise<Blob> => {%s\n    return %s%s({ method: '%s', path: %s('%s', req), body: req%s });\n  },\n\n",
-			mName, requestArgument, valCheck, blobFetcher, blobTypeArg, act.Method, resolver, act.Path, blobMode,
+			"  %s: (%s): Promise<Blob> => {%s\n    return %s%s({ method: '%s', path: %s(%s, req), body: req%s });\n  },\n\n",
+			mName, requestArgument, valCheck, blobFetcher, blobTypeArg, act.Method, resolver, pathLiteral, blobMode,
 		)
 		return
 	}
@@ -571,7 +577,7 @@ func emitEndpointMethodConfigured(
 		if config != nil && config.Transport == "single-fetcher" {
 			multipartFetcher = "_fetcher"
 		}
-		fmt.Fprintf(buf, "    return %s({ method: '%s', path: %s('%s', req), body: fd });\n", multipartFetcher, act.Method, resolver, act.Path)
+		fmt.Fprintf(buf, "    return %s({ method: '%s', path: %s(%s, req), body: fd });\n", multipartFetcher, act.Method, resolver, pathLiteral)
 		fmt.Fprintf(buf, "  },\n\n")
 		return
 	}
@@ -598,8 +604,8 @@ func emitEndpointMethodConfigured(
 
 	if reqT == "void" {
 		fmt.Fprintf(buf,
-			"  %s: (): Promise<%s> => {\n    return _fetcher({ method: '%s', path: '%s' });\n  },\n\n",
-			mName, resT, act.Method, act.Path,
+			"  %s: (): Promise<%s> => {\n    return _fetcher({ method: '%s', path: %s });\n  },\n\n",
+			mName, resT, act.Method, pathLiteral,
 		)
 		return
 	}
@@ -610,8 +616,8 @@ func emitEndpointMethodConfigured(
 			optional = "?"
 		}
 		fmt.Fprintf(buf,
-			"  %s: (req%s: %s): Promise<%s> => {%s\n    return _fetcher({ method: '%s', path: %s('%s', req) });\n  },\n\n",
-			mName, optional, reqT, resT, valCheck, act.Method, resolver, act.Path,
+			"  %s: (req%s: %s): Promise<%s> => {%s\n    return _fetcher({ method: '%s', path: %s(%s, req) });\n  },\n\n",
+			mName, optional, reqT, resT, valCheck, act.Method, resolver, pathLiteral,
 		)
 		return
 	}
@@ -621,8 +627,8 @@ func emitEndpointMethodConfigured(
 		requestArgument = "req?: " + reqT
 	}
 	fmt.Fprintf(buf,
-		"  %s: (%s): Promise<%s> => {%s\n    return _fetcher({ method: '%s', path: %s('%s', req), body: req });\n  },\n\n",
-		mName, requestArgument, resT, valCheck, act.Method, resolver, act.Path,
+		"  %s: (%s): Promise<%s> => {%s\n    return _fetcher({ method: '%s', path: %s(%s, req), body: req });\n  },\n\n",
+		mName, requestArgument, resT, valCheck, act.Method, resolver, pathLiteral,
 	)
 }
 
@@ -634,6 +640,7 @@ func emitStreamingEndpointMethod(
 	resolver string,
 ) {
 	mName := SDKMethodName(act)
+	pathLiteral := typescriptStringLiteral(act.Path)
 	reqT := formatTSNamespaceType(resolveActionInputTypeTS(act, tsStructs, rawStructs, colliding), tsStructs)
 	eventT := formatTSNamespaceType(resolveActionTypeTS(act, false, tsStructs, rawStructs, colliding), tsStructs)
 	if eventT == "void" {
@@ -660,7 +667,7 @@ func emitStreamingEndpointMethod(
 		return fmt.Sprintf("    return _streamFetcher<%s>({ method: '%s', path: %s%s, ...(options ?? {}) });", eventT, act.Method, path, bodyArg)
 	}
 	if reqT == "void" {
-		fmt.Fprintf(buf, "  %s: (%s): Promise<void> => {%s\n%s\n  },\n\n", mName, options, valCheck, streamCall(fmt.Sprintf("'%s'", act.Path), ""))
+		fmt.Fprintf(buf, "  %s: (%s): Promise<void> => {%s\n%s\n  },\n\n", mName, options, valCheck, streamCall(pathLiteral, ""))
 		return
 	}
 	if act.Method == "GET" || act.Method == "DELETE" {
@@ -668,7 +675,7 @@ func emitStreamingEndpointMethod(
 		if requestIsOptional(act, emptyRequest, hasPathParams) {
 			optional = "?"
 		}
-		path := fmt.Sprintf("%s('%s', req)", resolver, act.Path)
+		path := fmt.Sprintf("%s(%s, req)", resolver, pathLiteral)
 		fmt.Fprintf(buf, "  %s: (req%s: %s, %s): Promise<void> => {%s\n%s\n  },\n\n", mName, optional, reqT, options, valCheck, streamCall(path, ""))
 		return
 	}
@@ -676,7 +683,7 @@ func emitStreamingEndpointMethod(
 	if requestIsOptional(act, emptyRequest, hasPathParams) {
 		requestArgument = "req?: " + reqT
 	}
-	path := fmt.Sprintf("%s('%s', req)", resolver, act.Path)
+	path := fmt.Sprintf("%s(%s, req)", resolver, pathLiteral)
 	fmt.Fprintf(buf, "  %s: (%s, %s): Promise<void> => {%s\n%s\n  },\n\n", mName, requestArgument, options, valCheck, streamCall(path, "req"))
 }
 

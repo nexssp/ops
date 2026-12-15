@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,16 @@ func TestValidateDeploymentSupportsProjectScopedVPSFeatures(t *testing.T) {
 	manifest.OPS.Deployment.RedisACL.AllowCommands = append(manifest.OPS.Deployment.RedisACL.AllowCommands, "+flushall")
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "not allowed") {
 		t.Fatalf("Validate() error = %v, want dangerous Redis command rejection", err)
+	}
+}
+
+func TestValidateDeploymentRejectsRedisPasswordKeySettingCollision(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "REDIS_PASSWORD", Label: "Other secret", Type: SettingString, Secret: true,
+	})
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "Redis password_key") {
+		t.Fatalf("Validate() error = %v, want Redis password_key/setup setting collision rejection", err)
 	}
 }
 
@@ -336,7 +347,7 @@ func TestSaveAndLoadTargetProfilesUsePrivatePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("target profile mode = %04o, want 0600", info.Mode().Perm())
 	}
 	loaded, err := LoadTargetProfiles(filePath)
@@ -355,8 +366,10 @@ func TestLoadTargetProfilesRejectsInsecureModesAndSymlinks(t *testing.T) {
 	if err := os.WriteFile(filePath, payload, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadTargetProfiles(filePath); err == nil || !strings.Contains(err.Error(), "permissions") {
-		t.Fatalf("LoadTargetProfiles() error = %v, want private-mode rejection", err)
+	if runtime.GOOS != "windows" {
+		if _, err := LoadTargetProfiles(filePath); err == nil || !strings.Contains(err.Error(), "permissions") {
+			t.Fatalf("LoadTargetProfiles() error = %v, want private-mode rejection", err)
+		}
 	}
 	if err := os.Chmod(filePath, 0o600); err != nil {
 		t.Fatal(err)
@@ -951,7 +964,7 @@ func TestDeployEnvironmentSnapshotIsRetainedAtStableProtectedPath(t *testing.T) 
 	if err != nil {
 		t.Fatalf("stat retained snapshot: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("snapshot mode = %v, want 0600", info.Mode().Perm())
 	}
 }
@@ -1022,6 +1035,79 @@ func TestInstallEnvironmentAcceptsExistingFilesAndRejectsUnsafePaths(t *testing.
 			})
 		}
 	}
+}
+
+func TestRestoreEnvironmentRejectsUnsafeTargetsAndRestoresRegularBackup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("restoreEnvironment test requires the GNU/Linux shell used by the VPS driver")
+	}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	sshConfig := VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}
+
+	t.Run("regular files restore", func(t *testing.T) {
+		targetPath := filepath.Join(t.TempDir(), "runtime.env")
+		backupPath := targetPath + ".ops-previous"
+		if err := os.WriteFile(targetPath, []byte("LIVE=old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backupPath, []byte("LIVE=previous\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.restoreEnvironment(context.Background(), sshConfig, targetPath, backupPath); err != nil {
+			t.Fatalf("restoreEnvironment() error = %v", err)
+		}
+		contents, err := os.ReadFile(targetPath)
+		if err != nil || string(contents) != "LIVE=previous\n" {
+			t.Fatalf("restored environment = %q, err = %v", contents, err)
+		}
+		if _, err := os.Lstat(backupPath); !os.IsNotExist(err) {
+			t.Fatalf("backup remains after restore: %v", err)
+		}
+	})
+
+	for _, unsafeKind := range []string{"directory", "symlink"} {
+		t.Run("target "+unsafeKind, func(t *testing.T) {
+			targetPath := filepath.Join(t.TempDir(), "runtime.env")
+			backupPath := targetPath + ".ops-previous"
+			if err := os.WriteFile(backupPath, []byte("LIVE=previous\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if unsafeKind == "directory" {
+				if err := os.Mkdir(targetPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink("missing-target", targetPath); err != nil {
+				t.Skipf("symlink creation is unavailable: %v", err)
+			}
+
+			if err := driver.restoreEnvironment(context.Background(), sshConfig, targetPath, backupPath); err == nil {
+				t.Fatalf("restoreEnvironment() error = nil, want unsafe target rejection")
+			}
+			info, err := os.Lstat(targetPath)
+			if err != nil {
+				t.Fatalf("unsafe target was removed: %v", err)
+			}
+			if unsafeKind == "directory" && !info.IsDir() || unsafeKind == "symlink" && info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("target info = %v; want original %s preserved", info, unsafeKind)
+			}
+			if _, err := os.Stat(backupPath); err != nil {
+				t.Fatalf("backup changed after rejected restore: %v", err)
+			}
+		})
+	}
+
+	t.Run("missing backup removes regular target", func(t *testing.T) {
+		targetPath := filepath.Join(t.TempDir(), "runtime.env")
+		if err := os.WriteFile(targetPath, []byte("LIVE=old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.restoreEnvironment(context.Background(), sshConfig, targetPath, targetPath+".ops-previous"); err != nil {
+			t.Fatalf("restoreEnvironment() error = %v", err)
+		}
+		if _, err := os.Lstat(targetPath); !os.IsNotExist(err) {
+			t.Fatalf("target remains after restore with no backup: %v", err)
+		}
+	})
 }
 
 func TestEnvironmentStagingFailurePreservesLiveAndPreviousFiles(t *testing.T) {

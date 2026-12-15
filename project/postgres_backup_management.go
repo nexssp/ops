@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,7 +204,7 @@ func (driver *VPSReleaseDriver) DownloadPostgresBackup(ctx context.Context, sshC
 		return "", err
 	}
 	info, err := os.Lstat(destination)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 		return "", fmt.Errorf("download destination must be a private non-symlink directory (mode 0700)")
 	}
 	final := filepath.Join(destination, id)

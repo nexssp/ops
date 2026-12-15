@@ -124,7 +124,7 @@ func (ui *TerminalUI) Select(title string, options []string) (int, error) {
 			ui.printStyled(code, line)
 		}
 		_, _ = fmt.Fprintln(ui.output, "  0) Back/exit")
-		_, _ = fmt.Fprint(ui.output, "Choice: ")
+		_, _ = fmt.Fprint(ui.output, "Choice (input hidden): ")
 		line, err := ui.readChoiceLine()
 		_, _ = fmt.Fprintln(ui.output)
 		if err != nil {

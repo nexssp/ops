@@ -554,6 +554,9 @@ func ValidateDeployment(manifest Manifest) error {
 		if !manifestIDPattern.MatchString(redis.PasswordKey) {
 			return fmt.Errorf("Redis password_key must be a valid setting-style identifier")
 		}
+		if _, exists := settings[redis.PasswordKey]; exists {
+			return fmt.Errorf("Redis password_key must not collide with a setup setting ID")
+		}
 		if !environmentNamePattern.MatchString(redis.ConnectionEnv) {
 			return fmt.Errorf("Redis connection_env must be a valid environment variable name")
 		}

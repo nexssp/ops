@@ -634,7 +634,9 @@ func (driver *VPSReleaseDriver) installEnvironment(ctx context.Context, sshConfi
 }
 
 func (driver *VPSReleaseDriver) restoreEnvironment(ctx context.Context, sshConfig VPSSSHConfig, targetPath, backupPath string) error {
-	program := "set -eu; if [ -L " + shellQuote(backupPath) + " ] || { [ -e " + shellQuote(backupPath) + " ] && [ ! -f " + shellQuote(backupPath) + " ]; }; then exit 2; fi; if [ -f " + shellQuote(backupPath) + " ]; then mv -f -- " + shellQuote(backupPath) + " " + shellQuote(targetPath) + "; else rm -f -- " + shellQuote(targetPath) + "; fi"
+	program := "set -eu; if [ -L " + shellQuote(targetPath) + " ] || { [ -e " + shellQuote(targetPath) + " ] && [ ! -f " + shellQuote(targetPath) + " ]; }; then exit 2; fi; " +
+		"if [ -L " + shellQuote(backupPath) + " ] || { [ -e " + shellQuote(backupPath) + " ] && [ ! -f " + shellQuote(backupPath) + " ]; }; then exit 2; fi; " +
+		"if [ -f " + shellQuote(backupPath) + " ]; then mv -fT -- " + shellQuote(backupPath) + " " + shellQuote(targetPath) + "; else rm -f -- " + shellQuote(targetPath) + "; fi"
 	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
 }
 

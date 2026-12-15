@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func TestImportSourceArchiveVerifiesAndStagesPackage(t *testing.T) {
 		t.Fatalf("imported executable = %q, err = %v", binary, err)
 	}
 	info, err := os.Stat(filepath.Join(artifactDir, "bin", "invoicerx"))
-	if err != nil || info.Mode().Perm()&0o111 == 0 {
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("imported executable mode = %v, err = %v", info, err)
 	}
 	if _, err := os.Stat(filepath.Join(artifactDir, "old-release")); !os.IsNotExist(err) {

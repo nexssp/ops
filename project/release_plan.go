@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -110,7 +111,7 @@ func readKnownHostsState(config VPSSSHConfig) (knownHostsState, error) {
 		return knownHostsState{}, err
 	}
 	info, err := os.Lstat(filePath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maxKnownHostsFileSize || info.Mode().Perm()&0o444 == 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maxKnownHostsFileSize || (runtime.GOOS != "windows" && info.Mode().Perm()&0o444 == 0) {
 		return knownHostsState{}, fmt.Errorf("known-hosts file is unavailable or unsafe")
 	}
 	file, err := os.Open(filePath)
@@ -198,7 +199,7 @@ func loadReleasePlan(project ProjectContext, releaseID string) (releasePlanRecor
 		return releasePlanRecord{}, err
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 4096 || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 4096 || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 		return releasePlanRecord{}, fmt.Errorf("local release plan is unavailable or unsafe")
 	}
 	data, err := os.ReadFile(path)

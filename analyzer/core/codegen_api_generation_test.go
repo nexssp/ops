@@ -241,11 +241,48 @@ func TestGenerateEndpointsFileEmitsTypedNDJSONStreamingMethod(t *testing.T) {
 		`"streaming":true`,
 		"streamChat: (req: Types.ChatRequestInput, options?: NDJSONStreamOptions<Types.ChatStreamEvent>): Promise<void>",
 		"Types.ChatRequestInputSchema.parse(req ?? {});",
-		"_streamFetcher<Types.ChatStreamEvent>({ method: 'POST', path: resolvePathOnly('/api/chat', req), body: req, ...(options ?? {}) });",
+		`_streamFetcher<Types.ChatStreamEvent>({ method: 'POST', path: resolvePathOnly("/api/chat", req), body: req, ...(options ?? {}) });`,
 	} {
 		if !strings.Contains(generated, want) {
 			t.Errorf("generated stream endpoint is missing %q:\n%s", want, generated)
 		}
+	}
+}
+
+func TestGenerateEndpointsFileEscapesRoutePathLiteralsAcrossTransports(t *testing.T) {
+	const routePath = "/api/it's/\"quoted"
+	report := &Report{Actions: []ActionContract{
+		{Name: "widgets.list", Scope: "public", Method: "GET", Path: routePath, ResTypeName: "string"},
+		{Name: "files.download", Scope: "public", Method: "GET", Path: routePath, ReqTypeName: "DownloadRequest", ResTypeName: "[]byte", BlobResponse: true},
+		{Name: "files.upload", Scope: "public", Method: "POST", Path: routePath, ReqTypeName: "UploadRequest", ResTypeName: "string", Multipart: true},
+		{Name: "chat.stream", Scope: "public", Method: "POST", Path: routePath, ReqTypeName: "ChatRequest", ResTypeName: "ChatEvent", Streaming: true},
+	}}
+
+	generated := string(generateEndpointsFile(report, map[string]StructDefinition{}, map[string]bool{}))
+	quotedPath := `"/api/it's/\"quoted"`
+	for _, want := range []string{
+		"path: " + quotedPath,
+		"resolvePath(" + quotedPath + ", req)",
+		"resolvePathOnly(" + quotedPath + ", req)",
+	} {
+		if !strings.Contains(generated, want) {
+			t.Errorf("generated endpoints are missing safely quoted route literal %q:\n%s", want, generated)
+		}
+	}
+	if strings.Contains(generated, `'/api/it's/`) {
+		t.Fatalf("generated endpoints contain an unsafe single-quoted route literal:\n%s", generated)
+	}
+}
+
+func TestEmitStreamStoreEscapesRoutePathLiteral(t *testing.T) {
+	const routePath = "/api/it's/\"quoted"
+	generated := string(emitStreamStore(
+		ActionContract{Name: "events.stream", Path: routePath, ResTypeName: "Event"},
+		&Report{Structs: map[string]StructDefinition{}},
+		map[string]bool{},
+	))
+	if !strings.Contains(generated, `url: "/api/it's/\"quoted",`) {
+		t.Fatalf("stream store URL is not safely quoted:\n%s", generated)
 	}
 }
 

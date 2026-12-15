@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -174,7 +175,7 @@ func appendTrustedHostKey(path, token string, key scannedHostKey) error {
 		return fmt.Errorf("create private known-hosts directory: %w", err)
 	}
 	dirInfo, err := os.Lstat(dir)
-	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || dirInfo.Mode().Perm()&0o077 != 0 {
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && dirInfo.Mode().Perm()&0o077 != 0) {
 		return fmt.Errorf("known-hosts parent must be a private non-symlink directory")
 	}
 	var existing []byte
