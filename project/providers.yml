@@ -106,7 +106,7 @@ providers:
         conditional_notes: Set together with STRIPE_SECRET_KEY when Stripe webhooks are enabled.
   paypal:
     name: PayPal
-    purpose: Configure PayPal API and webhook credentials.
+    purpose: Configure PayPal API credentials.
     docs_url: https://developer.paypal.com/docs/
     category: payments
     type: paypal
@@ -118,8 +118,6 @@ providers:
         type: string
         secret: true
         conditional_notes: Set together with PAYPAL_CLIENT_ID to enable PayPal.
-      - name: PAYPAL_WEBHOOK_ID
-        type: string
   ollama-cloud:
     name: Ollama Cloud
     purpose: Configure an API key and model for hosted Ollama inference.

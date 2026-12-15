@@ -54,8 +54,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		}
 	}
 
-	if len(normalized.OPS.Setup.Settings) != 51 {
-		t.Fatalf("generated setting count = %d, want 51", len(normalized.OPS.Setup.Settings))
+	if len(normalized.OPS.Setup.Settings) != 50 {
+		t.Fatalf("generated setting count = %d, want 50", len(normalized.OPS.Setup.Settings))
 	}
 	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
 	for _, setting := range normalized.OPS.Setup.Settings {
@@ -65,7 +65,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		"DATABASE_URL", "DB_MAX_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME",
 		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
 		"FACEBOOK_CLIENT_ID", "FACEBOOK_CLIENT_SECRET", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64",
-		"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_WEBHOOK_ID",
+		"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET",
 		"OLLAMA_CLOUD_API_KEY", "OLLAMA_CLOUD_MODEL", "OLLAMA_LOCAL_BASE_URL", "OLLAMA_LOCAL_MODEL",
 		"DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL",
 		"OPENAI_COMPATIBLE_1_BASE_URL", "OPENAI_COMPATIBLE_1_API_KEY", "OPENAI_COMPATIBLE_1_MODEL",
@@ -117,8 +117,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	if settings["OPENAI_COMPATIBLE_1_API_KEY"].Provider != "openai_compatible_1" || settings["OPENAI_COMPATIBLE_2_API_KEY"].Provider != "openai_compatible_2" {
 		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
 	}
-	if len(normalized.OPS.Deployment.Environment) != 51 {
-		t.Fatalf("runtime binding count = %d, want BASE_URL plus 50 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
+	if len(normalized.OPS.Deployment.Environment) != 50 {
+		t.Fatalf("runtime binding count = %d, want BASE_URL plus 49 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
 	}
 	for _, binding := range normalized.OPS.Deployment.Environment {
 		if binding.Name != binding.Setting {
