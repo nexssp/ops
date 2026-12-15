@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -98,8 +99,8 @@ func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 			}
 			switch refinement.Kind {
 			case "min", "max":
-				_, err := strconv.ParseFloat(refinement.Value, 64)
-				if err != nil {
+				number, ok := normalizeFiniteNumber(refinement.Value)
+				if !ok {
 					unknown = append(unknown, refinement.Kind)
 					continue
 				}
@@ -107,7 +108,7 @@ func mapFieldToZod(f FieldContract, tsStructs, raw map[string]StructDefinition, 
 				if refinement.Kind == "max" {
 					op = "<="
 				}
-				expr += fmt.Sprintf(".refine(v => typeof v === 'number' ? v %s %s : v.length %s %s%s)", op, refinement.Value, op, refinement.Value, messageOpt)
+				expr += fmt.Sprintf(".refine(v => typeof v === 'number' ? v %s %s : v.length %s %s%s)", op, number, op, number, messageOpt)
 			case "email":
 				expr += ".refine(v => z.email().safeParse(v).success" + messageOpt + ")"
 			case "regex":
@@ -355,25 +356,42 @@ func applyStringRule(base string, r validatorRule) (string, bool) {
 	case "mac":
 		return base + `.regex(/^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/)`, true
 	case "min", "gte":
-		return base + fmt.Sprintf(".min(%s)", r.Value), true
+		number, ok := normalizeFiniteNumber(r.Value)
+		if !ok {
+			return "", false
+		}
+		return base + fmt.Sprintf(".min(%s)", number), true
 	case "max", "lte":
-		return base + fmt.Sprintf(".max(%s)", r.Value), true
+		number, ok := normalizeFiniteNumber(r.Value)
+		if !ok {
+			return "", false
+		}
+		return base + fmt.Sprintf(".max(%s)", number), true
 	case "len", "eq":
-		return base + fmt.Sprintf(".length(%s)", r.Value), true
+		number, ok := normalizeArrayLength(r.Value)
+		if !ok {
+			return "", false
+		}
+		return base + fmt.Sprintf(".length(%s)", number), true
 	case "gt":
-		n, err := strconv.Atoi(r.Value)
-		if err != nil {
+		n, ok := parseNonNegativeInt(r.Value)
+		if !ok || n == int(^uint(0)>>1) {
 			return "", false
 		}
 		return base + fmt.Sprintf(".min(%d)", n+1), true
 	case "lt":
-		n, err := strconv.Atoi(r.Value)
-		if err != nil {
+		n, ok := parseNonNegativeInt(r.Value)
+		if !ok || n == 0 {
 			return "", false
 		}
 		return base + fmt.Sprintf(".max(%d)", n-1), true
 	case "ne":
-		return base + fmt.Sprintf(`.refine(v => v.length !== %s, { message: "length must not be %s" })`, r.Value, r.Value), true
+		number, ok := normalizeFiniteNumber(r.Value)
+		if !ok {
+			return "", false
+		}
+		message := strconv.Quote("length must not be " + number)
+		return base + fmt.Sprintf(".refine(v => v.length !== %s, { message: %s })", number, message), true
 	case "contains":
 		return base + fmt.Sprintf(`.includes(%q)`, r.Value), true
 	case "excludes":
@@ -398,49 +416,57 @@ func applyStringRule(base string, r validatorRule) (string, bool) {
 }
 
 func applyNumberRule(base string, r validatorRule) (string, bool) {
+	number, ok := normalizeFiniteNumber(r.Value)
+	if !ok && r.Name != "positive" && r.Name != "negative" {
+		return "", false
+	}
 	switch r.Name {
 	case "min", "gte":
-		return base + fmt.Sprintf(".gte(%s)", r.Value), true
+		return base + fmt.Sprintf(".gte(%s)", number), true
 	case "max", "lte":
-		return base + fmt.Sprintf(".lte(%s)", r.Value), true
+		return base + fmt.Sprintf(".lte(%s)", number), true
 	case "gt":
-		return base + fmt.Sprintf(".gt(%s)", r.Value), true
+		return base + fmt.Sprintf(".gt(%s)", number), true
 	case "lt":
-		return base + fmt.Sprintf(".lt(%s)", r.Value), true
+		return base + fmt.Sprintf(".lt(%s)", number), true
 	case "eq":
-		return base + fmt.Sprintf(".refine(v => v === %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === %s)", number), true
 	case "ne":
-		return base + fmt.Sprintf(".refine(v => v !== %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v !== %s)", number), true
 	case "positive":
 		return base + ".positive()", true
 	case "negative":
 		return base + ".negative()", true
 	case "multipleof":
-		return base + fmt.Sprintf(".multipleOf(%s)", r.Value), true
+		return base + fmt.Sprintf(".multipleOf(%s)", number), true
 	}
 	return "", false
 }
 
 func applyOptionalZeroNumberRule(base string, r validatorRule) (string, bool) {
+	number, ok := normalizeFiniteNumber(r.Value)
+	if !ok && r.Name != "positive" && r.Name != "negative" {
+		return "", false
+	}
 	switch r.Name {
 	case "min", "gte":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v >= %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v >= %s)", number), true
 	case "max", "lte":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v <= %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v <= %s)", number), true
 	case "gt":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v > %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v > %s)", number), true
 	case "lt":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v < %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v < %s)", number), true
 	case "eq":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v === %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v === %s)", number), true
 	case "ne":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v !== %s)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v !== %s)", number), true
 	case "positive":
 		return base + ".refine(v => v === 0 || v > 0)", true
 	case "negative":
 		return base + ".refine(v => v === 0 || v < 0)", true
 	case "multipleof":
-		return base + fmt.Sprintf(".refine(v => v === 0 || v %% %s === 0)", r.Value), true
+		return base + fmt.Sprintf(".refine(v => v === 0 || v %% %s === 0)", number), true
 	}
 	return "", false
 }
@@ -480,11 +506,26 @@ func buildArrayZod(elemType string, f FieldContract, tsStructs, raw map[string]S
 		case "required", "omitempty":
 			continue
 		case "min", "gte":
-			arr += fmt.Sprintf(".min(%s)", r.Value)
+			number, ok := normalizeArrayLength(r.Value)
+			if !ok {
+				unknown = append(unknown, r.Name)
+				continue
+			}
+			arr += fmt.Sprintf(".min(%s)", number)
 		case "max", "lte":
-			arr += fmt.Sprintf(".max(%s)", r.Value)
+			number, ok := normalizeArrayLength(r.Value)
+			if !ok {
+				unknown = append(unknown, r.Name)
+				continue
+			}
+			arr += fmt.Sprintf(".max(%s)", number)
 		case "len":
-			arr += fmt.Sprintf(".length(%s)", r.Value)
+			number, ok := normalizeArrayLength(r.Value)
+			if !ok {
+				unknown = append(unknown, r.Name)
+				continue
+			}
+			arr += fmt.Sprintf(".length(%s)", number)
 		case "unique":
 			arr += `.refine(v => new Set(v).size === v.length, { message: "must be unique" })`
 		default:
@@ -495,9 +536,27 @@ func buildArrayZod(elemType string, f FieldContract, tsStructs, raw map[string]S
 }
 
 func isNumericLiteral(s string) bool {
-	if s == "" {
-		return false
+	_, ok := normalizeFiniteNumber(s)
+	return ok
+}
+
+func normalizeFiniteNumber(value string) (string, bool) {
+	number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+		return "", false
 	}
-	_, err := strconv.ParseFloat(s, 64)
-	return err == nil
+	return strconv.FormatFloat(number, 'g', -1, 64), true
+}
+
+func normalizeArrayLength(value string) (string, bool) {
+	number, ok := parseNonNegativeInt(value)
+	if !ok {
+		return "", false
+	}
+	return strconv.Itoa(number), true
+}
+
+func parseNonNegativeInt(value string) (int, bool) {
+	number, err := strconv.Atoi(strings.TrimSpace(value))
+	return number, err == nil && number >= 0
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -36,14 +37,31 @@ func newDPAPIFileBackend(directory string, protect, unprotect func([]byte) ([]by
 
 func (backend *dpapiFileBackend) Get(service, user string) (string, error) {
 	path := backend.filePath(service, user)
-	ciphertext, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", errSecretNotFound
 	}
 	if err != nil {
+		return "", fmt.Errorf("inspect DPAPI secret file: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxDPAPIFileSize {
+		return "", errors.New("DPAPI secret file has an invalid size")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open DPAPI secret file: %w", err)
+	}
+	defer file.Close()
+	openedInfo, err := file.Stat()
+	if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) || openedInfo.Size() <= 0 || openedInfo.Size() > maxDPAPIFileSize {
+		return "", errors.New("DPAPI secret file changed while opening")
+	}
+	ciphertext, err := io.ReadAll(io.LimitReader(file, maxDPAPIFileSize+1))
+	if err != nil {
 		return "", fmt.Errorf("read DPAPI secret file: %w", err)
 	}
 	if len(ciphertext) == 0 || len(ciphertext) > maxDPAPIFileSize {
+		clear(ciphertext)
 		return "", errors.New("DPAPI secret file has an invalid size")
 	}
 	defer clear(ciphertext)

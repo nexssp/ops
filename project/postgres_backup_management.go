@@ -285,7 +285,11 @@ func (driver *VPSReleaseDriver) sshToWriter(ctx context.Context, sshConfig VPSSS
 	if err != nil {
 		return err
 	}
-	args = append(args, "-o", "UserKnownHostsFile="+known)
+	knownOption, err := openSSHConfigValue(known)
+	if err != nil {
+		return err
+	}
+	args = append(args, "-o", "UserKnownHostsFile="+knownOption)
 	host := sshConfig.Host
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"

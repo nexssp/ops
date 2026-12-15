@@ -212,6 +212,20 @@ func TestDeploymentTargetPathTemplatesAndHealthBaseURL(t *testing.T) {
 	}
 }
 
+func TestValidateHealthPathIsPathOnly(t *testing.T) {
+	manifest := deploymentTestManifest()
+	for _, healthPath := range []string{"/health/ready?full=1", "/health/ready#status"} {
+		manifest.OPS.Deployment.Health.Path = healthPath
+		if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "health.path") {
+			t.Errorf("Validate(health.path=%q) error = %v, want path-only validation error", healthPath, err)
+		}
+	}
+	manifest.OPS.Deployment.Health.Path = "/health/ready%3Ffull=1"
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with encoded path delimiter error = %v, want valid path", err)
+	}
+}
+
 func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 	projectDir := t.TempDir()
 	outputPath := filepath.Join(projectDir, "build-env.txt")
@@ -514,6 +528,23 @@ func TestPackageArtifactRejectsOversizedFilesBeforeReadingThem(t *testing.T) {
 	}
 }
 
+func TestPackageArtifactRejectsControlCharactersInEntryPaths(t *testing.T) {
+	projectDir := t.TempDir()
+	artifactDir := filepath.Join(projectDir, "dist")
+	if err := os.Mkdir(artifactDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(artifactDir, "line\nbreak"), []byte("content"), 0o600); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("platform does not permit control characters in filenames: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if _, err := packageArtifact(projectDir, ArtifactSpec{Path: "dist"}); err == nil {
+		t.Fatal("packageArtifact() error = nil, want control-character filename rejection")
+	}
+}
+
 func TestRemoteEnvironmentEncodingDoesNotPutSecretsInRemoteArguments(t *testing.T) {
 	secret := "collector-secret-value"
 	encoded, err := encodeRemoteEnvironment(map[string]string{"OTEL_HEADERS": secret}, []byte("trailing-payload\n"))
@@ -631,6 +662,43 @@ func TestReadinessResolvesRemoteBasePathDefault(t *testing.T) {
 		}
 	}
 	t.Fatal("Readiness() omitted DATA_DIR check")
+}
+
+func TestReadinessRequiresEnvironmentFileForTrackedRuntimeValues(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Environment = nil
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "none"}
+	manifest.OPS.Deployment.EnvironmentValues = map[string]string{"APP_MODE": "production"}
+	profiles := testTargetProfiles()
+	profile := profiles.Profiles["production"]
+	binding := profile.Projects[manifest.Project.Name]
+	binding.EnvironmentFile = ""
+	profile.Projects[manifest.Project.Name] = binding
+	profile.OpenObserve = nil
+	profiles.Profiles["production"] = profile
+
+	profilesDir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(profilesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profilesPath := filepath.Join(profilesDir, "targets.yml")
+	if err := SaveTargetProfiles(profilesPath, profiles); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	checks, err := (SharedVPSAdapter{ProfilesPath: profilesPath}).Readiness(context.Background(), ProjectContext{Manifest: manifest}, newMemorySecretStore())
+	if err != nil {
+		t.Fatalf("Readiness() error = %v", err)
+	}
+	for _, check := range checks {
+		if check.ID == "runtime_environment" {
+			if check.Status != CheckMissing || !check.Required {
+				t.Fatalf("runtime_environment readiness = %+v, want required missing check", check)
+			}
+			return
+		}
+	}
+	t.Fatal("Readiness() omitted required runtime_environment check")
 }
 
 func TestRuntimeValuesConfigureNexssOTLPAndStandardOpenTelemetry(t *testing.T) {

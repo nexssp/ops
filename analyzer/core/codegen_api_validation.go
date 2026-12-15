@@ -13,7 +13,6 @@ func ValidatePublicAPI(report *Report) []Diagnostic {
 	apiReport := reportWithRoutedActions(report)
 	colliding, tsStructs := analyzeCollisions(apiReport.Structs)
 	var diagnostics []Diagnostic
-	methodOwners := make(map[string]string)
 	add := func(action, message, file string) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
@@ -22,9 +21,20 @@ func ValidatePublicAPI(report *Report) []Diagnostic {
 			File:     file,
 		})
 	}
+	for _, typeName := range collidingEnumTypeNames(apiReport.Enums) {
+		add(typeName, "enum type name is shared by multiple Go packages and cannot be emitted unambiguously in the TypeScript SDK", "")
+	}
+	methodOwners := make(map[string]string)
 
 	for _, action := range apiReport.Actions {
-		if action.Scope != "public" || action.Path == "" {
+		if action.Scope != "public" {
+			continue
+		}
+		if hasMultipleHTTPRouteBindings(action.Transports) {
+			add(action.Name, "declares multiple distinct HTTP routes, but the SDK supports one route per action", action.SourceFile)
+			continue
+		}
+		if action.Path == "" {
 			continue
 		}
 		methodName := SDKMethodName(action)

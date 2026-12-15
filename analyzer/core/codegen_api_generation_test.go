@@ -286,6 +286,23 @@ func TestEmitStreamStoreEscapesRoutePathLiteral(t *testing.T) {
 	}
 }
 
+func TestGenerateClientFileSupportsCatchAllPathParameters(t *testing.T) {
+	generated := string(generateClientFile())
+	for _, want := range []string{
+		`const wildcardPlaceholder = "{" + key + "...}";`,
+		`rawValue.split("/").map(encodeURIComponent).join("/")`,
+		`resolvePathParameter(resolved, key, val, encode)`,
+		`function resolvePathOnlyWithEncoding(pattern: string, params: unknown, encode: boolean): string`,
+	} {
+		if !strings.Contains(generated, want) {
+			t.Errorf("generated client is missing catch-all path support %q", want)
+		}
+	}
+	if got := strings.Count(generated, `resolvePathParameter(resolved, key, val, encode)`); got != 2 {
+		t.Errorf("catch-all resolver is used %d times, want query and body resolver use", got)
+	}
+}
+
 func TestGenerateTypeScriptAPIMapsDurationScalarToNumber(t *testing.T) {
 	report := &Report{Actions: []ActionContract{{
 		Name: "timers.create", Scope: "public", Method: "POST", Path: "/api/timers",

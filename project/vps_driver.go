@@ -472,6 +472,9 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 			return nil
 		}
 		relative = filepath.ToSlash(relative)
+		if hasControlCharacters(relative) {
+			return fmt.Errorf("artifact entry path contains control characters")
+		}
 		entries++
 		if entries > maxDeploymentArtifactFiles {
 			return fmt.Errorf("artifact contains too many entries")
@@ -679,7 +682,11 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	if err != nil {
 		return nil, err
 	}
-	arguments = append(arguments, "-o", "UserKnownHostsFile="+knownHostsFile)
+	knownHostsOption, err := openSSHConfigValue(knownHostsFile)
+	if err != nil {
+		return nil, err
+	}
+	arguments = append(arguments, "-o", "UserKnownHostsFile="+knownHostsOption)
 	host := sshConfig.Host
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"

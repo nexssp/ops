@@ -61,6 +61,14 @@ func GenerateTypeScriptAPICompatibilityFacade(indexImportPath, endpointsImportPa
 
 func generateTypeScriptSDK(report *Report, includeExposed bool) []GeneratedFile {
 	apiReport := reportWithRoutedActions(report)
+	if apiReport == nil || len(collidingEnumTypeNames(apiReport.Enums)) > 0 {
+		return nil
+	}
+	for _, action := range apiReport.Actions {
+		if action.Scope == "public" && hasMultipleHTTPRouteBindings(action.Transports) {
+			return nil
+		}
+	}
 	collidingNames, tsStructs := analyzeCollisions(apiReport.Structs)
 	reachable := computeReachableStructs(apiReport, tsStructs, collidingNames, includeExposed)
 	storeCollisions, _ := analyzeCollisions(report.Structs)

@@ -105,6 +105,14 @@ func effectiveKnownHostsPath(config VPSSSHConfig) (string, error) {
 	return filepath.Clean(absPath), nil
 }
 
+func openSSHConfigValue(value string) (string, error) {
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return "", fmt.Errorf("known-hosts path contains a line break or NUL byte")
+	}
+	escaped := strings.NewReplacer("\\", "\\\\", `"`, `\"`).Replace(value)
+	return `"` + escaped + `"`, nil
+}
+
 func readKnownHostsState(config VPSSSHConfig) (knownHostsState, error) {
 	filePath, err := effectiveKnownHostsPath(config)
 	if err != nil {

@@ -257,8 +257,10 @@ export function setStreamFetcher(fn: NDJSONStreamFetcher) { _streamFetcher = fn;
  *
  * Replaces any {placeholder} in the pattern with the matching field from
  * params, then appends every remaining non-empty field as a query-string
- * parameter. Use this only when the request carries no body.
- */
+ * parameter. {name...} catch-all parameters preserve slash separators and
+ * encode each captured path segment independently. Use this only when the
+ * request carries no body.
+*/
 export function resolvePath(pattern: string, params?: unknown): string { return resolvePathWithEncoding(pattern, params, true); }
 export function resolvePathUnencoded(pattern: string, params?: unknown): string { return resolvePathWithEncoding(pattern, params, false); }
 function resolvePathWithEncoding(pattern: string, params: unknown, encode: boolean): string {
@@ -268,9 +270,9 @@ function resolvePathWithEncoding(pattern: string, params: unknown, encode: boole
   const pathKeys = new Set<string>();
 
   for (const [key, val] of Object.entries(params as Record<string, unknown>)) {
-    const placeholder = "{" + key + "}";
-    if (resolved.includes(placeholder)) {
-      resolved = resolved.replaceAll(placeholder, encode ? encodeURIComponent(String(val)) : String(val));
+    const replacement = resolvePathParameter(resolved, key, val, encode);
+    if (replacement !== undefined) {
+      resolved = replacement;
       pathKeys.add(key);
     }
   }
@@ -281,6 +283,19 @@ function resolvePathWithEncoding(pattern: string, params: unknown, encode: boole
   }
   const qs = query.toString();
   return qs ? resolved + "?" + qs : resolved;
+}
+
+function resolvePathParameter(pattern: string, key: string, value: unknown, encode: boolean): string | undefined {
+  const wildcardPlaceholder = "{" + key + "...}";
+  if (pattern.includes(wildcardPlaceholder)) {
+    const rawValue = String(value);
+    const pathValue = encode ? rawValue.split("/").map(encodeURIComponent).join("/") : rawValue;
+    return pattern.replaceAll(wildcardPlaceholder, pathValue);
+  }
+  const placeholder = "{" + key + "}";
+  if (!pattern.includes(placeholder)) return undefined;
+  const pathValue = encode ? encodeURIComponent(String(value)) : String(value);
+  return pattern.replaceAll(placeholder, pathValue);
 }
 
 /**
@@ -296,9 +311,9 @@ function resolvePathOnlyWithEncoding(pattern: string, params: unknown, encode: b
   if (!params || typeof params !== "object") return pattern;
   let resolved = pattern;
   for (const [key, val] of Object.entries(params as Record<string, unknown>)) {
-    const placeholder = "{" + key + "}";
-    if (resolved.includes(placeholder)) {
-      resolved = resolved.replaceAll(placeholder, encode ? encodeURIComponent(String(val)) : String(val));
+    const replacement = resolvePathParameter(resolved, key, val, encode);
+    if (replacement !== undefined) {
+      resolved = replacement;
     }
   }
   return resolved;

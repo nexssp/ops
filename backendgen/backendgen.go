@@ -55,9 +55,20 @@ func Generate(routes []analyzer.FlowHTTPRoute, config Config) ([]byte, error) {
 // does not invent paths or action implementations.
 func GenerateFromActions(actions []analyzer.ActionContract, flowRoutes []analyzer.FlowHTTPRoute, config Config) ([]byte, error) {
 	routes := make([]generatedRoute, 0, len(actions)+len(flowRoutes))
+	excludedActions := make(map[string]struct{}, len(config.ExcludeActions))
+	for _, name := range config.ExcludeActions {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			excludedActions[name] = struct{}{}
+		}
+	}
 	for _, action := range actions {
 		if action.RouteSource == "nflow" {
 			continue
+		}
+		_, excluded := excludedActions[strings.TrimSpace(action.Name)]
+		if !excluded && hasMultipleHTTPRouteTransports(action.Transports) {
+			return nil, fmt.Errorf("action %q declares multiple distinct HTTP routes; backend generation supports one route per action", action.Name)
 		}
 		if action.Method == "" && action.Path == "" {
 			continue
@@ -83,6 +94,18 @@ func GenerateFromActions(actions []analyzer.ActionContract, flowRoutes []analyze
 		})
 	}
 	return generate(routes, config)
+}
+
+func hasMultipleHTTPRouteTransports(bindings []analyzer.TransportBinding) bool {
+	routes := make(map[string]struct{})
+	for _, binding := range bindings {
+		switch binding.Kind {
+		case "http", "sse", "raw":
+			key := binding.Kind + "\x00" + binding.Method + "\x00" + binding.Path
+			routes[key] = struct{}{}
+		}
+	}
+	return len(routes) > 1
 }
 
 // generate returns the shared runtime bootstrap for an analyzed action route

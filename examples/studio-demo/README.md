@@ -41,6 +41,10 @@ APP_ENV=development NEXSS_STUDIO_ALLOW_IDENTITY_OVERRIDE=true go run ./examples/
 
 The override is ignored unless `APP_ENV` is `dev`, `development`, or `test` **and** `NEXSS_STUDIO_ALLOW_IDENTITY_OVERRIDE=true`. Do not enable it in a production deployment.
 
+## Hosting security
+
+The Studio handler does not provide authentication, CSRF protection, or per-user history isolation. The demo is intended for trusted localhost use; before exposing it on a non-loopback interface, the host application must supply and enforce those controls for the UI and all `/studio/api/*` endpoints.
+
 ## Refreshing the generated backend
 
 `backend_server_gen.go` is checked in so the demo can be started with `go run`. If you edit a Go action binding or the NFlow route, regenerate the analyzed route table:

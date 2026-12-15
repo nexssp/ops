@@ -3,6 +3,8 @@ package analyzer
 import (
 	"strings"
 	"testing"
+
+	"github.com/nexssp/ops/analyzer/core"
 )
 
 func TestApplyAPISurfaceManifestProjectsRoutesAndPreservesMetadata(t *testing.T) {
@@ -84,11 +86,11 @@ func TestApplyAPISurfaceManifestProjectsRoutesAndPreservesMetadata(t *testing.T)
 		t.Fatalf("generated endpoints have no api object:\n%s", endpoints)
 	}
 	if !strings.Contains(apiMethods[1], "downloadReport: (req: { id: string | number }): Promise<Blob>") ||
-		!strings.Contains(apiMethods[1], "_fetcherBlob({ method: 'GET', path: resolvePath('/api/reports/{id}/pdf', req) })") {
+		!strings.Contains(apiMethods[1], "_fetcherBlob({ method: 'GET', path: resolvePath(\"/api/reports/{id}/pdf\", req) })") {
 		t.Errorf("raw blob action did not become a typed, path-aware SDK method:\n%s", apiMethods[1])
 	}
 	if !strings.Contains(apiMethods[1], "streamReport: (req: { id: string | number }, options?: NDJSONStreamOptions<string>): Promise<void>") ||
-		!strings.Contains(apiMethods[1], "_streamFetcher<string>({ method: 'GET', path: resolvePath('/api/reports/{id}/stream', req), ...(options ?? {}) })") {
+		!strings.Contains(apiMethods[1], "_streamFetcher<string>({ method: 'GET', path: resolvePath(\"/api/reports/{id}/stream\", req), ...(options ?? {}) })") {
 		t.Errorf("streaming manifest action did not become a typed NDJSON SDK method:\n%s", apiMethods[1])
 	}
 	if strings.Contains(apiMethods[1], "adminBackup") || strings.Contains(apiMethods[1], "metricsSystem") {
@@ -129,5 +131,26 @@ func TestApplyAPISurfaceManifestRejectsDuplicateRoutesAndMethodNamesAtomically(t
 				t.Fatalf("failed manifest changed the report: %#v", report)
 			}
 		})
+	}
+}
+
+func TestValidateZodManifestRefinementsUsesJavaScriptRegexSyntax(t *testing.T) {
+	valid := core.FieldContract{Key: "pattern", Zod: &core.ZodFieldConfig{Refinements: []core.ZodRefinement{{Kind: "regex", Value: `(?<=foo)bar`}}}}
+	if err := validateZodFieldConfig("Payload", valid); err != nil {
+		t.Fatalf("valid JavaScript lookbehind was rejected: %v", err)
+	}
+
+	invalid := core.FieldContract{Key: "pattern", Zod: &core.ZodFieldConfig{Refinements: []core.ZodRefinement{{Kind: "regex", Value: `[`}}}}
+	if err := validateZodFieldConfig("Payload", invalid); err == nil || !strings.Contains(err.Error(), "invalid JavaScript regex") {
+		t.Fatalf("malformed JavaScript regex error = %v, want validation failure", err)
+	}
+}
+
+func TestValidateZodManifestRejectsNonFiniteNumericRefinements(t *testing.T) {
+	for _, value := range []string{"NaN", "Inf", "-Inf", "1e309"} {
+		field := core.FieldContract{Key: "amount", Zod: &core.ZodFieldConfig{Refinements: []core.ZodRefinement{{Kind: "min", Value: value}}}}
+		if err := validateZodFieldConfig("Payload", field); err == nil || !strings.Contains(err.Error(), "invalid min refinement") {
+			t.Errorf("validateZodFieldConfig(%q) error = %v, want finite-number validation failure", value, err)
+		}
 	}
 }

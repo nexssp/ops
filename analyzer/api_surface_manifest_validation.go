@@ -2,8 +2,11 @@ package analyzer
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+
+	"github.com/dlclark/regexp2/v2"
 
 	"github.com/nexssp/ops/analyzer/core"
 )
@@ -107,13 +110,17 @@ func validateZodFieldConfig(typeName string, field core.FieldContract) error {
 	for _, refinement := range field.Zod.Refinements {
 		switch refinement.Kind {
 		case "min", "max":
-			if _, err := strconv.ParseFloat(refinement.Value, 64); err != nil || strings.TrimSpace(refinement.Value) != refinement.Value {
+			value, err := strconv.ParseFloat(refinement.Value, 64)
+			if err != nil || strings.TrimSpace(refinement.Value) != refinement.Value || math.IsNaN(value) || math.IsInf(value, 0) {
 				return fmt.Errorf("apply API surface manifest: type %q field %q has invalid %s refinement value %q", typeName, field.Key, refinement.Kind, refinement.Value)
 			}
 		case "email":
 		case "regex":
 			if refinement.Value == "" {
 				return fmt.Errorf("apply API surface manifest: type %q field %q has an empty regex refinement", typeName, field.Key)
+			}
+			if _, err := regexp2.Compile(refinement.Value, regexp2.ECMAScript); err != nil {
+				return fmt.Errorf("apply API surface manifest: type %q field %q has an invalid JavaScript regex refinement: %w", typeName, field.Key, err)
 			}
 		default:
 			return fmt.Errorf("apply API surface manifest: type %q field %q has unsupported Zod refinement %q", typeName, field.Key, refinement.Kind)

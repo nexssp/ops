@@ -3,7 +3,6 @@ package core
 import (
 	"go/ast"
 	"strconv"
-	"time"
 )
 
 func (a *Analyzer) extractActions(f *ast.File) {
@@ -84,8 +83,7 @@ func (a *Analyzer) inspectPipeline(rootCall *ast.CallExpr, filePath string, pkgI
 			contract.Idempotent = true
 		case "Timeout":
 			if len(args) > 0 {
-				tStr := exprToString(args[0])
-				if d, err := time.ParseDuration(cleanLiteral(tStr)); err == nil {
+				if d, ok := parseDurationExpr(args[0]); ok {
 					contract.Timeout = d
 				}
 			}
@@ -204,4 +202,16 @@ func hasHTTPLikeBinding(bindings []TransportBinding) bool {
 		}
 	}
 	return false
+}
+
+func hasMultipleHTTPRouteBindings(bindings []TransportBinding) bool {
+	routes := make(map[string]struct{})
+	for _, binding := range bindings {
+		switch binding.Kind {
+		case "http", "sse", "raw":
+			key := binding.Kind + "\x00" + binding.Method + "\x00" + binding.Path
+			routes[key] = struct{}{}
+		}
+	}
+	return len(routes) > 1
 }

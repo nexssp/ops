@@ -3,6 +3,7 @@ module github.com/nexssp/ops
 go 1.27.5
 
 require (
+	github.com/dlclark/regexp2/v2 v2.14.0
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nexssp/flow v0.126.1
 	github.com/nexssp/kernel v1.1.1

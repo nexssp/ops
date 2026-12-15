@@ -135,7 +135,7 @@ func Register() action.AnyAction {
 	for _, want := range []string{
 		"sampleCreate:",
 		"sampleDownload: (req: { id: string | number }): Promise<Blob>",
-		"_fetcherBlob({ method: 'GET', path: resolvePath('/api/sample/{id}/download', req) })",
+		"_fetcherBlob({ method: 'GET', path: resolvePath(\"/api/sample/{id}/download\", req) })",
 	} {
 		if !strings.Contains(string(endpoints), want) {
 			t.Fatalf("generated SDK omitted raw-blob compatibility contract %q:\n%s", want, endpoints)

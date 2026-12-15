@@ -91,6 +91,38 @@ func TestDPAPIFileBackendRejectsTamperedCiphertextAndNamespaceSwap(t *testing.T)
 	}
 }
 
+func TestDPAPIFileBackendRejectsOversizedFileBeforeDecryption(t *testing.T) {
+	directory := t.TempDir()
+	decryptionCalled := false
+	backend, err := newDPAPIFileBackend(directory,
+		func([]byte) ([]byte, error) { return nil, nil },
+		func([]byte) ([]byte, error) {
+			decryptionCalled = true
+			return nil, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(backend.filePath("service", "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxDPAPIFileSize + 1); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Get("service", "key"); err == nil {
+		t.Fatal("Get() error = nil, want oversized file rejected")
+	}
+	if decryptionCalled {
+		t.Fatal("Get() called unprotect for an oversized file")
+	}
+}
+
 func TestDPAPIFileBackendEmptyValueAndDeleteSemantics(t *testing.T) {
 	backend := newTestDPAPIFileBackend(t, t.TempDir())
 	if err := backend.Set("service", "EMPTY_VALUE", ""); err != nil {

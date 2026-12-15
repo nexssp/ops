@@ -141,6 +141,8 @@ func (s *Service) WorkbenchAPIActions() []action.AnyAction {
 
 // Handler mounts the Studio UI and API action bindings on a standard HTTP handler.
 // It can be attached to an application mux without exposing unrelated actions.
+// It provides no authentication, CSRF protection, or per-user history isolation;
+// the host must supply those controls before exposing it beyond trusted localhost.
 func (s *Service) Handler() http.Handler {
 	transport := thttp.New("")
 	transport.Mount(s.Actions())

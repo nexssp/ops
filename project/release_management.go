@@ -240,7 +240,8 @@ func (driver *VPSReleaseDriver) CleanupReleases(ctx context.Context, sshConfig V
 		"if [ -L \"$releases\" ] || { [ -e \"$releases\" ] && [ ! -d \"$releases\" ]; }; then exit 2; fi; " +
 		"if [ -e \"$current_path\" ] && [ ! -L \"$current_path\" ]; then exit 2; fi; " +
 		"if [ -e \"$previous_path\" ] && [ ! -L \"$previous_path\" ]; then exit 2; fi; " +
-		`inventory_file=$(mktemp); sorted_file=$inventory_file.sorted; protected_file=$inventory_file.protected; trap 'rm -f -- "$inventory_file" "$sorted_file" "$protected_file"' EXIT
+		`inventory_file=$(mktemp); sorted_file=$inventory_file.sorted; protected_file=$inventory_file.protected; candidates_file=$(mktemp); trap 'rm -f -- "$inventory_file" "$sorted_file" "$protected_file" "$candidates_file"' EXIT
+cat > "$candidates_file"
 refresh_protected() {
   : > "$inventory_file"
   if [ -d "$releases" ]; then
@@ -268,7 +269,6 @@ check_candidate() {
   [ -d "$target" ] && [ ! -L "$target" ] || exit 2
 }
 `
-	paths := make([]string, 0, len(releaseIDs))
 	seen := make(map[string]struct{}, len(releaseIDs))
 	for _, id := range releaseIDs {
 		if !safeReleaseIDPattern.MatchString(id) {
@@ -278,12 +278,23 @@ check_candidate() {
 			return fmt.Errorf("release cleanup contains a duplicate release ID")
 		}
 		seen[id] = struct{}{}
-		releasePath := path.Join(releasesDir, id)
-		paths = append(paths, releasePath)
-		program += "check_candidate " + shellQuote(id) + "; "
 	}
-	for index, releasePath := range paths {
-		program += "check_candidate " + shellQuote(releaseIDs[index]) + "; target=" + shellQuote(releasePath) + "; rm -rf -- \"$target\"; "
-	}
-	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
+	program += `validate_candidate_id() {
+  case "$candidate_id" in *[!A-Za-z0-9_-]*|'') exit 2 ;; esac
+  case "${#candidate_id}" in 25|40|64) ;; *) exit 2 ;; esac
+}
+while IFS= read -r candidate_id; do
+  validate_candidate_id
+  check_candidate "$candidate_id"
+done < "$candidates_file"
+while IFS= read -r candidate_id; do
+  validate_candidate_id
+  check_candidate "$candidate_id"
+  target="$releases/$candidate_id"
+  rm -rf -- "$target"
+done < "$candidates_file"
+`
+	payload := []byte(strings.Join(releaseIDs, "\n") + "\n")
+	defer clear(payload)
+	return driver.runRemoteScript(ctx, sshConfig, program, nil, payload)
 }

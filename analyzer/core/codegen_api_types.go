@@ -246,6 +246,39 @@ func stringEnumTypeNames(enums map[string]EnumDefinition) map[string]bool {
 	return types
 }
 
+func collidingEnumTypeNames(enums map[string]EnumDefinition) []string {
+	qualifiedByName := make(map[string]map[string]struct{})
+	for _, enum := range enums {
+		if enum.TypeName == "" || len(enum.Values) == 0 {
+			continue
+		}
+		qualified := enum.Qualified
+		if qualified == "" {
+			pkg := enum.Package
+			if pkg == "" {
+				pkg = enum.Domain
+			}
+			qualified = enum.TypeName
+			if pkg != "" {
+				qualified = pkg + "." + enum.TypeName
+			}
+		}
+		if qualifiedByName[enum.TypeName] == nil {
+			qualifiedByName[enum.TypeName] = make(map[string]struct{})
+		}
+		qualifiedByName[enum.TypeName][qualified] = struct{}{}
+	}
+
+	var names []string
+	for name, qualified := range qualifiedByName {
+		if len(qualified) > 1 {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // emitEnums writes every extracted enum as a TS const+type pair. Enums that
 // share a name with a generated struct are skipped to avoid duplicate
 // identifiers in the emitted file; the struct's field types would be plain

@@ -119,6 +119,7 @@ type BuildEnvironmentBinding struct {
 }
 
 // HealthCheckSpec chooses an explicit liveness or readiness HTTP endpoint.
+// Path is an absolute URL path only; query strings and fragments are not supported.
 type HealthCheckSpec struct {
 	Kind           string `yaml:"kind" json:"kind"` // liveness or readiness
 	Path           string `yaml:"path" json:"path"`
@@ -434,7 +435,7 @@ func ValidateDeployment(manifest Manifest) error {
 	if deployment.Health.RunFrom != "" && deployment.Health.RunFrom != "controller" && deployment.Health.RunFrom != "target" {
 		return fmt.Errorf("ops.deployment.health.run_from must be controller or target")
 	}
-	if !strings.HasPrefix(deployment.Health.Path, "/") || strings.Contains(deployment.Health.Path, "..") || hasControlCharacters(deployment.Health.Path) {
+	if !strings.HasPrefix(deployment.Health.Path, "/") || strings.Contains(deployment.Health.Path, "..") || strings.ContainsAny(deployment.Health.Path, "?#") || hasControlCharacters(deployment.Health.Path) {
 		return fmt.Errorf("ops.deployment.health.path must be a safe absolute URL path")
 	}
 	if deployment.Health.TimeoutSeconds < 1 || deployment.Health.TimeoutSeconds > 300 {

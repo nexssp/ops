@@ -356,7 +356,7 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 	if profileErr == nil && deployment.Runtime.PublicDirectory != "" && binding.PublicRoot == "" {
 		checks = append(checks, Check{ID: "public_root", Status: CheckMissing, Message: "configure the external public-root path in the private target profile", Required: true})
 	}
-	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Runtime.EnvironmentFileLink != ""
+	needsEnvironmentFile := len(deployment.Environment) > 0 || len(deployment.EnvironmentValues) > 0 || deployment.RedisACL != nil || deployment.Runtime.EnvironmentFileLink != ""
 	if profileErr == nil && profile.OpenObserve != nil && profile.OpenObserve.Endpoint != "" {
 		needsEnvironmentFile = true
 	}
