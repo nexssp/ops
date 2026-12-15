@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -355,10 +356,11 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	}
 	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
 	if err != nil {
+		readErr := fmt.Errorf("inspect current code release pointer over strict-host SSH: %w", err)
 		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
+			return errors.Join(readErr, fmt.Errorf("clean up unactivated release: %w", cleanupErr))
 		}
-		return fmt.Errorf("inspect current code release")
+		return readErr
 	}
 	if oldCurrent != "" && !pathWithinReleaseRoot(binding.Root, oldCurrent) {
 		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {

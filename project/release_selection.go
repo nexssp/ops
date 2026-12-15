@@ -67,11 +67,11 @@ if [ -d "$incoming" ]; then
     size=$(wc -c < "$archive" | tr -d '[:space:]'); staged=$(stat -c %Y -- "$archive")
     case "$size:$staged" in *[!0-9:]*) continue ;; esac
     printf '%s\t%s\t%s\t%s\n' "$id" "$staged" "$size" "$expected"
-  done
-fi`
+	  done
+	fi`
 	output, err := driver.ssh(ctx, sshConfig, program, nil, nil, true)
 	if err != nil {
-		return nil, fmt.Errorf("read remote staged release inventory")
+		return nil, fmt.Errorf("read remote staged release inventory over strict-host SSH (check target reachability, host-key trust, and incoming-directory access): %w", err)
 	}
 	records, err := ParseStagedReleaseInventory(string(output))
 	if err != nil {
@@ -172,13 +172,13 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		}
 	}
 	if current, err := driver.readlink(ctx, profile.SSH, currentPath); err != nil {
-		return fmt.Errorf("inspect current code release")
+		return fmt.Errorf("inspect current code release pointer over strict-host SSH: %w", err)
 	} else if current != "" && !pathWithinReleaseRoot(root, current) {
 		return fmt.Errorf("current release pointer is outside the configured releases directory")
 	}
 	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
 	if err != nil {
-		return fmt.Errorf("inspect current code release")
+		return fmt.Errorf("inspect current code release pointer over strict-host SSH: %w", err)
 	}
 	if hasConfiguredBackup(deployment) {
 		backupID, err := driver.newReleaseID()

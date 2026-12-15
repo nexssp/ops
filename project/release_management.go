@@ -168,15 +168,15 @@ func (driver *VPSReleaseDriver) ListReleases(ctx context.Context, sshConfig VPSS
 		"printf '%s\\t%s\\n' \"$id\" \"$modified\"; done; fi"
 	output, err := driver.ssh(ctx, sshConfig, program, nil, nil, true)
 	if err != nil {
-		return nil, fmt.Errorf("read remote release inventory")
+		return nil, fmt.Errorf("read remote release inventory over strict-host SSH (check target reachability, host-key trust, and release-directory access): %w", err)
 	}
 	current, err := driver.readlink(ctx, sshConfig, path.Join(root, "current"))
 	if err != nil {
-		return nil, fmt.Errorf("inspect current release pointer")
+		return nil, fmt.Errorf("inspect current release pointer over strict-host SSH: %w", err)
 	}
 	previous, err := driver.readlink(ctx, sshConfig, path.Join(root, "previous"))
 	if err != nil {
-		return nil, fmt.Errorf("inspect previous release pointer")
+		return nil, fmt.Errorf("inspect previous release pointer over strict-host SSH: %w", err)
 	}
 	currentID, err := releasePointerID(root, current)
 	if err != nil {

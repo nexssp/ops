@@ -127,7 +127,7 @@ func (driver *VPSReleaseDriver) ListPostgresBackups(ctx context.Context, sshConf
 	program := postgresBackupInventoryScript(root)
 	out, err := driver.ssh(ctx, sshConfig, program, nil, nil, true)
 	if err != nil {
-		return nil, fmt.Errorf("read or verify remote PostgreSQL backup inventory")
+		return nil, fmt.Errorf("read or verify remote PostgreSQL backup inventory over strict-host SSH (check target reachability, host-key trust, and backup-root access): %w", err)
 	}
 	if len(out) > maxPostgresBackupInventoryBytes {
 		return nil, fmt.Errorf("remote backup inventory exceeds limit")
@@ -232,7 +232,7 @@ func (driver *VPSReleaseDriver) DownloadPostgresBackup(ctx context.Context, sshC
 	writer := io.MultiWriter(dump, hash)
 	if err = driver.sshToWriter(ctx, sshConfig, program, writer, maxPostgresBackupBytes); err != nil {
 		dump.Close()
-		return "", fmt.Errorf("stream PostgreSQL backup download")
+		return "", fmt.Errorf("stream PostgreSQL backup download over strict-host SSH: %w", err)
 	}
 	info, err = dump.Stat()
 	if err != nil || info.Size() != selected.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), selected.SHA256) {
@@ -277,7 +277,8 @@ func (driver *VPSReleaseDriver) sshToWriter(ctx context.Context, sshConfig VPSSS
 	if sshPath == "" {
 		sshPath = "ssh"
 	}
-	args := []string{"-T", "-p", strconv.Itoa(sshConfig.Port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=none", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"}
+	identityFileState := inspectSSHIdentityFile(sshConfig.IdentityFile)
+	args := []string{"-v", "-T", "-p", strconv.Itoa(sshConfig.Port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=none", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"}
 	if sshConfig.IdentityFile != "" {
 		args = append(args, "-i", sshConfig.IdentityFile, "-o", "IdentitiesOnly=yes")
 	}
@@ -303,14 +304,17 @@ func (driver *VPSReleaseDriver) sshToWriter(ctx context.Context, sshConfig VPSSS
 	defer cancel()
 	cmd := exec.CommandContext(commandCtx, sshPath, args...)
 	cmd.Stdin = strings.NewReader("\n")
-	cmd.Stderr = io.Discard
+	var stderr sshDiagnosticBuffer
+	stderr.limit = maxSSHDiagnosticBytes
+	defer clear(stderr.data)
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return &safeSSHCommandError{message: "strict-host SSH command failed before a remote exit status was available", cause: err}
 	}
 	limited := &io.LimitedReader{R: stdout, N: limit + 1}
 	if err = cmd.Start(); err != nil {
-		return err
+		return &safeSSHCommandError{message: "strict-host SSH command failed before a remote exit status was available", cause: err}
 	}
 	n, copyErr := io.Copy(destination, limited)
 	if copyErr != nil || n > limit {
@@ -321,13 +325,13 @@ func (driver *VPSReleaseDriver) sshToWriter(ctx context.Context, sshConfig VPSSS
 		return commandCtx.Err()
 	}
 	if copyErr != nil {
-		return copyErr
+		return &safeSSHCommandError{message: "failed to stream remote backup data into the private local destination", cause: copyErr}
 	}
 	if n > limit {
 		return fmt.Errorf("remote backup exceeds download size limit")
 	}
 	if waitErr != nil {
-		return waitErr
+		return classifySSHCommandFailure(waitErr, stderr.data, stderr.truncated, identityFileState)
 	}
 	return nil
 }

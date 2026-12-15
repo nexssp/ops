@@ -300,11 +300,11 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	previousPath := path.Join(root, "previous")
 	current, err := driver.readlink(ctx, profile.SSH, currentPath)
 	if err != nil {
-		return fmt.Errorf("inspect current code release")
+		return fmt.Errorf("inspect current code release pointer over strict-host SSH: %w", err)
 	}
 	previous, err := driver.readlink(ctx, profile.SSH, previousPath)
 	if err != nil {
-		return fmt.Errorf("inspect previous code release")
+		return fmt.Errorf("inspect previous code release pointer over strict-host SSH: %w", err)
 	}
 	if previous == "" || !pathWithinReleaseRoot(root, previous) {
 		return fmt.Errorf("no valid previous code release is available")
@@ -671,8 +671,9 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	if sshPath == "" {
 		sshPath = "ssh"
 	}
+	identityFileState := inspectSSHIdentityFile(sshConfig.IdentityFile)
 	arguments := []string{
-		"-T", "-p", fmt.Sprint(sshConfig.Port),
+		"-v", "-T", "-p", fmt.Sprint(sshConfig.Port),
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "GlobalKnownHostsFile=none",
@@ -713,19 +714,22 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	defer clear(input)
 	command.Stdin = bytes.NewReader(input)
 	var stdout limitedBuffer
+	var stderr sshDiagnosticBuffer
+	stderr.limit = maxSSHDiagnosticBytes
+	defer clear(stderr.data)
 	if capture {
 		stdout.limit = maxCapturedSSHOutputBytes
 		command.Stdout = &stdout
 	} else {
 		command.Stdout = io.Discard
 	}
-	command.Stderr = io.Discard
+	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
 		clear(stdout.Bytes())
 		if commandContext.Err() != nil {
 			return nil, commandContext.Err()
 		}
-		return nil, fmt.Errorf("strict-host SSH command failed")
+		return nil, classifySSHCommandFailure(err, stderr.data, stderr.truncated, identityFileState)
 	}
 	return stdout.Bytes(), nil
 }
