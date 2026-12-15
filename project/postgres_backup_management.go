@@ -277,9 +277,27 @@ func (driver *VPSReleaseDriver) sshToWriter(ctx context.Context, sshConfig VPSSS
 	if sshPath == "" {
 		sshPath = "ssh"
 	}
-	identityFileState := inspectSSHIdentityFile(sshConfig.IdentityFile)
-	args := []string{"-v", "-T", "-p", strconv.Itoa(sshConfig.Port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=none", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"}
-	if sshConfig.IdentityFile != "" {
+	if err := verifyOpenSSHConfigPin(ctx, sshConfig, sshPath); err != nil {
+		return err
+	}
+	identityFile := sshConfig.IdentityFile
+	if sshConfig.HostAlias != "" && len(sshConfig.IdentityFiles) > 0 {
+		identityFile = sshConfig.IdentityFiles[0]
+	}
+	identityFileState := inspectSSHIdentityFile(identityFile)
+	args := []string{"-v", "-T"}
+	if sshConfig.HostAlias == "" {
+		args = append(args, "-p", strconv.Itoa(sshConfig.Port))
+	} else {
+		pinnedConfigPath, err := writePinnedOpenSSHConfig(sshConfig)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(pinnedConfigPath)
+		args = append(args, "-F", pinnedConfigPath)
+	}
+	args = append(args, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=none", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2")
+	if sshConfig.HostAlias == "" && sshConfig.IdentityFile != "" {
 		args = append(args, "-i", sshConfig.IdentityFile, "-o", "IdentitiesOnly=yes")
 	}
 	known, err := effectiveKnownHostsPath(sshConfig)
@@ -291,11 +309,15 @@ func (driver *VPSReleaseDriver) sshToWriter(ctx context.Context, sshConfig VPSSS
 		return err
 	}
 	args = append(args, "-o", "UserKnownHostsFile="+knownOption)
-	host := sshConfig.Host
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		host = "[" + host + "]"
+	sshDestination := sshConfig.HostAlias
+	if sshDestination == "" {
+		host := sshConfig.Host
+		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+			host = "[" + host + "]"
+		}
+		sshDestination = sshConfig.User + "@" + host
 	}
-	args = append(args, sshConfig.User+"@"+host, "sh -c "+shellQuote(remoteEnvironmentBootstrap)+" sh sh -c "+shellQuote(program))
+	args = append(args, sshDestination, "sh -c "+shellQuote(remoteEnvironmentBootstrap)+" sh sh -c "+shellQuote(program))
 	timeout := driver.SSHCommandTimeout
 	if timeout <= 0 {
 		timeout = defaultSSHCommandTimeout

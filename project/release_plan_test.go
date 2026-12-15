@@ -120,6 +120,22 @@ func TestReleasePlanBindsManifestArtifactAndTargetWithoutStoringValues(t *testin
 		t.Fatal("activation accepted a changed SSH key reference")
 	}
 	changedProfile = profile
+	changedProfile.SSH.HostAlias = "prod-edge"
+	changedProfile.SSH.ConfigSHA256 = strings.Repeat("a", 64)
+	changedProfile.SSH.IdentityFile = ""
+	changedProfile.SSH.IdentityFiles = []string{filepath.Join(projectDir, "pinned-key-reference")}
+	changedProfile.SSH.IdentityAgent = "none"
+	changedProfile.SSH.IdentitiesOnly = true
+	if err := changedProfile.SSH.Validate(); err != nil {
+		t.Fatalf("changed alias profile validation error = %v", err)
+	}
+	if err := verifyReleasePlanTarget(project, releaseID, changedProfile, binding); err == nil {
+		t.Fatal("activation accepted changed OpenSSH alias pin metadata")
+	}
+	if err := bindReleasePlanTarget(project, releaseID, changedProfile, binding); err == nil {
+		t.Fatal("upload rebound an immutable release plan to a changed OpenSSH alias pin")
+	}
+	changedProfile = profile
 	changedProfile.SSH.KnownHostsFile = filepath.Join(projectDir, "other-known-hosts")
 	if err := os.WriteFile(changedProfile.SSH.KnownHostsFile, []byte("ops.example.invalid ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
 		t.Fatal(err)

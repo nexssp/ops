@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -180,11 +181,18 @@ type VPSProfile struct {
 // VPSSSHConfig holds non-secret connection references. Private keys remain in
 // the user's SSH agent or at IdentityFile; host key checking is always strict.
 type VPSSSHConfig struct {
-	Host           string `yaml:"host" json:"host"`
-	User           string `yaml:"user" json:"user"`
-	Port           int    `yaml:"port" json:"port"`
-	IdentityFile   string `yaml:"identity_file,omitempty" json:"identity_file,omitempty"`
-	KnownHostsFile string `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty"`
+	Host             string            `yaml:"host" json:"host"`
+	User             string            `yaml:"user" json:"user"`
+	Port             int               `yaml:"port" json:"port"`
+	IdentityFile     string            `yaml:"identity_file,omitempty" json:"identity_file,omitempty"`
+	KnownHostsFile   string            `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty"`
+	HostAlias        string            `yaml:"host_alias,omitempty" json:"host_alias,omitempty"`
+	ConfigSHA256     string            `yaml:"config_sha256,omitempty" json:"config_sha256,omitempty"`
+	IdentityFiles    []string          `yaml:"identity_files,omitempty" json:"identity_files,omitempty"`
+	CertificateFiles []string          `yaml:"certificate_files,omitempty" json:"certificate_files,omitempty"`
+	IdentityAgent    string            `yaml:"identity_agent,omitempty" json:"identity_agent,omitempty"`
+	IdentitiesOnly   bool              `yaml:"identities_only,omitempty" json:"identities_only,omitempty"`
+	OpenSSHOptions   map[string]string `yaml:"open_ssh_options,omitempty" json:"open_ssh_options,omitempty"`
 }
 
 // VPSProjectTarget contains this project's remote filesystem and runtime
@@ -676,6 +684,29 @@ func (config VPSSSHConfig) Validate() error {
 	for _, localPath := range []string{config.IdentityFile, config.KnownHostsFile} {
 		if localPath != "" && (hasControlCharacters(localPath) || !filepath.IsAbs(localPath)) {
 			return fmt.Errorf("local SSH file paths must be absolute and contain no control characters")
+		}
+	}
+	if config.HostAlias == "" {
+		if config.ConfigSHA256 != "" || len(config.IdentityFiles) > 0 || len(config.CertificateFiles) > 0 || config.IdentityAgent != "" || config.IdentitiesOnly {
+			return fmt.Errorf("OpenSSH config pin requires a host alias")
+		}
+		if len(config.OpenSSHOptions) > 0 {
+			return fmt.Errorf("OpenSSH config pin requires a host alias")
+		}
+	} else {
+		if !concreteSSHHostAliasPattern.MatchString(config.HostAlias) || !isSHA256Digest(config.ConfigSHA256) || config.IdentityFile != "" {
+			return fmt.Errorf("OpenSSH config alias or saved pin is invalid")
+		}
+		if err := validatePinnedOpenSSHOptions(config.OpenSSHOptions); err != nil {
+			return fmt.Errorf("saved OpenSSH authentication or algorithm settings are invalid: %w", err)
+		}
+		for _, value := range append(slices.Clone(config.IdentityFiles), config.CertificateFiles...) {
+			if hasControlCharacters(value) {
+				return fmt.Errorf("OpenSSH identity references must not contain control characters")
+			}
+		}
+		if hasControlCharacters(config.IdentityAgent) {
+			return fmt.Errorf("OpenSSH identity-agent reference must not contain control characters")
 		}
 	}
 	return nil

@@ -37,6 +37,9 @@ func RunTrustHostKey(ctx context.Context, config VPSSSHConfig, scannerPath strin
 	if ui == nil || !ui.Interactive() {
 		return fmt.Errorf("host-key trust requires an interactive terminal")
 	}
+	if err := verifyOpenSSHConfigPin(ctx, config, ""); err != nil {
+		return err
+	}
 	token, err := hostKeyToken(config)
 	if err != nil {
 		return err

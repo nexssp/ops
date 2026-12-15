@@ -671,17 +671,34 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	if sshPath == "" {
 		sshPath = "ssh"
 	}
-	identityFileState := inspectSSHIdentityFile(sshConfig.IdentityFile)
-	arguments := []string{
-		"-v", "-T", "-p", fmt.Sprint(sshConfig.Port),
+	if err := verifyOpenSSHConfigPin(ctx, sshConfig, sshPath); err != nil {
+		return nil, err
+	}
+	identityFile := sshConfig.IdentityFile
+	if sshConfig.HostAlias != "" && len(sshConfig.IdentityFiles) > 0 {
+		identityFile = sshConfig.IdentityFiles[0]
+	}
+	identityFileState := inspectSSHIdentityFile(identityFile)
+	arguments := []string{"-v", "-T"}
+	if sshConfig.HostAlias == "" {
+		arguments = append(arguments, "-p", fmt.Sprint(sshConfig.Port))
+	} else {
+		pinnedConfigPath, err := writePinnedOpenSSHConfig(sshConfig)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(pinnedConfigPath)
+		arguments = append(arguments, "-F", pinnedConfigPath)
+	}
+	arguments = append(arguments,
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "GlobalKnownHostsFile=none",
 		"-o", "ConnectTimeout=15",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=2",
-	}
-	if sshConfig.IdentityFile != "" {
+	)
+	if sshConfig.HostAlias == "" && sshConfig.IdentityFile != "" {
 		arguments = append(arguments, "-i", sshConfig.IdentityFile, "-o", "IdentitiesOnly=yes")
 	}
 	knownHostsFile, err := effectiveKnownHostsPath(sshConfig)
@@ -693,11 +710,14 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 		return nil, err
 	}
 	arguments = append(arguments, "-o", "UserKnownHostsFile="+knownHostsOption)
-	host := sshConfig.Host
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		host = "[" + host + "]"
+	destination := sshConfig.HostAlias
+	if destination == "" {
+		host := sshConfig.Host
+		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+			host = "[" + host + "]"
+		}
+		destination = sshConfig.User + "@" + host
 	}
-	destination := sshConfig.User + "@" + host
 	remoteCommand := "sh -c " + shellQuote(remoteEnvironmentBootstrap) + " sh sh -c " + shellQuote(program)
 	arguments = append(arguments, destination, remoteCommand)
 	timeout := driver.SSHCommandTimeout

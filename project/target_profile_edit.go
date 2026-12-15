@@ -1,38 +1,24 @@
 package project
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-func editSavedTargetProfile(ui SetupUI, project ProjectContext, profile VPSProfile, binding VPSProjectTarget) (VPSProfile, VPSProjectTarget, error) {
-	var err error
-	profile.SSH.Host, err = promptEditableTargetValue(ui, "SSH host", "Host name or IP address for this private target.", profile.SSH.Host, true)
+func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectContext, profile VPSProfile, binding VPSProjectTarget) (VPSProfile, VPSProjectTarget, error) {
+	sshConfig, selected, err := configureTargetSSH(ctx, ui, profile.SSH, false)
 	if err != nil {
 		return profile, binding, err
 	}
-	profile.SSH.User, err = promptEditableTargetValue(ui, "SSH user", "Remote deployment account; batch SSH authentication is required.", profile.SSH.User, true)
-	if err != nil {
-		return profile, binding, err
+	if !selected {
+		return profile, binding, errTargetSetupCancelled
 	}
-	port, err := promptEditableTargetValue(ui, "SSH port", "SSH port.", strconv.Itoa(profile.SSH.Port), true)
-	if err != nil {
-		return profile, binding, err
-	}
-	profile.SSH.Port, err = strconv.Atoi(port)
-	if err != nil {
-		return profile, binding, fmt.Errorf("SSH port must be an integer")
-	}
-	profile.SSH.IdentityFile, err = promptEditableTargetValue(ui, "SSH identity file", "Optional absolute path to the private key; key material stays in the SSH agent or key file.", profile.SSH.IdentityFile, false)
-	if err != nil {
-		return profile, binding, err
-	}
-	profile.SSH.KnownHostsFile, err = promptEditableTargetValue(ui, "Known hosts file", "Optional absolute known_hosts path; strict host-key checking remains enabled.", profile.SSH.KnownHostsFile, false)
-	if err != nil {
-		return profile, binding, err
-	}
+	profile.SSH = sshConfig
 
 	binding, err = editTargetProjectBinding(ui, project, binding)
 	if err != nil {
@@ -217,6 +203,114 @@ func promptEditableTargetValue(ui SetupUI, label, description, current string, r
 		return "", fmt.Errorf("%s must not contain control characters", label)
 	}
 	return value, nil
+}
+
+var errTargetSetupCancelled = errors.New("target setup cancelled")
+
+func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, creating bool) (VPSSSHConfig, bool, error) {
+	aliases, err := listOpenSSHConfigAliases()
+	if err != nil {
+		if current.HostAlias != "" {
+			return current, false, fmt.Errorf("list OpenSSH config aliases before editing this target: %w", err)
+		}
+		ui.Warn("OpenSSH config aliases could not be listed; continuing with explicit host, user, and port fields.")
+		aliases = nil
+	}
+
+	if len(aliases) > 0 || current.HostAlias != "" {
+		options := make([]string, 0, len(aliases)+1)
+		for _, alias := range aliases {
+			label := alias
+			if alias == current.HostAlias {
+				label += " (currently selected)"
+			}
+			options = append(options, label)
+		}
+		if current.HostAlias == "" {
+			options = append(options, "Enter host, user, and port manually")
+		} else {
+			options = append(options, "Switch to explicit host, user, and port")
+		}
+		choice, err := ui.Select("Choose a concrete OpenSSH config alias or an explicit SSH target", options)
+		if errors.Is(err, io.EOF) {
+			return current, false, nil
+		}
+		if err != nil {
+			return current, false, err
+		}
+		if choice == 0 {
+			return current, false, nil
+		}
+		if choice < 1 || choice > len(options) {
+			return current, false, fmt.Errorf("SSH target chooser returned an invalid choice")
+		}
+		if choice <= len(aliases) {
+			alias := aliases[choice-1]
+			resolved, err := resolveOpenSSHConfigAlias(ctx, alias, "")
+			if err != nil {
+				return current, false, err
+			}
+			updated := pinOpenSSHConfigAlias(current, alias, resolved)
+			pinChanged := current.HostAlias != alias || current.ConfigSHA256 != resolved.fingerprint || current.Host != resolved.hostname || current.User != resolved.user || current.Port != resolved.port
+			if !creating && pinChanged {
+				ui.Warn(fmt.Sprintf("Saved SSH target was %s@%s:%d (alias %q); this selection resolves to %s@%s:%d (alias %q). Saving changes this target profile; existing release plans remain bound to the previous target and will not be redirected.", current.User, current.Host, current.Port, current.HostAlias, resolved.user, resolved.hostname, resolved.port, alias))
+			} else {
+				ui.Info(fmt.Sprintf("OpenSSH alias %q resolves to %s@%s:%d. Saving pins this effective configuration; a later config change will block SSH use until the profile is re-saved.", alias, resolved.user, resolved.hostname, resolved.port))
+			}
+			if !creating {
+				updated.KnownHostsFile, err = promptEditableTargetValue(ui, "Known hosts file", "Optional absolute known_hosts path; Nexss OPS keeps strict host-key checking enabled for the resolved host.", updated.KnownHostsFile, false)
+				if err != nil {
+					return current, false, err
+				}
+			}
+			return updated, true, nil
+		}
+	}
+
+	current.HostAlias = ""
+	current.ConfigSHA256 = ""
+	current.IdentityFiles = nil
+	current.CertificateFiles = nil
+	current.IdentityAgent = ""
+	current.IdentitiesOnly = false
+	current.OpenSSHOptions = nil
+	if creating {
+		current.Host, err = promptTargetValue(ui, "SSH host", "Host name or IP address for this private target; example: vps.example.com.", true, "")
+		if err != nil {
+			return current, false, err
+		}
+		current.User, err = promptTargetValue(ui, "SSH user", "Remote deployment account; batch SSH authentication is required. Example: deploy.", true, "")
+		if err != nil {
+			return current, false, err
+		}
+		current.Port = 22
+		return current, true, nil
+	}
+	current.Host, err = promptEditableTargetValue(ui, "SSH host", "Host name or IP address for this private target.", current.Host, true)
+	if err != nil {
+		return current, false, err
+	}
+	current.User, err = promptEditableTargetValue(ui, "SSH user", "Remote deployment account; batch SSH authentication is required.", current.User, true)
+	if err != nil {
+		return current, false, err
+	}
+	port, err := promptEditableTargetValue(ui, "SSH port", "SSH port.", strconv.Itoa(current.Port), true)
+	if err != nil {
+		return current, false, err
+	}
+	current.Port, err = strconv.Atoi(port)
+	if err != nil {
+		return current, false, fmt.Errorf("SSH port must be an integer")
+	}
+	current.IdentityFile, err = promptEditableTargetValue(ui, "SSH identity file", "Optional absolute path to the private key; key material stays in the SSH agent or key file.", current.IdentityFile, false)
+	if err != nil {
+		return current, false, err
+	}
+	current.KnownHostsFile, err = promptEditableTargetValue(ui, "Known hosts file", "Optional absolute known_hosts path; strict host-key checking remains enabled.", current.KnownHostsFile, false)
+	if err != nil {
+		return current, false, err
+	}
+	return current, true, nil
 }
 
 func chooseTargetProfile(config TargetProfilesFile, projectName, current string, ui SetupUI) (string, bool, error) {

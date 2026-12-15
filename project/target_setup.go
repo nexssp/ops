@@ -82,13 +82,14 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 
 	if !profileExists {
 		ui.Info("Configure the SSH target once. Host, account, and remote paths are saved only in the private target profile file.")
-		if profile.SSH.Host, err = promptTargetValue(ui, "SSH host", "Host name or IP address for this private target; example: vps.example.com.", true, ""); err != nil {
+		sshConfig, selected, err := configureTargetSSH(ctx, ui, profile.SSH, true)
+		if err != nil {
 			return targetPromptError(err)
 		}
-		if profile.SSH.User, err = promptTargetValue(ui, "SSH user", "Remote deployment account; batch SSH authentication is required. Example: deploy.", true, ""); err != nil {
-			return targetPromptError(err)
+		if !selected {
+			return nil
 		}
-		profile.SSH.Port = 22
+		profile.SSH = sshConfig
 	}
 
 	binding, bindingExists := profile.Projects[projectName]
@@ -111,8 +112,11 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 				return targetPromptError(err)
 			}
 		} else if profileExists || editingAgain {
-			profile, binding, err = editSavedTargetProfile(ui, project, profile, binding)
+			profile, binding, err = editSavedTargetProfile(ctx, ui, project, profile, binding)
 			if err != nil {
+				if errors.Is(err, errTargetSetupCancelled) {
+					return nil
+				}
 				return targetPromptError(err)
 			}
 		}
@@ -308,6 +312,9 @@ func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, bind
 		{label: "SSH identity file", value: profile.SSH.IdentityFile},
 		{label: "Known hosts file", value: profile.SSH.KnownHostsFile},
 		{label: "Remote release root", value: binding.Root, required: true, defaultValue: resolveTargetPathDefault(deployment.RootTemplate, DefaultVPSRootTemplate, profile.SSH.User, project.Manifest.Project.Name)},
+	}
+	if profile.SSH.HostAlias != "" {
+		fields = append(fields, targetSetupStatusField{label: "OpenSSH config alias", value: profile.SSH.HostAlias, required: true})
 	}
 	if deployment.PostgresBackup != nil {
 		fields = append(fields,
