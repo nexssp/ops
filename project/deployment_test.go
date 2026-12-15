@@ -253,7 +253,7 @@ func TestBuildEnvironmentReachesOnlyTheLocalBuildProcess(t *testing.T) {
 
 func TestBuildReleaseWithoutBuildSettingsDoesNotOpenSecretStore(t *testing.T) {
 	projectDir := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(projectDir, "cache"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 	artifactDir := filepath.Join(projectDir, "dist")
 	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -266,6 +266,7 @@ func TestBuildReleaseWithoutBuildSettingsDoesNotOpenSecretStore(t *testing.T) {
 	manifest.OPS.Deployment.Artifact = ArtifactSpec{Path: "dist"}
 	manifest.OPS.Deployment.Build = nil
 	project := ProjectContext{Dir: projectDir, Manifest: manifest}
+	initReleaseTestGitRepo(t, projectDir, "v1.2.3")
 	secretStoreOpened := false
 	var progress []string
 	ctx := withBuildProgressReporter(context.Background(), func(message string) {
@@ -285,8 +286,8 @@ func TestBuildReleaseWithoutBuildSettingsDoesNotOpenSecretStore(t *testing.T) {
 	if secretStoreOpened {
 		t.Fatal("BuildRelease() opened the project secret store without build setting bindings")
 	}
-	if len(progress) != 2 || progress[0] != "Packaging local release artifact..." || progress[1] != "Saving local release artifact and checksum..." {
-		t.Fatalf("build progress = %v, want packaging and save steps", progress)
+	if len(progress) != 4 || progress[0] != "Checking clean Git tree and release version tag..." || !strings.HasPrefix(progress[1], "Building release v1.2.3 from clean tagged commit ") || progress[2] != "Packaging release artifact for v1.2.3..." || progress[3] != "Saving verified release artifact and version provenance..." {
+		t.Fatalf("build progress = %v, want versioned build, packaging, and save steps", progress)
 	}
 	artifact, err := loadBuiltArtifact(project, releaseID)
 	if err != nil {
@@ -945,6 +946,7 @@ func TestDeployWithEmptyEnvironmentValuesPreservesExistingRuntimeFile(t *testing
 	binding.EnvironmentFile = environmentPath
 	binding.HealthBaseURL = server.URL
 	driver := &VPSReleaseDriver{SSHPath: fakeSSH, HTTPClient: server.Client(), HealthAttempts: 1, PollInterval: time.Millisecond}
+	initReleaseTestGitRepo(t, projectDir, "v1.2.3")
 	if err := driver.Deploy(context.Background(), ProjectContext{Dir: projectDir, Manifest: manifest}, profile, binding, nil, nil); err != nil {
 		t.Fatalf("Deploy() with empty runtime values error = %v", err)
 	}
