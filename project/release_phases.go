@@ -381,11 +381,14 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		if hook.Dir == "" {
 			workdir = releasePath
 		}
-		if err := driver.runRemoteCommand(ctx, profile.SSH, hook.Run, workdir, values, nil); err != nil {
+		if err := driver.runRemoteCommandWithOutput(ctx, profile.SSH, hook.Run, workdir, values); err != nil {
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
+				return errors.Join(
+					fmt.Errorf("deployment pre-activation hook failed: %w", err),
+					fmt.Errorf("cleanup after failed pre-activation hook: %w", cleanupErr),
+				)
 			}
-			return fmt.Errorf("deployment pre-activation hook failed")
+			return fmt.Errorf("deployment pre-activation hook failed: %w", err)
 		}
 	}
 	if deployment.Runtime.PublicDirectory != "" {

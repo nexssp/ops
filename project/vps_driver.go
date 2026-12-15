@@ -17,8 +17,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -649,16 +651,77 @@ func (driver *VPSReleaseDriver) restoreEnvironment(ctx context.Context, sshConfi
 }
 
 func (driver *VPSReleaseDriver) runRemoteCommand(ctx context.Context, sshConfig VPSSSHConfig, arguments []string, workdir string, environment map[string]string, trailingInput []byte) error {
-	if len(arguments) == 0 || !path.IsAbs(workdir) {
-		return fmt.Errorf("invalid remote command")
+	program, err := remoteCommandProgram(arguments, workdir)
+	if err != nil {
+		return err
 	}
-	quoted := make([]string, 0, len(arguments)+3)
+	return driver.runRemoteScript(ctx, sshConfig, program, environment, trailingInput)
+}
+
+func (driver *VPSReleaseDriver) runRemoteCommandWithOutput(ctx context.Context, sshConfig VPSSSHConfig, arguments []string, workdir string, environment map[string]string) error {
+	program, err := remoteCommandProgram(arguments, workdir)
+	if err != nil {
+		return err
+	}
+	output, err := driver.sshWithCapturedFailureOutput(ctx, sshConfig, "{ "+program+"; } 2>&1", environment, nil)
+	if err == nil {
+		return nil
+	}
+	return includeRemoteCommandOutput(err, output, environment)
+}
+
+func remoteCommandProgram(arguments []string, workdir string) (string, error) {
+	if len(arguments) == 0 || !path.IsAbs(workdir) {
+		return "", fmt.Errorf("invalid remote command")
+	}
+	quoted := make([]string, 0, len(arguments)+4)
 	quoted = append(quoted, "cd", "--", shellQuote(workdir), "&&")
 	for _, argument := range arguments {
 		quoted = append(quoted, shellQuote(argument))
 	}
-	program := strings.Join(quoted, " ")
-	return driver.runRemoteScript(ctx, sshConfig, program, environment, trailingInput)
+	return strings.Join(quoted, " "), nil
+}
+
+const maxRemoteCommandErrorOutputBytes = 32 << 10
+
+func includeRemoteCommandOutput(err error, output []byte, environment map[string]string) error {
+	if len(output) == 0 {
+		return err
+	}
+	text := strings.ToValidUTF8(string(output), "�")
+	values := make([]string, 0, len(environment))
+	for _, value := range environment {
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	if len(values) > 0 {
+		pairs := make([]string, 0, len(values)*2)
+		for _, value := range values {
+			pairs = append(pairs, value, "[configured value redacted]")
+		}
+		text = strings.NewReplacer(pairs...).Replace(text)
+	}
+	text = strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) && char != '\n' && char != '\t' {
+			return ' '
+		}
+		return char
+	}, text)
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return err
+	}
+	truncated := len(output) >= maxCapturedSSHOutputBytes
+	if len(text) > maxRemoteCommandErrorOutputBytes {
+		text = strings.ToValidUTF8(text[len(text)-maxRemoteCommandErrorOutputBytes:], "�")
+		truncated = true
+	}
+	if truncated {
+		text = "[earlier remote command output omitted]\n" + text
+	}
+	return fmt.Errorf("%w\nremote command output:\n%s", err, text)
 }
 
 func (driver *VPSReleaseDriver) runRemoteScript(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte) error {
@@ -667,6 +730,14 @@ func (driver *VPSReleaseDriver) runRemoteScript(ctx context.Context, sshConfig V
 }
 
 func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte, capture bool) ([]byte, error) {
+	return driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, capture, false)
+}
+
+func (driver *VPSReleaseDriver) sshWithCapturedFailureOutput(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte) ([]byte, error) {
+	return driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, true, true)
+}
+
+func (driver *VPSReleaseDriver) sshWithOptions(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte, capture, keepOutputOnError bool) ([]byte, error) {
 	sshPath := driver.SSHPath
 	if sshPath == "" {
 		sshPath = "ssh"
@@ -745,11 +816,16 @@ func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig,
 	}
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
-		clear(stdout.Bytes())
 		if commandContext.Err() != nil {
+			clear(stdout.Bytes())
 			return nil, commandContext.Err()
 		}
-		return nil, classifySSHCommandFailure(err, stderr.data, stderr.truncated, identityFileState)
+		failure := classifySSHCommandFailure(err, stderr.data, stderr.truncated, identityFileState)
+		if keepOutputOnError {
+			return stdout.Bytes(), failure
+		}
+		clear(stdout.Bytes())
+		return nil, failure
 	}
 	return stdout.Bytes(), nil
 }

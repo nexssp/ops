@@ -440,3 +440,50 @@ func TestActivateRestoresEnvironmentWhenHookInvalidatesPublicDirectory(t *testin
 		t.Fatalf("failed staged release remains after activation abort: %v", err)
 	}
 }
+
+func TestActivateReportsPreActivationHookErrorAndOutput(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	deployment := project.Manifest.OPS.Deployment
+	deployment.Runtime = RuntimeSpec{Kind: "static"}
+	deployment.Environment = nil
+	deployment.Hooks = LifecycleHooks{BeforeActivate: []CommandSpec{{Run: []string{"sh", "-c", "printf 'hook stdout marker\\n'; printf 'migration failed: missing column\\n' >&2; exit 7"}}}}
+	deployment.Observability = OpenObserveSpec{}
+	deployment.RedisACL = nil
+	deployment.Health.RunFrom = "controller"
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(project.Dir, "remote")
+	profile := VPSProfile{
+		SSH:      VPSSSHConfig{Host: "localhost", User: "tester", Port: 22, KnownHostsFile: knownHosts},
+		Projects: map[string]VPSProjectTarget{"project-example": {Root: root}},
+	}
+	profile.profileName = "test-profile"
+	binding := profile.Projects["project-example"]
+	const releaseID = "20261215T231900Z-abcdefgh"
+	if err := saveBuiltArtifact(project, releaseID, makeReleaseArchiveForTest(t)); err != nil {
+		t.Fatalf("save built artifact: %v", err)
+	}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := driver.Upload(ctx, project, profile, binding, releaseID); err != nil {
+		t.Fatalf("Upload(%q) error = %v", releaseID, err)
+	}
+	err := driver.Activate(ctx, project, profile, binding, nil, releaseID)
+	if err == nil {
+		t.Fatal("Activate() succeeded despite the failing pre-activation hook")
+	}
+	for _, want := range []string{
+		"deployment pre-activation hook failed",
+		"remote command failed with exit status 7",
+		"hook stdout marker",
+		"migration failed: missing column",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Activate() error = %v, want it to include %q", err, want)
+		}
+	}
+}
