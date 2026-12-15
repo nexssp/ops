@@ -112,7 +112,7 @@ func cliHelpCommandGroups() []helpCommandGroup {
 			{usage: "vps:init", description: "Create or extend a project-specific VPS manifest.", color: "34"},
 			{usage: "setup", description: "Collect project settings and validate readiness.", color: "32"},
 			{usage: "settings", description: "Open project settings and readiness.", color: "96"},
-			{usage: "status", description: "Show readiness checks without changing state.", color: "94"},
+			{usage: "status|check", description: "Show readiness checks without changing state.", color: "94"},
 			{usage: "project", description: "Open the guided or native project menu.", color: "35"},
 		}},
 		{title: "DEVELOPMENT & RELEASES", commands: []helpCommand{

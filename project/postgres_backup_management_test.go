@@ -112,27 +112,41 @@ func TestDownloadPostgresBackupStreamsVerifiedPrivateFile(t *testing.T) {
 
 func TestListStagedReleasesUsesVerifiedIncomingInventory(t *testing.T) {
 	root := t.TempDir()
-	id := "20261212T180000Z-abcdefgh"
-	incoming := filepath.Join(root, "incoming", id)
-	if err := os.MkdirAll(incoming, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	ids := []string{"20261212T180000Z-abcdefgh", "v0.4.94"}
 	archive := []byte("verified staged release archive")
 	digest := sha256.Sum256(archive)
 	digestText := hex.EncodeToString(digest[:])
-	if err := os.WriteFile(filepath.Join(incoming, "release.tar.gz"), archive, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(incoming, "release.tar.gz.sha256"), []byte(digestText+"  release.tar.gz\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, id := range ids {
+		incoming := filepath.Join(root, "incoming", id)
+		if err := os.MkdirAll(incoming, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(incoming, "release.tar.gz"), archive, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(incoming, "release.tar.gz.sha256"), []byte(digestText+"  release.tar.gz\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
 	records, err := driver.ListStagedReleases(context.Background(), VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 1 || records[0].ID != id || records[0].Size != int64(len(archive)) || records[0].SHA256 != digestText {
-		t.Fatalf("staged inventory = %#v", records)
+	if len(records) != len(ids) {
+		t.Fatalf("staged inventory = %#v, want both timestamp and version-tag releases", records)
+	}
+	seen := make(map[string]bool, len(records))
+	for _, record := range records {
+		if record.Size != int64(len(archive)) || record.SHA256 != digestText {
+			t.Fatalf("staged inventory record = %#v, want verified archive metadata", record)
+		}
+		seen[record.ID] = true
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Errorf("staged inventory omitted release %q", id)
+		}
 	}
 }
 

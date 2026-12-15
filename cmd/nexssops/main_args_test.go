@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -39,6 +40,23 @@ func TestParseScanArgsHelpAndInvalidOptions(t *testing.T) {
 		if opts.ParseError == "" {
 			t.Errorf("parseScanArgs(%#v).ParseError is empty", args)
 		}
+	}
+}
+
+func TestCheckCommandIsDocumentedReadinessAlias(t *testing.T) {
+	originalArgs := os.Args
+	os.Args = []string{"nexssops", "check", "--help"}
+	defer func() { os.Args = originalArgs }()
+
+	output := captureProviderCommandOutput(t, func() error {
+		main()
+		return nil
+	})
+	if !strings.Contains(output, "Usage: nexssops check") || !strings.Contains(output, "Show declared project readiness checks") {
+		t.Fatalf("check help output = %q, want readiness usage", output)
+	}
+	if !strings.Contains(renderHelp(false), "status|check") {
+		t.Fatal("root help does not list check as a status alias")
 	}
 }
 

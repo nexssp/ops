@@ -72,10 +72,6 @@ func handleProjectSettings(args []string) error {
 	return runProjectCommand("settings", args)
 }
 
-func handleProjectStatus(args []string) error {
-	return runProjectCommand("status", args)
-}
-
 func takeOptionalReleaseID(args []string) (string, []string) {
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
@@ -440,7 +436,7 @@ func runProjectCommandWithLocalDestination(command, releaseID, destination strin
 		return project.RunSetup(ctx, projectContext, client, ui)
 	case "settings":
 		return project.RunSetup(ctx, projectContext, client, ui)
-	case "status":
+	case "status", "check":
 		return project.RunStatus(ctx, projectContext, client, ui)
 	case "build":
 		return project.RunBuild(ctx, projectContext, client, ui)
@@ -526,11 +522,11 @@ upload. Does not rebuild or re-upload.
 
 Open the project settings and readiness workflow.
 `)
-	case "status":
-		fmt.Print(`Usage: nexssops status [--project <folder>]
+	case "status", "check":
+		fmt.Printf(`Usage: nexssops %s [--project <folder>]
 
 Show declared project readiness checks without changing state.
-`)
+`, command)
 	case "setup":
 		fmt.Print(`Usage: nexssops setup [--project <folder>]
 

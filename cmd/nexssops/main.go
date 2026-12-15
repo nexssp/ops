@@ -54,9 +54,9 @@ func main() {
 			fmt.Fprintf(os.Stderr, "settings: %v\n", err)
 			os.Exit(1)
 		}
-	case "status":
-		if err := handleProjectStatus(subArgs); err != nil {
-			fmt.Fprintf(os.Stderr, "status: %v\n", err)
+	case "status", "check":
+		if err := runProjectCommand(cmd, subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", cmd, err)
 			os.Exit(1)
 		}
 	case "build":
