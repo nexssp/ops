@@ -447,7 +447,7 @@ func TestActivateReportsPreActivationHookErrorAndOutput(t *testing.T) {
 	deployment := project.Manifest.OPS.Deployment
 	deployment.Runtime = RuntimeSpec{Kind: "static"}
 	deployment.Environment = nil
-	deployment.Hooks = LifecycleHooks{BeforeActivate: []CommandSpec{{Run: []string{"sh", "-c", "printf 'hook stdout marker\\n'; printf 'migration failed: missing column\\n' >&2; exit 7"}}}}
+	deployment.Hooks = LifecycleHooks{BeforeActivate: []CommandSpec{{Run: []string{"sh", "-c", "printf 'hook stdout marker\\n'; printf 'migration failed: missing column\\n' >&2; if [ -z \"$DATABASE_URL\" ]; then printf 'DATABASE_URL is required\\n' >&2; exit 7; fi"}}}}
 	deployment.Observability = OpenObserveSpec{}
 	deployment.RedisACL = nil
 	deployment.Health.RunFrom = "controller"
@@ -456,9 +456,20 @@ func TestActivateReportsPreActivationHookErrorAndOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(project.Dir, "remote")
+	environmentPath := filepath.Join(project.Dir, "runtime.env")
+	if err := os.WriteFile(environmentPath, []byte("DATABASE_URL=legacy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyRelease := filepath.Join(root, "releases", "legacy")
+	if err := os.MkdirAll(legacyRelease, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(legacyRelease, filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
 	profile := VPSProfile{
 		SSH:      VPSSSHConfig{Host: "localhost", User: "tester", Port: 22, KnownHostsFile: knownHosts},
-		Projects: map[string]VPSProjectTarget{"project-example": {Root: root}},
+		Projects: map[string]VPSProjectTarget{"project-example": {Root: root, EnvironmentFile: environmentPath}},
 	}
 	profile.profileName = "test-profile"
 	binding := profile.Projects["project-example"]
@@ -481,9 +492,19 @@ func TestActivateReportsPreActivationHookErrorAndOutput(t *testing.T) {
 		"remote command failed with exit status 7",
 		"hook stdout marker",
 		"migration failed: missing column",
+		"DATABASE_URL is required",
+		"selected target profile",
+		"available: none",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Activate() error = %v, want it to include %q", err, want)
 		}
+	}
+	legacySnapshot, readErr := os.ReadFile(filepath.Join(legacyRelease, releaseEnvironmentSnapshotName))
+	if readErr != nil || string(legacySnapshot) != "NEXSS_OPS_ENVIRONMENT_V1 present\nDATABASE_URL=legacy\n" {
+		t.Fatalf("legacy release environment revision = %q, err=%v; want pre-deploy runtime config", legacySnapshot, readErr)
+	}
+	if got, readErr := os.ReadFile(environmentPath); readErr != nil || string(got) != "DATABASE_URL=legacy\n" {
+		t.Fatalf("runtime environment after failed activation = %q, err=%v; want legacy config", got, readErr)
 	}
 }

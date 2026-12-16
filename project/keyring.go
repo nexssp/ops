@@ -40,6 +40,14 @@ func NewNativeSecretStore(project ProjectContext) (SecretStore, error) {
 	return newNativeSettingsStoreWithBackend(project, newSystemKeyring(), path)
 }
 
+func NewProfiledNativeSecretStore(project ProjectContext, profile string) (SecretStore, error) {
+	path, err := DefaultReadableSettingsPathForProfile(project, profile)
+	if err != nil {
+		return nil, err
+	}
+	return newProfiledNativeSettingsStoreWithBackend(project, profile, newSystemKeyring(), path)
+}
+
 func newNativeSettingsStoreWithBackend(project ProjectContext, backend keyringBackend, readablePath string) (SecretStore, error) {
 	if err := project.Validate(); err != nil {
 		return nil, err
@@ -51,6 +59,27 @@ func newNativeSettingsStoreWithBackend(project ProjectContext, backend keyringBa
 	var secrets SecretStore
 	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, true) {
 		secrets, err = newNativeSecretStoreWithBackend(project, backend)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return newManifestSettingsStore(project.Manifest.OPS.Setup.Settings, secrets, readable)
+}
+
+func newProfiledNativeSettingsStoreWithBackend(project ProjectContext, profile string, backend keyringBackend, readablePath string) (SecretStore, error) {
+	if err := validateVPSProfileNamespace(project, profile); err != nil {
+		return nil, err
+	}
+	if err := project.Validate(); err != nil {
+		return nil, err
+	}
+	readable, err := NewReadableSettingsStore(readablePath)
+	if err != nil {
+		return nil, err
+	}
+	var secrets SecretStore
+	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, true) {
+		secrets, err = newProfiledNativeSecretStoreWithBackend(project, profile, backend)
 		if err != nil {
 			return nil, err
 		}
@@ -92,6 +121,34 @@ func newNativeSecretStoreWithBackend(project ProjectContext, backend keyringBack
 		return nil, fmt.Errorf("native secret store is unavailable: %w", err)
 	}
 	return store, nil
+}
+
+func newProfiledNativeSecretStoreWithBackend(project ProjectContext, profile string, backend keyringBackend) (SecretStore, error) {
+	if err := validateVPSProfileNamespace(project, profile); err != nil {
+		return nil, err
+	}
+	if err := project.Validate(); err != nil {
+		return nil, err
+	}
+	service := keyringServiceName(project) + "/profile/" + profile
+	store, err := newKeyringSecretStore(service, backend)
+	if err != nil {
+		return nil, fmt.Errorf("native secret store is unavailable: %w", err)
+	}
+	if _, err := store.backend.Get(service, keyringProbeKey); err != nil && !errors.Is(err, errSecretNotFound) {
+		return nil, fmt.Errorf("native secret store is unavailable: %w", err)
+	}
+	return store, nil
+}
+
+func validateVPSProfileNamespace(project ProjectContext, profile string) error {
+	if project.Manifest.OPS.Adapter != "vps" {
+		return fmt.Errorf("profile-scoped settings require ops.adapter: vps")
+	}
+	if !deploymentNamePattern.MatchString(profile) {
+		return fmt.Errorf("target profile name is invalid")
+	}
+	return nil
 }
 
 func newKeyringSecretStore(service string, backend keyringBackend) (*KeyringSecretStore, error) {

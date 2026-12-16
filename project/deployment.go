@@ -613,6 +613,7 @@ func ValidateTargetProfiles(config TargetProfilesFile) error {
 	if len(config.Profiles) == 0 {
 		return fmt.Errorf("target profile file must define at least one profile")
 	}
+	targetsByEndpoint := make(map[targetEndpoint][]VPSProjectTarget)
 	for name, profile := range config.Profiles {
 		if !deploymentNamePattern.MatchString(name) {
 			return fmt.Errorf("target profile name must be a lowercase identifier")
@@ -630,6 +631,7 @@ func ValidateTargetProfiles(config TargetProfilesFile) error {
 			if err := binding.Validate(); err != nil {
 				return fmt.Errorf("target profile %q project binding %q is invalid: %w", name, projectName, err)
 			}
+			targetsByEndpoint[sshTargetEndpoint(profile.SSH)] = append(targetsByEndpoint[sshTargetEndpoint(profile.SSH)], binding)
 		}
 		if profile.Redis != nil {
 			if strings.TrimSpace(profile.Redis.Host) == "" || hasControlCharacters(profile.Redis.Host) || strings.HasPrefix(profile.Redis.Host, "-") {
@@ -651,6 +653,27 @@ func ValidateTargetProfiles(config TargetProfilesFile) error {
 			return fmt.Errorf("target profile %q has an invalid OpenObserve auth secret reference", name)
 		}
 	}
+	for _, targets := range targetsByEndpoint {
+		for index, first := range targets {
+			if first.Service != "" {
+				for _, second := range targets[index+1:] {
+					if first.Service == second.Service {
+						return fmt.Errorf("target profile projects must not share a systemd service")
+					}
+				}
+			}
+			firstPaths := managedRemotePaths(first)
+			for _, second := range targets[index+1:] {
+				for _, firstPath := range firstPaths {
+					for _, secondPath := range managedRemotePaths(second) {
+						if managedRemotePathsOverlap(firstPath, secondPath) {
+							return fmt.Errorf("target profile projects must not share overlapping managed paths")
+						}
+					}
+				}
+			}
+		}
+	}
 	for projectName, profileName := range config.ActiveProfiles {
 		if !deploymentNamePattern.MatchString(projectName) {
 			return fmt.Errorf("active target profile project key must be a lowercase identifier")
@@ -664,6 +687,62 @@ func ValidateTargetProfiles(config TargetProfilesFile) error {
 		}
 	}
 	return nil
+}
+
+type targetEndpoint struct {
+	host string
+	user string
+	port int
+}
+
+func sshTargetEndpoint(config VPSSSHConfig) targetEndpoint {
+	return targetEndpoint{host: strings.ToLower(config.Host), user: config.User, port: config.Port}
+}
+
+type managedRemotePath struct {
+	value           string
+	generatedPrefix bool
+}
+
+func managedRemotePaths(binding VPSProjectTarget) []managedRemotePath {
+	paths := []managedRemotePath{{value: binding.Root}}
+	for _, remotePath := range []string{binding.PublicRoot, binding.BackupRoot, binding.EnvironmentFile} {
+		if remotePath != "" {
+			paths = append(paths, managedRemotePath{value: remotePath})
+		}
+	}
+	if binding.EnvironmentFile != "" {
+		paths = append(paths, managedRemotePath{value: binding.EnvironmentFile + ".ops-previous"})
+		for _, suffix := range []string{
+			".ops-new-",
+			".ops-previous.ops-new-",
+			".ops-code-rollback-",
+			".ops-code-new-",
+			".ops-update-",
+			".ops-previous-new-",
+			".ops-undo-current-",
+			".ops-undo-new-",
+		} {
+			paths = append(paths, managedRemotePath{value: binding.EnvironmentFile + suffix, generatedPrefix: true})
+		}
+	}
+	if binding.PublicRoot != "" {
+		paths = append(paths, managedRemotePath{value: binding.PublicRoot + ".nexss-ops-backup"})
+	}
+	return paths
+}
+
+func managedRemotePathsOverlap(first, second managedRemotePath) bool {
+	if !first.generatedPrefix && !second.generatedPrefix {
+		return remotePathTreesOverlap(first.value, second.value)
+	}
+	if first.generatedPrefix && second.generatedPrefix {
+		return strings.HasPrefix(first.value, second.value) || strings.HasPrefix(second.value, first.value)
+	}
+	if first.generatedPrefix {
+		return strings.HasPrefix(second.value, first.value)
+	}
+	return strings.HasPrefix(first.value, second.value)
 }
 
 func (config VPSSSHConfig) Validate() error {
@@ -748,6 +827,9 @@ func (binding VPSProjectTarget) Validate() error {
 				return fmt.Errorf("backup_root must not overlap releases or current/previous pointers")
 			}
 		}
+		if binding.EnvironmentFile != "" && remotePathTreesOverlap(binding.BackupRoot, binding.EnvironmentFile) {
+			return fmt.Errorf("backup_root must not overlap the runtime environment file")
+		}
 	}
 	if binding.Service != "" && !systemdServicePattern.MatchString(binding.Service) {
 		return fmt.Errorf("service must be a valid systemd unit name")
@@ -755,6 +837,16 @@ func (binding VPSProjectTarget) Validate() error {
 	if binding.EnvironmentFile != "" {
 		if err := validateRemoteAbsolutePath(binding.EnvironmentFile); err != nil {
 			return fmt.Errorf("environment_file must be an absolute remote path")
+		}
+		for _, opsPath := range []string{
+			path.Join(binding.Root, "releases"),
+			path.Join(binding.Root, "incoming"),
+			path.Join(binding.Root, "current"),
+			path.Join(binding.Root, "previous"),
+		} {
+			if remotePathTreesOverlap(binding.EnvironmentFile, opsPath) {
+				return fmt.Errorf("environment_file must not overlap OPS-managed release, upload, or pointer paths")
+			}
 		}
 	}
 	if binding.EnvironmentFileMode != "" && binding.EnvironmentFileMode != "0600" && binding.EnvironmentFileMode != "0640" {

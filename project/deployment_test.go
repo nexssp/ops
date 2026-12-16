@@ -364,6 +364,104 @@ func TestTargetProfilePublicRootMustStayOutsidePrivateDeploymentPaths(t *testing
 	}
 }
 
+func TestTargetProfilesRejectCrossProjectPathAndServiceCollisions(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(VPSProjectTarget) VPSProjectTarget
+		want   string
+	}{
+		{name: "duplicate environment file", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.EnvironmentFile = "/etc/project-example.env"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "another app uses environment undo file", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.EnvironmentFile = "/etc/project-example.env.ops-previous"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "another app uses generated code rollback sibling", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.Root = "/etc/project-example.env.ops-code-rollback-20261216T080000Z-abcdefgh"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "another app uses generated code environment temporary", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.Root = "/etc/project-example.env.ops-code-new-20261216T080000Z-abcdefgh"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "another app uses generated environment temporary", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.Root = "/etc/project-example.env.ops-new-20261216T080000Z-abcdefgh"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "another app uses generated undo backup temporary", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.Root = "/etc/project-example.env.ops-previous.ops-new-.ops-previous"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "overlapping root", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.Root = "/srv/projects"
+			return binding
+		}, want: "overlapping managed paths"},
+		{name: "duplicate service", mutate: func(binding VPSProjectTarget) VPSProjectTarget {
+			binding.Service = "project-example.service"
+			return binding
+		}, want: "share a systemd service"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			profiles := testTargetProfiles()
+			production := profiles.Profiles["production"]
+			production.Projects["other-project"] = test.mutate(VPSProjectTarget{
+				Root:            "/srv/projects/other",
+				EnvironmentFile: "/etc/other.env",
+				Service:         "other-project.service",
+			})
+			profiles.Profiles["production"] = production
+			err := ValidateTargetProfiles(profiles)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ValidateTargetProfiles() error = %v, want %q collision", err, test.want)
+			}
+			if strings.Contains(err.Error(), "/") || strings.Contains(err.Error(), ".service") {
+				t.Fatalf("ValidateTargetProfiles() error = %q, want value-free collision error", err)
+			}
+		})
+	}
+}
+
+func TestTargetProfilesAllowSeparateAppPathsAndOwnEnvironmentFiles(t *testing.T) {
+	profiles := testTargetProfiles()
+	production := profiles.Profiles["production"]
+	production.Projects["other-project"] = VPSProjectTarget{
+		Root:            "/srv/projects/other",
+		EnvironmentFile: "/srv/projects/other/shared/.env",
+		Service:         "other-project.service",
+	}
+	profiles.Profiles["production"] = production
+	if err := ValidateTargetProfiles(profiles); err != nil {
+		t.Fatalf("ValidateTargetProfiles() error = %v, want separate app paths and own environment file accepted", err)
+	}
+}
+
+func TestTargetBindingRejectsEnvironmentFileOverManagedPaths(t *testing.T) {
+	binding := VPSProjectTarget{
+		Root:            "/srv/apps/example",
+		BackupRoot:      "/srv/apps/example/backups/postgres",
+		EnvironmentFile: "/srv/apps/example/shared/.env",
+	}
+	for _, environmentPath := range []string{
+		"/srv/apps/example/releases/current/.env",
+		"/srv/apps/example/incoming/.env",
+		"/srv/apps/example/current/.env",
+		"/srv/apps/example/previous/.env",
+	} {
+		binding.EnvironmentFile = environmentPath
+		if err := binding.Validate(); err == nil || !strings.Contains(err.Error(), "environment_file") {
+			t.Errorf("Validate(environment_file=%q) error = %v, want OPS-managed path overlap rejected", environmentPath, err)
+		}
+	}
+	binding.EnvironmentFile = "/srv/apps/example/shared/.env"
+	binding.BackupRoot = "/srv/apps/example/shared"
+	if err := binding.Validate(); err == nil || !strings.Contains(err.Error(), "backup_root") {
+		t.Errorf("Validate(overlapping backup_root) error = %v, want environment-file overlap rejected", err)
+	}
+}
+
 func TestSaveAndLoadTargetProfilesUsePrivatePermissions(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(directory, 0o700); err != nil {

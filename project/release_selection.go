@@ -193,15 +193,26 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 			return fmt.Errorf("pre-rollback backup failed; code was not changed")
 		}
 	}
+	environmentBackup := ""
+	if binding.EnvironmentFile != "" {
+		rollbackID, err := driver.newReleaseID()
+		if err != nil {
+			return fmt.Errorf("create environment rollback identifier")
+		}
+		environmentBackup = binding.EnvironmentFile + ".ops-code-rollback-" + rollbackID
+		if err := driver.applyReleaseEnvironment(ctx, profile.SSH, selected, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, rollbackID); err != nil {
+			return fmt.Errorf("selected code release has no usable runtime environment revision; rollback was not activated; deploy that code with the updated OPS and selected target profile to record its environment")
+		}
+	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, selected); err != nil {
-		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false)
+		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, environmentBackup != "")
 		if recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("activate selected code release")
 	}
 	if err := driver.ensurePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
-		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false)
+		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, environmentBackup != "")
 		if recoveryErr != nil {
 			return recoveryErr
 		}
@@ -212,11 +223,16 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
-		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, "", false)
+		_, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, environmentBackup != "")
 		if recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("selected rollback failed health verification; previous code was restored")
+	}
+	if environmentBackup != "" {
+		if err := driver.removeRemote(ctx, profile.SSH, environmentBackup); err != nil {
+			return AdapterError{Code: "cleanup_failed"}
+		}
 	}
 	if oldCurrent != "" {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, oldCurrent); err != nil {

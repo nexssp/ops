@@ -16,11 +16,12 @@ import (
 // VPSAdapterClient runs the shared built-in VPS adapter in-process. It removes
 // the need to install one nexssp-adapter executable per project.
 type VPSAdapterClient struct {
-	ProfilesPath          string
-	NewProjectSecretStore SecretStoreFactory
-	NewTargetSecretStore  func(string) (SecretStore, error)
-	GitHubReleaseSource   GitHubReleaseRemote
-	Driver                *VPSReleaseDriver
+	ProfilesPath                     string
+	NewProjectSecretStore            SecretStoreFactory
+	NewProjectSecretStoreWithProfile func(ProjectContext, string) (SecretStore, error)
+	NewTargetSecretStore             func(string) (SecretStore, error)
+	GitHubReleaseSource              GitHubReleaseRemote
+	Driver                           *VPSReleaseDriver
 }
 
 // Call routes a request through the same bounded protocol and readiness gates
@@ -47,8 +48,16 @@ func (client VPSAdapterClient) Call(ctx context.Context, request AdapterRequest)
 		Driver:               client.Driver,
 	}
 	storeFactory := client.NewProjectSecretStore
+	if client.NewProjectSecretStoreWithProfile != nil {
+		profileFactory := client.NewProjectSecretStoreWithProfile
+		storeFactory = func(project ProjectContext) (SecretStore, error) {
+			return profileFactory(project, client.selectedProfileName(project))
+		}
+	}
 	if storeFactory == nil {
-		storeFactory = NativeSecretStoreFactory
+		storeFactory = func(project ProjectContext) (SecretStore, error) {
+			return NewProfiledNativeSecretStore(project, client.selectedProfileName(project))
+		}
 	}
 	if err := ServeAdapter(ctx, adapter, storeFactory, bytes.NewReader(payload), &output); err != nil {
 		return AdapterResponse{}, err
@@ -73,7 +82,29 @@ func (client VPSAdapterClient) Call(ctx context.Context, request AdapterRequest)
 	return response, nil
 }
 
+func (client VPSAdapterClient) selectedProfileName(project ProjectContext) string {
+	path := client.ProfilesPath
+	if path == "" {
+		path, _ = DefaultTargetProfilesPath()
+	}
+	if path != "" {
+		if config, err := LoadTargetProfiles(path); err == nil {
+			return selectedTargetProfileName(project, config)
+		}
+	}
+	if project.Manifest.OPS.Deployment != nil {
+		return project.Manifest.OPS.Deployment.Profile
+	}
+	return ""
+}
+
 func (client VPSAdapterClient) projectSecretStore(project ProjectContext) (SecretStore, error) {
+	if client.NewProjectSecretStoreWithProfile != nil {
+		return client.NewProjectSecretStoreWithProfile(project, client.selectedProfileName(project))
+	}
+	if client.NewProjectSecretStore == nil {
+		return NewProfiledNativeSecretStore(project, client.selectedProfileName(project))
+	}
 	factory := client.NewProjectSecretStore
 	if factory == nil {
 		factory = NativeSecretStoreFactory
@@ -623,7 +654,11 @@ func (adapter SharedVPSAdapter) runtimeValues(ctx context.Context, project Proje
 			return nil, fmt.Errorf("runtime setting %q could not be read", binding.Setting)
 		}
 		if !found && required {
-			return nil, fmt.Errorf("required runtime setting %q is unavailable", binding.Setting)
+			settingDescription := fmt.Sprintf("required runtime setting %q", binding.Setting)
+			if binding.Name != binding.Setting {
+				settingDescription += fmt.Sprintf(" for runtime variable %q", binding.Name)
+			}
+			return nil, fmt.Errorf("%s is unavailable for target profile %q; configure it with nexssops setup before deploying", settingDescription, profileName)
 		}
 		if !found {
 			continue

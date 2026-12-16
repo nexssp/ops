@@ -332,16 +332,47 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	if binding.EnvironmentFile == "" && len(values) > 0 {
 		return fmt.Errorf("target profile must configure an external environment_file for declared runtime values")
 	}
+	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
+	if err != nil {
+		readErr := fmt.Errorf("inspect current code release pointer over strict-host SSH: %w", err)
+		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
+			return errors.Join(readErr, fmt.Errorf("clean up unactivated release: %w", cleanupErr))
+		}
+		return readErr
+	}
+	if oldCurrent != "" && !pathWithinReleaseRoot(binding.Root, oldCurrent) {
+		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
+			return cleanupErr
+		}
+		return fmt.Errorf("current release pointer is outside the configured releases directory")
+	}
+	if oldCurrent != "" && binding.EnvironmentFile != "" {
+		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, oldCurrent, binding.EnvironmentFile, nil); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
+				return errors.Join(fmt.Errorf("record the current release's runtime environment revision"), fmt.Errorf("cleanup failed: %w", cleanupErr))
+			}
+			return fmt.Errorf("could not safely record the current release's runtime environment revision; deployment stopped before changing the environment")
+		}
+	}
 	environmentBackup := ""
+	var environmentRevision []byte
 	if len(values) > 0 {
-		environment, err := environmentFile(values)
+		environmentRevision, err = environmentFile(values)
 		if err != nil {
 			return err
 		}
-		defer clear(environment)
+		defer clear(environmentRevision)
 		environmentBackup = binding.EnvironmentFile + ".ops-previous"
-		if err := driver.installEnvironment(ctx, profile.SSH, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, environment); err != nil {
+		if err := driver.installEnvironment(ctx, profile.SSH, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, environmentRevision); err != nil {
 			return AdapterError{Code: "recovery_failed"}
+		}
+	}
+	if binding.EnvironmentFile != "" {
+		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, releasePath, binding.EnvironmentFile, environmentRevision); err != nil {
+			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
+				return errors.Join(fmt.Errorf("save runtime environment revision for code release"), fmt.Errorf("cleanup failed: %w", cleanupErr))
+			}
+			return fmt.Errorf("save runtime environment revision for code release")
 		}
 	}
 	if deployment.Runtime.EnvironmentFileLink != "" {
@@ -353,20 +384,6 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 			}
 			return fmt.Errorf("link external environment file into release")
 		}
-	}
-	oldCurrent, err := driver.readlink(ctx, profile.SSH, currentPath)
-	if err != nil {
-		readErr := fmt.Errorf("inspect current code release pointer over strict-host SSH: %w", err)
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return errors.Join(readErr, fmt.Errorf("clean up unactivated release: %w", cleanupErr))
-		}
-		return readErr
-	}
-	if oldCurrent != "" && !pathWithinReleaseRoot(binding.Root, oldCurrent) {
-		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-			return cleanupErr
-		}
-		return fmt.Errorf("current release pointer is outside the configured releases directory")
 	}
 	if hasConfiguredBackup(deployment) {
 		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "activate", releaseID, releasePath); err != nil {
@@ -382,13 +399,23 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 			workdir = releasePath
 		}
 		if err := driver.runRemoteCommandWithOutput(ctx, profile.SSH, hook.Run, workdir, values); err != nil {
+			variableNames := make([]string, 0, len(values))
+			for name := range values {
+				variableNames = append(variableNames, name)
+			}
+			sort.Strings(variableNames)
+			available := strings.Join(variableNames, ", ")
+			if available == "" {
+				available = "none"
+			}
+			hookFailure := fmt.Errorf("deployment pre-activation hook failed; verify required runtime variables in nexssops setup for the selected target profile (available: %s): %w", available, err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
 				return errors.Join(
-					fmt.Errorf("deployment pre-activation hook failed: %w", err),
+					hookFailure,
 					fmt.Errorf("cleanup after failed pre-activation hook: %w", cleanupErr),
 				)
 			}
-			return fmt.Errorf("deployment pre-activation hook failed: %w", err)
+			return hookFailure
 		}
 	}
 	if deployment.Runtime.PublicDirectory != "" {

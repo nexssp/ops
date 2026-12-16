@@ -24,6 +24,17 @@ type ReadableSettingsStore struct {
 // DefaultReadableSettingsPath returns the per-project user configuration path
 // used for ordinary, non-secret settings.
 func DefaultReadableSettingsPath(project ProjectContext) (string, error) {
+	return defaultReadableSettingsPath(project, "")
+}
+
+func DefaultReadableSettingsPathForProfile(project ProjectContext, profile string) (string, error) {
+	if err := validateVPSProfileNamespace(project, profile); err != nil {
+		return "", err
+	}
+	return defaultReadableSettingsPath(project, profile)
+}
+
+func defaultReadableSettingsPath(project ProjectContext, profile string) (string, error) {
 	if err := project.Validate(); err != nil {
 		return "", err
 	}
@@ -36,6 +47,9 @@ func DefaultReadableSettingsPath(project ProjectContext) (string, error) {
 		identity = "shared:" + project.Manifest.OPS.Adapter + ":" + namespace
 	}
 	digest := sha256.Sum256([]byte(identity))
+	if profile != "" {
+		digest = sha256.Sum256([]byte(identity + "\x00profile:" + profile))
+	}
 	slug := strings.ToLower(strings.TrimSpace(project.Manifest.Project.Name))
 	slug = projectSlugPattern.ReplaceAllString(slug, "-")
 	slug = strings.Trim(slug, "-")

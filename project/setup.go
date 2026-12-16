@@ -34,11 +34,7 @@ func RunSetup(ctx context.Context, project ProjectContext, client AdapterClient,
 	if !ui.Interactive() {
 		return fmt.Errorf("setup requires an interactive terminal")
 	}
-	stateStore, err := newProjectSetupStateStore(project)
-	if err != nil {
-		return fmt.Errorf("open setup settings: %w", err)
-	}
-	return runSetupWithState(ctx, project, client, ui, stateStore)
+	return runSetupWithState(ctx, project, client, ui, nil)
 }
 
 func runSetupWithState(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI, stateStore setupStateStore) error {
@@ -65,12 +61,37 @@ func runSetupWithState(ctx context.Context, project ProjectContext, client Adapt
 			return fmt.Errorf("private VPS target profile is still incomplete; setup stopped")
 		}
 	}
+	if stateStore == nil {
+		var err error
+		if vpsClient, ok := client.(VPSAdapterClient); ok {
+			stateStore, err = newProjectSetupStateStoreForProfile(project, vpsClient.selectedProfileName(project))
+		} else if vpsClient, ok := client.(*VPSAdapterClient); ok {
+			stateStore, err = newProjectSetupStateStoreForProfile(project, vpsClient.selectedProfileName(project))
+		} else {
+			stateStore, err = newProjectSetupStateStore(project)
+		}
+		if err != nil {
+			return fmt.Errorf("open setup settings: %w", err)
+		}
+	}
 	ui.Info(fmt.Sprintf("Setup for %s (%s)", project.Manifest.Project.Name, project.Manifest.OPS.Adapter))
 	for _, provider := range project.Manifest.OPS.Setup.Providers {
 		ui.Info(fmt.Sprintf("Provider: %s — %s", providerDisplayName(provider), provider.URL))
 	}
 	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, false) {
-		settingsPath, err := DefaultReadableSettingsPath(project)
+		var settingsPath string
+		var err error
+		if project.Manifest.OPS.Adapter == "vps" {
+			if vpsClient, ok := client.(VPSAdapterClient); ok {
+				settingsPath, err = DefaultReadableSettingsPathForProfile(project, vpsClient.selectedProfileName(project))
+			} else if vpsClient, ok := client.(*VPSAdapterClient); ok {
+				settingsPath, err = DefaultReadableSettingsPathForProfile(project, vpsClient.selectedProfileName(project))
+			} else {
+				settingsPath, err = DefaultReadableSettingsPath(project)
+			}
+		} else {
+			settingsPath, err = DefaultReadableSettingsPath(project)
+		}
 		if err != nil {
 			return err
 		}

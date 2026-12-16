@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -117,6 +118,44 @@ func TestExplicitSecretNamespaceSharesComponentsAcrossDirectories(t *testing.T) 
 	}
 	if value, found, err := secondStore.Get(context.Background(), "AUTH_TURNSTILE_ENABLED"); err != nil || !found || value != "false" {
 		t.Fatalf("shared toggle = (%q, %t, %v), want false from the API component", value, found, err)
+	}
+}
+
+func TestProfiledVPSSettingsAreIsolatedByProjectAndProfile(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Setup.Settings = []Setting{{ID: "PUBLIC_URL", Type: SettingURL}, {ID: "API_TOKEN", Type: SettingString, Secret: true}}
+	manifest.OPS.Deployment.Environment = nil
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	first := testProjectContext(t, manifest)
+	secondManifest := manifest
+	secondManifest.Project.Name = "other-project"
+	second := testProjectContext(t, secondManifest)
+	backend := newFakeKeyring()
+	stores := make([]SecretStore, 0, 3)
+	for _, item := range []struct {
+		project ProjectContext
+		profile string
+	}{{first, "production"}, {first, "staging"}, {second, "production"}} {
+		store, err := newProfiledNativeSettingsStoreWithBackend(item.project, item.profile, backend, filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stores = append(stores, store)
+	}
+	ctx := context.Background()
+	if err := stores[0].Set(ctx, "PUBLIC_URL", "https://production.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores[0].Set(ctx, "API_TOKEN", "production-secret"); err != nil {
+		t.Fatal(err)
+	}
+	for index, store := range stores[1:] {
+		for _, key := range []string{"PUBLIC_URL", "API_TOKEN"} {
+			if value, found, err := store.Get(ctx, key); err != nil || found {
+				t.Fatalf("store %d unexpectedly saw %s=(%q,%t,%v)", index+1, key, value, found, err)
+			}
+		}
 	}
 }
 

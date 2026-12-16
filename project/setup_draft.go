@@ -47,8 +47,26 @@ func newProjectSetupStateStore(project ProjectContext) (*projectSetupStateStore,
 	return newProjectSetupStateStoreWithBackend(project, newSystemKeyring(), settingsPath)
 }
 
+func newProjectSetupStateStoreForProfile(project ProjectContext, profile string) (*projectSetupStateStore, error) {
+	settingsPath, err := DefaultReadableSettingsPathForProfile(project, profile)
+	if err != nil {
+		return nil, err
+	}
+	return newProjectSetupStateStoreWithBackendAndProfile(project, profile, newSystemKeyring(), settingsPath)
+}
+
 func newProjectSetupStateStoreWithBackend(project ProjectContext, backend keyringBackend, settingsPath string) (*projectSetupStateStore, error) {
-	applied, err := newNativeSettingsStoreWithBackend(project, backend, settingsPath)
+	return newProjectSetupStateStoreWithBackendAndProfile(project, "", backend, settingsPath)
+}
+
+func newProjectSetupStateStoreWithBackendAndProfile(project ProjectContext, profile string, backend keyringBackend, settingsPath string) (*projectSetupStateStore, error) {
+	var applied SecretStore
+	var err error
+	if profile == "" {
+		applied, err = newNativeSettingsStoreWithBackend(project, backend, settingsPath)
+	} else {
+		applied, err = newProfiledNativeSettingsStoreWithBackend(project, profile, backend, settingsPath)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +76,7 @@ func newProjectSetupStateStoreWithBackend(project ProjectContext, backend keyrin
 	}
 	store := &projectSetupStateStore{applied: applied, draftFile: draftFile}
 	if hasSetupSettingClass(project.Manifest.OPS.Setup.Settings, true) {
-		store.secretDrafts, err = newSetupDraftSecretStore(project, backend)
+		store.secretDrafts, err = newSetupDraftSecretStore(project, profile, backend)
 		if err != nil {
 			return nil, err
 		}
@@ -66,8 +84,12 @@ func newProjectSetupStateStoreWithBackend(project ProjectContext, backend keyrin
 	return store, nil
 }
 
-func newSetupDraftSecretStore(project ProjectContext, backend keyringBackend) (SecretStore, error) {
-	service := keyringServiceName(project) + "/setup-draft"
+func newSetupDraftSecretStore(project ProjectContext, profile string, backend keyringBackend) (SecretStore, error) {
+	service := keyringServiceName(project)
+	if profile != "" {
+		service += "/profile/" + profile
+	}
+	service += "/setup-draft"
 	store, err := newKeyringSecretStore(service, backend)
 	if err != nil {
 		return nil, err

@@ -129,6 +129,10 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 	if len(values) == 0 {
 		return fmt.Errorf("no runtime environment values are configured; the existing file was left unchanged")
 	}
+	releasePath, err := driver.syncCurrentEnvironmentRevision(ctx, profile.SSH, binding)
+	if err != nil {
+		return err
+	}
 	contents, err := environmentFile(values)
 	if err != nil {
 		return err
@@ -159,6 +163,20 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 		}
 		return fmt.Errorf("environment update failed health verification; previous environment was restored")
 	}
+	if releasePath != "" {
+		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, releasePath, binding.EnvironmentFile, contents); err != nil {
+			if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, previous); restoreErr != nil {
+				return AdapterError{Code: "recovery_failed"}
+			}
+			if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
+				return AdapterError{Code: "recovery_failed"}
+			}
+			if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
+				return AdapterError{Code: "recovery_failed"}
+			}
+			return fmt.Errorf("runtime environment revision could not be saved for the active code release; previous environment was restored")
+		}
+	}
 	return nil
 }
 
@@ -173,6 +191,10 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable")
 		}
+	}
+	releasePath, err := driver.syncCurrentEnvironmentRevision(ctx, profile.SSH, binding)
+	if err != nil {
+		return err
 	}
 	id, err := driver.newReleaseID()
 	if err != nil {
@@ -201,6 +223,23 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 			return AdapterError{Code: "cleanup_failed"}
 		}
 		return fmt.Errorf("environment undo failed health verification; current environment was restored")
+	}
+	if releasePath != "" {
+		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, releasePath, binding.EnvironmentFile, nil); err != nil {
+			if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, currentBackup); restoreErr != nil {
+				return AdapterError{Code: "recovery_failed"}
+			}
+			if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
+				return AdapterError{Code: "recovery_failed"}
+			}
+			if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
+				return AdapterError{Code: "recovery_failed"}
+			}
+			if cleanupErr := driver.removeRemote(ctx, profile.SSH, currentBackup); cleanupErr != nil {
+				return AdapterError{Code: "cleanup_failed"}
+			}
+			return fmt.Errorf("runtime environment revision could not be saved for the active code release; current environment was restored")
+		}
 	}
 	if err := driver.removeRemote(ctx, profile.SSH, previous); err != nil {
 		return AdapterError{Code: "cleanup_failed"}
@@ -323,23 +362,39 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 			return fmt.Errorf("pre-rollback backup failed; code was not changed")
 		}
 	}
+	environmentBackup := ""
+	if binding.EnvironmentFile != "" {
+		rollbackID, err := driver.newReleaseID()
+		if err != nil {
+			return fmt.Errorf("create environment rollback identifier")
+		}
+		environmentBackup = binding.EnvironmentFile + ".ops-code-rollback-" + rollbackID
+		if err := driver.applyReleaseEnvironment(ctx, profile.SSH, previous, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, rollbackID); err != nil {
+			return fmt.Errorf("previous code release has no usable runtime environment revision; rollback was not activated; deploy that code with the updated OPS and selected target profile to record its environment")
+		}
+	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, previous); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, "", false); recoveryErr != nil {
+		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("activate previous code release")
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, "", false); recoveryErr != nil {
+		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("restart project service after code rollback")
 	}
 	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, "", false); recoveryErr != nil {
+		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
 			return recoveryErr
 		}
 		return fmt.Errorf("project health check did not pass after code rollback")
+	}
+	if environmentBackup != "" {
+		if err := driver.removeRemote(ctx, profile.SSH, environmentBackup); err != nil {
+			return AdapterError{Code: "cleanup_failed"}
+		}
 	}
 	if current != "" {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, current); err != nil {
