@@ -80,7 +80,14 @@ type SetupSpec struct {
 }
 
 // ProviderCatalogSpec selects OPS-owned reusable definitions by extensible category.
-type ProviderCatalogSpec map[string][]string
+type ProviderCatalogSpec map[string][]ProviderCatalogSelection
+
+// ProviderCatalogSelection selects one provider and optionally prefixes all of
+// its generated setting IDs and default environment names.
+type ProviderCatalogSelection struct {
+	Provider string `yaml:"provider" json:"provider"`
+	Prefix   string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+}
 
 // Provider is a typed provider instance presented by the generic setup UX. A
 // type may appear more than once with distinct IDs, for example multiple

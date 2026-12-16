@@ -4,22 +4,36 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+func catalogSelections(providers ...string) []ProviderCatalogSelection {
+	selections := make([]ProviderCatalogSelection, 0, len(providers))
+	for _, provider := range providers {
+		selections = append(selections, ProviderCatalogSelection{Provider: provider})
+	}
+	return selections
+}
+
+func prefixedCatalogSelection(provider, prefix string) ProviderCatalogSelection {
+	return ProviderCatalogSelection{Provider: provider, Prefix: prefix}
+}
 
 func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	manifest := Manifest{
 		Project: ProjectMetadata{Name: "provider-catalog-sample"},
 		OPS: OPSMetadata{
 			Setup: SetupSpec{Catalog: ProviderCatalogSpec{
-				"database":      {"postgresql"},
-				"login":         {"google", "github", "facebook", "apple"},
-				"payments":      {"stripe", "paypal", "przelewy24"},
-				"ai":            {"ollama-cloud", "ollama-local", "deepseek", "openai-compatible", "openai-compatible", "gemini", "inception"},
-				"email":         {"resend", "smtp", "mailgun"},
-				"security":      {"turnstile"},
-				"storage":       {"local-storage", "s3-compatible", "nats-jetstream"},
-				"observability": {"openobserve"},
-				"cache":         {"redis"},
+				"database":      catalogSelections("postgresql"),
+				"login":         catalogSelections("google", "github", "facebook", "apple"),
+				"payments":      catalogSelections("stripe", "paypal", "przelewy24"),
+				"ai":            catalogSelections("ollama-cloud", "ollama-local", "deepseek", "openai-compatible", "openai-compatible", "gemini", "inception"),
+				"email":         catalogSelections("resend", "smtp", "mailgun"),
+				"security":      catalogSelections("turnstile"),
+				"storage":       catalogSelections("local-storage", "s3-compatible", "nats-jetstream"),
+				"observability": catalogSelections("openobserve"),
+				"cache":         catalogSelections("redis"),
 			}},
 			Deployment: &DeploymentSpec{Environment: []EnvironmentBinding{{Name: "BASE_URL"}}},
 		},
@@ -55,8 +69,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		}
 	}
 
-	if len(normalized.OPS.Setup.Settings) != 68 {
-		t.Fatalf("generated setting count = %d, want 68", len(normalized.OPS.Setup.Settings))
+	if len(normalized.OPS.Setup.Settings) != 69 {
+		t.Fatalf("generated setting count = %d, want 69", len(normalized.OPS.Setup.Settings))
 	}
 	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
 	for _, setting := range normalized.OPS.Setup.Settings {
@@ -80,7 +94,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		"OPENAI_COMPATIBLE_2_BASE_URL", "OPENAI_COMPATIBLE_2_API_KEY", "OPENAI_COMPATIBLE_2_MODEL",
 		"RESEND_API_KEY", "MAILGUN_API_KEY", "MAILGUN_DOMAIN", "MAILGUN_ENDPOINT",
 		"SMTP_HOST", "SMTP_PORT", "SMTP_ENCRYPTION", "SMTP_TIMEOUT", "SMTP_AUTH_MODE", "SMTP_USER", "SMTP_PASS",
-		"TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "BLOB_STORE_LOCAL_BASE_URL",
+		"TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "BLOB_STORE_LOCAL_BASE_URL", "REDIS_URL",
 		"S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_FORCE_PATH_STYLE",
 		"NATS_URL", "NATS_BUCKET", "OTEL_AUTH",
 	} {
@@ -89,7 +103,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		}
 	}
 	for id, wantRequired := range map[string]bool{
-		"DATABASE_URL": true, "TURNSTILE_SITE_KEY": true, "TURNSTILE_SECRET_KEY": true,
+		"DATABASE_URL": true, "REDIS_URL": true, "TURNSTILE_SITE_KEY": true, "TURNSTILE_SECRET_KEY": true,
 		"SMTP_HOST": false, "SMTP_USER": false, "SMTP_PASS": false, "RESEND_API_KEY": false, "APPLE_REDIRECT_URI": false,
 	} {
 		if got := settings[id].Required; got != wantRequired {
@@ -100,7 +114,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		t.Errorf("Apple redirect setting = %+v, want optional URL owned by Apple provider", settings["APPLE_REDIRECT_URI"])
 	}
 	for id, wantSecret := range map[string]bool{
-		"DATABASE_URL": true, "GOOGLE_CLIENT_SECRET": true, "GITHUB_CLIENT_SECRET": true,
+		"DATABASE_URL": true, "REDIS_URL": true, "GOOGLE_CLIENT_SECRET": true, "GITHUB_CLIENT_SECRET": true,
 		"APPLE_PRIVATE_KEY_BASE64": true, "STRIPE_SECRET_KEY": true, "STRIPE_WEBHOOK_SECRET": true,
 		"SUBSCRIPTION_STRIPE_WEBHOOK_SECRET": true, "INCEPTION_API_KEY": true, "MAILGUN_API_KEY": true,
 		"P24_REPORT_KEY": true, "P24_CRC_KEY": true,
@@ -134,8 +148,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	if settings["OPENAI_COMPATIBLE_1_API_KEY"].Provider != "openai_compatible_1" || settings["OPENAI_COMPATIBLE_2_API_KEY"].Provider != "openai_compatible_2" {
 		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
 	}
-	if len(normalized.OPS.Deployment.Environment) != 68 {
-		t.Fatalf("runtime binding count = %d, want BASE_URL plus 67 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
+	if len(normalized.OPS.Deployment.Environment) != 69 {
+		t.Fatalf("runtime binding count = %d, want BASE_URL plus 68 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
 	}
 	for _, binding := range normalized.OPS.Deployment.Environment {
 		if binding.Name != binding.Setting {
@@ -155,12 +169,150 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 }
 
+func TestNormalizeCatalogPrefixesEveryProviderFieldAndEnvironmentName(t *testing.T) {
+	manifest := Manifest{OPS: OPSMetadata{
+		Setup: SetupSpec{
+			Catalog: ProviderCatalogSpec{
+				"database": {catalogSelections("postgresql")[0], prefixedCatalogSelection("postgresql", "AUTH_"), prefixedCatalogSelection("postgresql", "PRODUCTS_")},
+				"cache":    {prefixedCatalogSelection("redis", "SESSIONS_"), prefixedCatalogSelection("redis", "RATE_LIMIT_")},
+			},
+			Defaults: map[string]string{"AUTH_DB_MAX_CONNS": "40"},
+		},
+		Deployment: &DeploymentSpec{},
+	}}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+
+	wantProviderIDs := []string{"postgresql", "postgresql_auth", "postgresql_products", "redis_sessions", "redis_rate_limit"}
+	providers := make(map[string]bool, len(normalized.OPS.Setup.Providers))
+	for _, provider := range normalized.OPS.Setup.Providers {
+		providers[provider.ID] = true
+	}
+	for _, id := range wantProviderIDs {
+		if !providers[id] {
+			t.Errorf("generated provider %q is missing; got %#v", id, normalized.OPS.Setup.Providers)
+		}
+	}
+
+	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
+	for _, setting := range normalized.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	for _, id := range []string{
+		"DATABASE_URL", "AUTH_DATABASE_URL", "AUTH_DB_MAX_CONNS", "PRODUCTS_DATABASE_URL", "PRODUCTS_DB_CONN_MAX_LIFETIME",
+		"SESSIONS_REDIS_URL", "RATE_LIMIT_REDIS_URL",
+	} {
+		if _, exists := settings[id]; !exists {
+			t.Errorf("prefixed setting %q is missing", id)
+		}
+	}
+	if settings["AUTH_DATABASE_URL"].Provider != "postgresql_auth" || settings["RATE_LIMIT_REDIS_URL"].Provider != "redis_rate_limit" {
+		t.Errorf("prefixed settings have incorrect provider ownership: AUTH=%q RATE_LIMIT=%q", settings["AUTH_DATABASE_URL"].Provider, settings["RATE_LIMIT_REDIS_URL"].Provider)
+	}
+	if got := settings["AUTH_DB_MAX_CONNS"].Default; got != "40" {
+		t.Errorf("prefixed setting default = %q, want %q", got, "40")
+	}
+	if !settings["SESSIONS_REDIS_URL"].Required || !settings["SESSIONS_REDIS_URL"].Secret {
+		t.Errorf("prefixed Redis URL lost required/secret metadata: %+v", settings["SESSIONS_REDIS_URL"])
+	}
+	bindings := make(map[string]string, len(normalized.OPS.Deployment.Environment))
+	for _, binding := range normalized.OPS.Deployment.Environment {
+		bindings[binding.Name] = binding.Setting
+	}
+	for _, id := range []string{"DATABASE_URL", "AUTH_DATABASE_URL", "PRODUCTS_DATABASE_URL", "SESSIONS_REDIS_URL", "RATE_LIMIT_REDIS_URL"} {
+		if got := bindings[id]; got != id {
+			t.Errorf("runtime binding %q maps to %q, want identical setting name", id, got)
+		}
+	}
+}
+
+func TestNormalizeCatalogPrefixIsGenericForGoogleAndOpenAICompatible(t *testing.T) {
+	manifest := Manifest{OPS: OPSMetadata{Setup: SetupSpec{Catalog: ProviderCatalogSpec{
+		"login": {prefixedCatalogSelection("google", "CUSTOMER_")},
+		"ai":    {prefixedCatalogSelection("openai-compatible", "PRIMARY_")},
+	}}}}
+	normalized, err := normalizeManifest(manifest)
+	if err != nil {
+		t.Fatalf("normalizeManifest() error = %v", err)
+	}
+	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
+	for _, setting := range normalized.OPS.Setup.Settings {
+		settings[setting.ID] = setting
+	}
+	for id, providerID := range map[string]string{
+		"CUSTOMER_GOOGLE_CLIENT_ID":          "google_customer",
+		"CUSTOMER_GOOGLE_CLIENT_SECRET":      "google_customer",
+		"PRIMARY_OPENAI_COMPATIBLE_BASE_URL": "openai_compatible_primary",
+		"PRIMARY_OPENAI_COMPATIBLE_API_KEY":  "openai_compatible_primary",
+		"PRIMARY_OPENAI_COMPATIBLE_MODEL":    "openai_compatible_primary",
+	} {
+		if got := settings[id].Provider; got != providerID {
+			t.Errorf("setting %q provider = %q, want %q", id, got, providerID)
+		}
+	}
+}
+
+func TestNormalizeCatalogRejectsDuplicateAndInvalidPrefixes(t *testing.T) {
+	duplicate := Manifest{OPS: OPSMetadata{Setup: SetupSpec{Catalog: ProviderCatalogSpec{
+		"database": {prefixedCatalogSelection("postgresql", "AUTH_"), prefixedCatalogSelection("postgresql", "AUTH_")},
+	}}}}
+	if _, err := normalizeManifest(duplicate); err == nil || !strings.Contains(err.Error(), "duplicate provider instance") {
+		t.Fatalf("normalizeManifest(duplicate prefix) error = %v, want duplicate provider selection error", err)
+	}
+
+	for _, prefix := range []string{"AUTH", "_AUTH_", "AUTH__", "1AUTH_", "AUTH-", "AUTH__DB_"} {
+		t.Run(prefix, func(t *testing.T) {
+			manifest := Manifest{OPS: OPSMetadata{Setup: SetupSpec{Catalog: ProviderCatalogSpec{
+				"cache": {prefixedCatalogSelection("redis", prefix)},
+			}}}}
+			if _, err := normalizeManifest(manifest); err == nil || !strings.Contains(err.Error(), "prefix") {
+				t.Fatalf("normalizeManifest(prefix=%q) error = %v, want invalid prefix error", prefix, err)
+			}
+		})
+	}
+}
+
+func TestProviderCatalogSelectionYAMLAcceptsScalarsAndStrictMappings(t *testing.T) {
+	var scalar ProviderCatalogSelection
+	if err := yaml.Unmarshal([]byte("postgresql"), &scalar); err != nil {
+		t.Fatalf("unmarshal legacy scalar: %v", err)
+	}
+	if scalar != (ProviderCatalogSelection{Provider: "postgresql"}) {
+		t.Fatalf("legacy scalar selection = %+v", scalar)
+	}
+
+	var mapping ProviderCatalogSelection
+	if err := yaml.Unmarshal([]byte("provider: postgresql\nprefix: AUTH_\n"), &mapping); err != nil {
+		t.Fatalf("unmarshal prefixed mapping: %v", err)
+	}
+	if mapping != (ProviderCatalogSelection{Provider: "postgresql", Prefix: "AUTH_"}) {
+		t.Fatalf("prefixed mapping selection = %+v", mapping)
+	}
+
+	for _, input := range []string{
+		"provider: redis\ninstance: sessions\n",
+		"provider: redis\nextra: value\n",
+		"provider: redis\nprefix: FIRST_\nprefix: SECOND_\n",
+		"prefix: AUTH_\n",
+		"provider: true\n",
+	} {
+		t.Run(strings.ReplaceAll(strings.TrimSpace(input), "\n", "/"), func(t *testing.T) {
+			var selection ProviderCatalogSelection
+			if err := yaml.Unmarshal([]byte(input), &selection); err == nil {
+				t.Fatalf("unmarshal selection %q unexpectedly succeeded: %+v", input, selection)
+			}
+		})
+	}
+}
+
 func TestNormalizeProviderCatalogCanSkipRuntimeEnvironmentBindings(t *testing.T) {
 	environmentFromCatalog := false
 	manifest := Manifest{
 		Project: ProjectMetadata{Name: "custom-environment-layout"},
 		OPS: OPSMetadata{
-			Setup: SetupSpec{Catalog: ProviderCatalogSpec{"login": {"google"}}},
+			Setup: SetupSpec{Catalog: ProviderCatalogSpec{"login": catalogSelections("google")}},
 			Deployment: &DeploymentSpec{
 				EnvironmentFromCatalog: &environmentFromCatalog,
 				Environment:            []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}},
@@ -186,7 +338,7 @@ func TestOpenObserveAuthSettingIsExcludedFromInferenceAndExplicitBindings(t *tes
 		OPS: OPSMetadata{
 			Version: ManifestVersion,
 			Adapter: "vps",
-			Setup:   SetupSpec{Catalog: ProviderCatalogSpec{"observability": {"openobserve"}}},
+			Setup:   SetupSpec{Catalog: ProviderCatalogSpec{"observability": catalogSelections("openobserve")}},
 			Deployment: &DeploymentSpec{
 				Version:                 DeploymentSchemaVersion,
 				Driver:                  "vps",
@@ -271,6 +423,7 @@ func TestBuiltinProviderCatalogIncludesProviderOwnedFields(t *testing.T) {
 		"turnstile": "TURNSTILE_SITE_KEY", "resend": "RESEND_API_KEY", "smtp": "SMTP_ENCRYPTION",
 		"postgresql": "DATABASE_URL", "openobserve": "OTEL_AUTH", "inception": "INCEPTION_API_KEY",
 		"mailgun": "MAILGUN_API_KEY", "stripe": "STRIPE_PUBLIC_KEY", "paypal": "PAYPAL_SANDBOX_MODE", "przelewy24": "P24_CRC_KEY",
+		"redis": "REDIS_URL",
 	} {
 		found := false
 		for _, field := range catalog[providerID].Fields {
@@ -320,8 +473,15 @@ func TestProviderCatalogListAndInfoUseEmbeddedDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupProviderCatalog(openai-compatible) error = %v", err)
 	}
-	if !openAICompatible.AllowMultipleInstances || len(openAICompatible.Fields) != 3 || openAICompatible.Fields[0].Name != "{{PREFIX}}_BASE_URL" || !openAICompatible.Fields[0].InstanceTemplate {
+	if len(openAICompatible.Fields) != 3 || openAICompatible.Fields[0].Name != "OPENAI_COMPATIBLE_BASE_URL" {
 		t.Fatalf("unexpected OpenAI-compatible catalog details: %+v", openAICompatible)
+	}
+	redis, err := LookupProviderCatalog("cache", "redis")
+	if err != nil {
+		t.Fatalf("LookupProviderCatalog(redis) error = %v", err)
+	}
+	if len(redis.Fields) != 1 || redis.Fields[0].Name != "REDIS_URL" || !redis.Fields[0].Required || !redis.Fields[0].Secret {
+		t.Fatalf("unexpected Redis catalog details: %+v", redis)
 	}
 }
 
@@ -351,7 +511,7 @@ func TestNormalizeManifestInfersRuntimeEnvironmentFromSettings(t *testing.T) {
 		Project: ProjectMetadata{Name: "environment-inference"},
 		OPS: OPSMetadata{
 			Setup: SetupSpec{
-				Catalog: ProviderCatalogSpec{"login": {"google"}},
+				Catalog: ProviderCatalogSpec{"login": catalogSelections("google")},
 				Settings: []Setting{
 					{ID: "DATABASE_URL"},
 					{ID: "SETUP_ONLY"},
@@ -444,7 +604,7 @@ func TestNormalizeManifestInfersSettingLabelFromID(t *testing.T) {
 
 func TestNormalizeManifestMergesCatalogWithInferredRuntimeBinding(t *testing.T) {
 	manifest := Manifest{OPS: OPSMetadata{
-		Setup:      SetupSpec{Catalog: ProviderCatalogSpec{"login": {"google"}}},
+		Setup:      SetupSpec{Catalog: ProviderCatalogSpec{"login": catalogSelections("google")}},
 		Deployment: &DeploymentSpec{Environment: []EnvironmentBinding{{Name: "GOOGLE_CLIENT_ID"}}},
 	}}
 	normalized, err := normalizeManifest(manifest)
@@ -468,7 +628,7 @@ func TestNormalizeProviderDefaultOverrides(t *testing.T) {
 			Version: ManifestVersion,
 			Adapter: "sample",
 			Setup: SetupSpec{
-				Catalog:  ProviderCatalogSpec{"database": {"postgresql"}},
+				Catalog:  ProviderCatalogSpec{"database": catalogSelections("postgresql")},
 				Defaults: map[string]string{"DB_MAX_CONNS": "50"},
 			},
 		},
@@ -499,7 +659,7 @@ func TestNormalizeProviderDefaultOverrides(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := Manifest{OPS: OPSMetadata{Setup: SetupSpec{
-				Catalog:  ProviderCatalogSpec{"database": {"postgresql"}},
+				Catalog:  ProviderCatalogSpec{"database": catalogSelections("postgresql")},
 				Defaults: defaults,
 			}}}
 			if _, err := normalizeManifest(candidate); err == nil {
@@ -516,12 +676,12 @@ func TestNormalizeBuiltinProviderCatalogRejectsInvalidSelections(t *testing.T) {
 		settings      []Setting
 		wantSubstring string
 	}{
-		{name: "unknown provider", catalog: ProviderCatalogSpec{"login": {"microsoft"}}, wantSubstring: "unknown provider"},
-		{name: "wrong category", catalog: ProviderCatalogSpec{"login": {"paypal"}}, wantSubstring: "unknown provider"},
-		{name: "duplicate provider", catalog: ProviderCatalogSpec{"login": {"google", "google"}}, wantSubstring: "duplicate provider instance"},
+		{name: "unknown provider", catalog: ProviderCatalogSpec{"login": catalogSelections("microsoft")}, wantSubstring: "unknown provider"},
+		{name: "wrong category", catalog: ProviderCatalogSpec{"login": catalogSelections("paypal")}, wantSubstring: "unknown provider"},
+		{name: "duplicate provider prefix", catalog: ProviderCatalogSpec{"login": {prefixedCatalogSelection("google", "WORK_"), prefixedCatalogSelection("google", "WORK_")}}, wantSubstring: "duplicate provider instance"},
 		{
 			name:          "conflicting generated setting",
-			catalog:       ProviderCatalogSpec{"login": {"google"}},
+			catalog:       ProviderCatalogSpec{"login": catalogSelections("google")},
 			settings:      []Setting{{ID: "GOOGLE_CLIENT_ID", Label: "Google ID", Type: SettingString}},
 			wantSubstring: "conflicts with project setting",
 		},

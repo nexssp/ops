@@ -18,7 +18,15 @@ ops:
   setup:
     catalog:
       database:
-        - postgresql
+        - provider: postgresql
+          prefix: AUTH_
+        - provider: postgresql
+          prefix: PRODUCTS_
+      cache:
+        - provider: redis
+          prefix: SESSIONS_
+        - provider: redis
+          prefix: RATE_LIMIT_
       login:
         - google
       payments:
@@ -31,7 +39,7 @@ ops:
         - openai-compatible
         - openai-compatible
     defaults:
-      DB_MAX_CONNS: "50"
+      AUTH_DB_MAX_CONNS: "50"
     settings:
       - id: BASE_URL
         label: Public service URL
@@ -41,9 +49,9 @@ ops:
         required: false
 ```
 
-The `ops.version` value is required and currently must be `1`. Adapter-backed projects require a lowercase `ops.adapter` identifier. Provider definitions—including names, documentation links, categories, types, and standard environment-field schemas—live in the versioned OPS-owned [`project/providers.yml`](../project/providers.yml), embedded in the Go binary and used by both provider inspection commands and manifest loading. Select providers by ID only under `ops.setup.catalog.<category>`; each entry is a string such as `postgresql`, not a project-authored schema. Projects declare only app-specific settings, mappings, and defaults. `ops.setup.defaults` can override a non-secret catalog or app setting's default by ID without restating its field schema. When a provider allows multiple instances, repeat its ID; OPS generates distinct provider and field IDs (for example, `OPENAI_COMPATIBLE_1_BASE_URL` and `OPENAI_COMPATIBLE_2_BASE_URL`). `nexssops providers list` and `nexssops providers info <category>/<id>` inspect this same embedded catalog without requiring a project manifest. Provider and setting IDs must be unique, and catalog URLs must be absolute HTTP or HTTPS links without embedded credentials. A setting defaults to type `string` and `required: true`; set `required: false` only for optional values. Catalog entries and generated settings describe configuration only; login, payment, email, security, and AI behavior remains in the project. `project.secret_namespace` is optional; use the same explicit namespace in separate manifests only when they intentionally share settings. Without it, project folders remain isolated.
+The `ops.version` value is required and currently must be `1`. Adapter-backed projects require a lowercase `ops.adapter` identifier. Provider definitions—including names, documentation links, categories, types, and standard environment-field schemas—live in the versioned OPS-owned [`project/providers.yml`](../project/providers.yml), embedded in the Go binary and used by both provider inspection commands and manifest loading. Select providers under `ops.setup.catalog.<category>` using a legacy scalar such as `postgresql`, or a mapping with `provider` and an optional `prefix`. A prefix is an environment-name prefix ending in `_`; OPS prepends it to every setting name owned by that selection, and the generated runtime binding uses the same prefixed name. For example, `AUTH_` on PostgreSQL creates `AUTH_DATABASE_URL`, `AUTH_DB_MAX_CONNS`, and the other `AUTH_...` fields; `RATE_LIMIT_` on Redis creates `RATE_LIMIT_REDIS_URL`. Prefixes also create stable provider IDs such as `postgresql_auth`, `postgresql_products`, `redis_sessions`, and `redis_rate_limit`, which own their generated settings. An unprefixed singleton keeps its existing provider and setting IDs; repeated legacy scalar selections retain their numbered OpenAI-compatible names such as `OPENAI_COMPATIBLE_1_BASE_URL` and `OPENAI_COMPATIBLE_2_BASE_URL`. Repeating the same provider prefix is rejected as a duplicate provider selection. Projects declare only app-specific settings, mappings, and defaults. `ops.setup.defaults` can override a non-secret catalog or app setting's default by ID without restating its field schema. `nexssops providers list` and `nexssops providers info <category>/<id>` inspect this same embedded catalog without requiring a project manifest. Provider and setting IDs must be unique, and catalog URLs must be absolute HTTP or HTTPS links without embedded credentials. A setting defaults to type `string` and `required: true`; set `required: false` only for optional values. Catalog entries and generated settings describe configuration only; login, payment, email, security, and AI behavior remains in the project. `project.secret_namespace` is optional; use the same explicit namespace in separate manifests only when they intentionally share settings. Without it, project folders remain isolated.
 
-Reusable provider credentials and connection options belong to the selected provider definition—for example, SMTP transport options, a mail service's API key/domain/region host, and payment API or webhook credentials. Keep app-specific choices such as URL-derived OAuth callbacks, sender identity, feature flags, and business-specific policy in the project's own settings rather than the global provider catalog.
+Reusable provider credentials and connection options belong to the selected provider definition—for example, SMTP transport options, a mail service's API key/domain/region host, and payment API or webhook credentials. Keep app-specific choices such as URL-derived OAuth callbacks, sender identity, feature flags, and business-specific policy in the project's own settings rather than the global provider catalog. A VPS project using `ops.deployment.redis_acl` receives its Redis connection environment from that deployment feature; the VPS examples therefore keep the Redis ACL administrator secret as a project setting and do not also select the standalone Redis URL field.
 
 A setting `label` is optional; when omitted, OPS uses its `id` as the displayed label.
 

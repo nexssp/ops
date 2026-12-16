@@ -442,9 +442,6 @@ func handleProjectProviders(args []string) error {
 			if field.Default != "" {
 				fmt.Printf("; default=%s", field.Default)
 			}
-			if field.InstanceTemplate {
-				fmt.Print("; per-instance template")
-			}
 			fmt.Println(")")
 			if field.ConditionalNotes != "" {
 				fmt.Printf("    Notes: %s\n", field.ConditionalNotes)

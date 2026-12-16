@@ -26,7 +26,7 @@ func TestRunSetupExitNeverApplies(t *testing.T) {
 
 func TestRunSetupShowsProviderTypesAndSettingsStorage(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Catalog["login"] = []string{"google"}
+	manifest.OPS.Setup.Catalog["login"] = catalogSelections("google")
 	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
 		Setting{ID: "PUBLIC_URL", Label: "Service URL", Type: SettingURL, Provider: "google"},
 	)
@@ -298,7 +298,7 @@ func TestRunSetupGroupsUnlinkedOrdinaryAndSecretSettingsTogether(t *testing.T) {
 
 func TestRunSetupGroupsProviderFieldsAndStaysInProviderMenu(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Catalog["login"] = []string{"google"}
+	manifest.OPS.Setup.Catalog["login"] = catalogSelections("google")
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "DATABASE_URL", Status: CheckReady, Required: true}}}}
 	ui := &fakeSetupUI{
@@ -328,7 +328,7 @@ func TestRunSetupGroupsProviderFieldsAndStaysInProviderMenu(t *testing.T) {
 
 func TestRunSetupShowsTurnstileAsOneSecuritySetupItem(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Catalog["security"] = []string{"turnstile"}
+	manifest.OPS.Setup.Catalog["security"] = catalogSelections("turnstile")
 	project := testProjectContext(t, manifest)
 	client := &fakeAdapterClient{readinessQueue: [][]Check{{
 		{ID: "DATABASE_URL", Status: CheckReady, Required: true},

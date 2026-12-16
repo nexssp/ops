@@ -16,8 +16,7 @@ import (
 var providerCatalogYAML []byte
 
 const (
-	providerCatalogVersion    = 1
-	instancePrefixPlaceholder = "{{PREFIX}}"
+	providerCatalogVersion = 1
 )
 
 type providerCatalogFile struct {
@@ -26,18 +25,16 @@ type providerCatalogFile struct {
 }
 
 type catalogProviderDefinition struct {
-	Name                   string                     `yaml:"name"`
-	Purpose                string                     `yaml:"purpose"`
-	DocsURL                string                     `yaml:"docs_url"`
-	Category               string                     `yaml:"category"`
-	Type                   string                     `yaml:"type"`
-	AllowMultipleInstances bool                       `yaml:"allow_multiple_instances,omitempty"`
-	Fields                 []catalogSettingDefinition `yaml:"fields,omitempty"`
+	Name     string                     `yaml:"name"`
+	Purpose  string                     `yaml:"purpose"`
+	DocsURL  string                     `yaml:"docs_url"`
+	Category string                     `yaml:"category"`
+	Type     string                     `yaml:"type"`
+	Fields   []catalogSettingDefinition `yaml:"fields,omitempty"`
 }
 
 type catalogSettingDefinition struct {
-	Name             string      `yaml:"name,omitempty"`
-	NameTemplate     string      `yaml:"name_template,omitempty"`
+	Name             string      `yaml:"name"`
 	ConditionalNotes string      `yaml:"conditional_notes,omitempty"`
 	Type             SettingType `yaml:"type"`
 	Required         bool        `yaml:"required,omitempty"`
@@ -48,14 +45,13 @@ type catalogSettingDefinition struct {
 // ProviderCatalogEntry is an OPS-owned reusable provider definition returned by
 // the catalog inspection API. It describes setup fields, not runtime support.
 type ProviderCatalogEntry struct {
-	ID                     string
-	Name                   string
-	Purpose                string
-	DocsURL                string
-	Category               string
-	Type                   string
-	AllowMultipleInstances bool
-	Fields                 []ProviderCatalogField
+	ID       string
+	Name     string
+	Purpose  string
+	DocsURL  string
+	Category string
+	Type     string
+	Fields   []ProviderCatalogField
 }
 
 // ProviderCatalogField describes one standard environment setting owned by a
@@ -67,7 +63,67 @@ type ProviderCatalogField struct {
 	Default          string
 	Secret           bool
 	ConditionalNotes string
-	InstanceTemplate bool
+}
+
+// UnmarshalYAML accepts a legacy scalar provider ID or a provider/prefix mapping.
+func (selection *ProviderCatalogSelection) UnmarshalYAML(node *yaml.Node) error {
+	if selection == nil {
+		return fmt.Errorf("provider catalog selection is nil")
+	}
+	node = yamlAliasTarget(node)
+	if node == nil {
+		return fmt.Errorf("provider catalog selection must be a string or mapping")
+	}
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if node.Tag != "!!str" {
+			return fmt.Errorf("provider catalog selection must be a string or mapping")
+		}
+		selection.Provider = node.Value
+		selection.Prefix = ""
+		return nil
+	case yaml.MappingNode:
+		seen := make(map[string]struct{}, len(node.Content)/2)
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key := node.Content[index]
+			value := node.Content[index+1]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+				return fmt.Errorf("provider catalog selection keys must be strings")
+			}
+			if _, exists := seen[key.Value]; exists {
+				return fmt.Errorf("provider catalog selection repeats field %q", key.Value)
+			}
+			seen[key.Value] = struct{}{}
+			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+				return fmt.Errorf("provider catalog selection field %q must be a string", key.Value)
+			}
+			switch key.Value {
+			case "provider":
+				selection.Provider = value.Value
+			case "prefix":
+				selection.Prefix = value.Value
+			default:
+				return fmt.Errorf("unknown provider catalog selection field %q", key.Value)
+			}
+		}
+		if _, exists := seen["provider"]; !exists {
+			return fmt.Errorf("provider catalog selection requires provider")
+		}
+		return nil
+	default:
+		return fmt.Errorf("provider catalog selection must be a string or mapping")
+	}
+}
+
+// MarshalYAML preserves scalar shorthand when a selection has no prefix.
+func (selection ProviderCatalogSelection) MarshalYAML() (any, error) {
+	if selection.Prefix == "" {
+		return selection.Provider, nil
+	}
+	return struct {
+		Provider string `yaml:"provider"`
+		Prefix   string `yaml:"prefix"`
+	}{Provider: selection.Provider, Prefix: selection.Prefix}, nil
 }
 
 var (
@@ -118,28 +174,22 @@ func LookupProviderCatalog(category, id string) (ProviderCatalogEntry, error) {
 
 func exportedProviderCatalogEntry(id string, definition catalogProviderDefinition) ProviderCatalogEntry {
 	entry := ProviderCatalogEntry{
-		ID:                     id,
-		Name:                   definition.Name,
-		Purpose:                definition.Purpose,
-		DocsURL:                definition.DocsURL,
-		Category:               definition.Category,
-		Type:                   definition.Type,
-		AllowMultipleInstances: definition.AllowMultipleInstances,
-		Fields:                 make([]ProviderCatalogField, 0, len(definition.Fields)),
+		ID:       id,
+		Name:     definition.Name,
+		Purpose:  definition.Purpose,
+		DocsURL:  definition.DocsURL,
+		Category: definition.Category,
+		Type:     definition.Type,
+		Fields:   make([]ProviderCatalogField, 0, len(definition.Fields)),
 	}
 	for _, field := range definition.Fields {
-		name := field.Name
-		if name == "" {
-			name = field.NameTemplate
-		}
 		entry.Fields = append(entry.Fields, ProviderCatalogField{
-			Name:             name,
+			Name:             field.Name,
 			Type:             field.Type,
 			Required:         field.Required,
 			Default:          field.Default,
 			Secret:           field.Secret,
 			ConditionalNotes: field.ConditionalNotes,
-			InstanceTemplate: field.NameTemplate != "",
 		})
 	}
 	return entry
@@ -192,18 +242,9 @@ func decodeProviderCatalog(data []byte) (map[string]catalogProviderDefinition, e
 
 func validateCatalogFields(providerID string, definitions []catalogSettingDefinition, seen map[string]string) error {
 	for index, definition := range definitions {
-		if (definition.Name == "") == (definition.NameTemplate == "") {
-			return fmt.Errorf("OPS provider catalog provider %q field %d must define exactly one of name or name_template", providerID, index)
-		}
 		name := definition.Name
-		if definition.NameTemplate != "" {
-			if strings.Count(definition.NameTemplate, instancePrefixPlaceholder) != 1 {
-				return fmt.Errorf("OPS provider catalog provider %q field %d must use exactly one %s placeholder", providerID, index, instancePrefixPlaceholder)
-			}
-			name = strings.Replace(definition.NameTemplate, instancePrefixPlaceholder, "OPENAI_COMPATIBLE_1", 1)
-		}
 		if !manifestIDPattern.MatchString(name) {
-			return fmt.Errorf("OPS provider catalog provider %q field %d has an invalid name or template", providerID, index)
+			return fmt.Errorf("OPS provider catalog provider %q field %d has an invalid name", providerID, index)
 		}
 		if !validSettingType(definition.Type) {
 			return fmt.Errorf("OPS provider catalog provider %q field %q has unsupported type %q", providerID, name, definition.Type)
@@ -220,12 +261,10 @@ func validateCatalogFields(providerID string, definitions []catalogSettingDefini
 				return fmt.Errorf("OPS provider catalog provider %q field %q has an invalid default", providerID, name)
 			}
 		}
-		if definition.Name != "" {
-			if previous, exists := seen[name]; exists {
-				return fmt.Errorf("OPS provider catalog field %q is declared by both %q and %q", name, previous, providerID)
-			}
-			seen[name] = providerID
+		if previous, exists := seen[name]; exists {
+			return fmt.Errorf("OPS provider catalog field %q is declared by both %q and %q", name, previous, providerID)
 		}
+		seen[name] = providerID
 	}
 	return nil
 }
@@ -241,14 +280,16 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 	setup.Defaults = cloneProviderDefaults(setup.Defaults)
 	catalog := make(ProviderCatalogSpec, len(setup.Catalog))
 	for category, selections := range setup.Catalog {
-		catalog[category] = append([]string(nil), selections...)
+		catalog[category] = append([]ProviderCatalogSelection(nil), selections...)
 	}
 	setup.Catalog = catalog
 
-	selectedCounts := make(map[string]int)
+	unprefixedCounts := make(map[string]int)
 	for _, selections := range setup.Catalog {
-		for _, id := range selections {
-			selectedCounts[id]++
+		for _, selection := range selections {
+			if selection.Prefix == "" {
+				unprefixedCounts[selection.Provider]++
+			}
 		}
 	}
 	providerOccurrences := make(map[string]int)
@@ -298,13 +339,18 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 		if !adapterIDPattern.MatchString(category) {
 			return Manifest{}, fmt.Errorf("ops.setup.catalog category %q must be a lowercase identifier", category)
 		}
-		for _, catalogID := range setup.Catalog[category] {
+		for _, selection := range setup.Catalog[category] {
+			catalogID := selection.Provider
 			definition, exists := definitions[catalogID]
 			if !exists || definition.Category != category {
 				return Manifest{}, fmt.Errorf("ops.setup.catalog.%s references unknown provider %q", category, catalogID)
 			}
-			providerOccurrences[catalogID]++
-			providerID, environmentPrefix, instanceLabel, err := catalogInstance(catalogID, definition, selectedCounts[catalogID], providerOccurrences[catalogID])
+			occurrence := 0
+			if selection.Prefix == "" {
+				providerOccurrences[catalogID]++
+				occurrence = providerOccurrences[catalogID]
+			}
+			providerID, environmentPrefix, instanceLabel, err := catalogInstance(catalogID, selection, unprefixedCounts[catalogID], occurrence)
 			if err != nil {
 				return Manifest{}, err
 			}
@@ -326,9 +372,9 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 			})
 
 			for _, field := range definition.Fields {
-				settingID := field.Name
-				if field.NameTemplate != "" {
-					settingID = strings.Replace(field.NameTemplate, instancePrefixPlaceholder, environmentPrefix, 1)
+				settingID, err := catalogSettingID(field, selection, catalogID, unprefixedCounts[catalogID], environmentPrefix)
+				if err != nil {
+					return Manifest{}, fmt.Errorf("provider %q: %w", providerID, err)
 				}
 				setting := Setting{
 					ID:          settingID,
@@ -441,18 +487,58 @@ func isSetupOnlySecretSetting(manifest Manifest, settingID string) bool {
 	return deployment.Artifact.GitHubRelease != nil && deployment.Artifact.GitHubRelease.TokenSetting == settingID
 }
 
-func catalogInstance(catalogID string, definition catalogProviderDefinition, total, occurrence int) (string, string, string, error) {
-	if total > 1 {
-		if !definition.AllowMultipleInstances {
-			return "", "", "", fmt.Errorf("duplicate provider instance %q is not allowed", catalogID)
+func catalogInstance(catalogID string, selection ProviderCatalogSelection, total, occurrence int) (string, string, string, error) {
+	providerPrefix := strings.ReplaceAll(catalogID, "-", "_")
+	if selection.Prefix != "" {
+		prefix, suffix, err := normalizeCatalogPrefix(selection.Prefix)
+		if err != nil {
+			return "", "", "", err
 		}
-		providerID := fmt.Sprintf("%s_%d", strings.ReplaceAll(catalogID, "-", "_"), occurrence)
+		providerID := providerPrefix + "_" + suffix
+		if !manifestIDPattern.MatchString(providerID) {
+			return "", "", "", fmt.Errorf("provider %q creates an invalid prefixed ID", catalogID)
+		}
+		return providerID, strings.TrimSuffix(prefix, "_"), strings.ReplaceAll(suffix, "_", "-"), nil
+	}
+	if total > 1 {
+		providerID := fmt.Sprintf("%s_%d", providerPrefix, occurrence)
 		if !manifestIDPattern.MatchString(providerID) {
 			return "", "", "", fmt.Errorf("provider %q creates an invalid instance ID", catalogID)
 		}
 		return providerID, strings.ToUpper(providerID), fmt.Sprintf("instance %d", occurrence), nil
 	}
-	return catalogID, strings.ToUpper(strings.ReplaceAll(catalogID, "-", "_")), "", nil
+	return catalogID, strings.ToUpper(providerPrefix), "", nil
+}
+
+func normalizeCatalogPrefix(prefix string) (string, string, error) {
+	normalized := strings.ToUpper(prefix)
+	if !strings.HasSuffix(normalized, "_") {
+		return "", "", fmt.Errorf("provider prefix %q must end with an underscore", prefix)
+	}
+	name := strings.TrimSuffix(normalized, "_")
+	if name == "" || name[0] == '_' || strings.HasSuffix(name, "_") || strings.Contains(name, "__") || strings.Contains(name, "-") || !manifestIDPattern.MatchString(name) {
+		return "", "", fmt.Errorf("provider prefix %q is not a valid environment-name prefix", prefix)
+	}
+	return normalized, strings.ToLower(name), nil
+}
+
+func catalogSettingID(field catalogSettingDefinition, selection ProviderCatalogSelection, catalogID string, total int, environmentPrefix string) (string, error) {
+	settingID := field.Name
+	if selection.Prefix != "" {
+		prefix, _, err := normalizeCatalogPrefix(selection.Prefix)
+		if err != nil {
+			return "", err
+		}
+		settingID = prefix + settingID
+	} else if total > 1 {
+		fieldPrefix := strings.ToUpper(strings.ReplaceAll(catalogID, "-", "_")) + "_"
+		settingName := strings.TrimPrefix(field.Name, fieldPrefix)
+		settingID = environmentPrefix + "_" + settingName
+	}
+	if !manifestIDPattern.MatchString(settingID) {
+		return "", fmt.Errorf("field name %q is invalid after prefix expansion", settingID)
+	}
+	return settingID, nil
 }
 
 func cloneProviderDefaults(values map[string]string) map[string]string {

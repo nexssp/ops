@@ -413,7 +413,7 @@ func TestProviderCatalogCLIListAndInfoUseEmbeddedCatalog(t *testing.T) {
 	infoOutput := captureProviderCommandOutput(t, func() error {
 		return handleProjectProviders([]string{"info", "ai/openai-compatible"})
 	})
-	if !strings.Contains(infoOutput, "ai/openai-compatible") || !strings.Contains(infoOutput, "{{PREFIX}}_BASE_URL") || !strings.Contains(infoOutput, "not claim the project implements") {
+	if !strings.Contains(infoOutput, "ai/openai-compatible") || !strings.Contains(infoOutput, "OPENAI_COMPATIBLE_BASE_URL") || !strings.Contains(infoOutput, "not claim the project implements") {
 		t.Fatalf("providers info output does not expose catalog fields and scope: %s", infoOutput)
 	}
 }

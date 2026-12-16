@@ -8,8 +8,6 @@ ops:
   adapter: vps
   setup:
     catalog:
-      cache:
-        - redis
       database:
         - postgresql
       email:
@@ -23,7 +21,6 @@ ops:
         label: Redis provisioning credential
         description: Target administrator credential used only to provision the project's restricted Redis ACL account.
         secret: true
-        provider: redis
       - id: AUTH_PUBLIC_ORIGIN
         label: Public UI and API origin
         description: Exact HTTPS origin serving both the UI and the Auth API.

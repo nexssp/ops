@@ -426,7 +426,7 @@ func TestValidateRejectsUnknownProviderAndInvalidCatalogCategory(t *testing.T) {
 	}
 
 	manifest = validManifest()
-	manifest.OPS.Setup.Catalog["Invalid Category"] = []string{"postgresql"}
+	manifest.OPS.Setup.Catalog["Invalid Category"] = catalogSelections("postgresql")
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "lowercase identifier") {
 		t.Fatalf("Validate() error = %v, want invalid catalog category rejected", err)
 	}
@@ -434,8 +434,8 @@ func TestValidateRejectsUnknownProviderAndInvalidCatalogCategory(t *testing.T) {
 
 func TestValidateSupportsRepeatedTypedProviderInstances(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Catalog["login"] = []string{"google"}
-	manifest.OPS.Setup.Catalog["ai"] = []string{"openai-compatible", "openai-compatible"}
+	manifest.OPS.Setup.Catalog["login"] = catalogSelections("google")
+	manifest.OPS.Setup.Catalog["ai"] = catalogSelections("openai-compatible", "openai-compatible")
 	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings,
 		Setting{ID: "GOOGLE_REDIRECT_URL", Label: "Google redirect URL", Type: SettingURL, Provider: "google"},
 		Setting{ID: "OPENAI_PRIMARY_KEY", Label: "Primary endpoint API key", Type: SettingString, Secret: true, Provider: "openai_compatible_1"},
@@ -448,7 +448,10 @@ func TestValidateSupportsRepeatedTypedProviderInstances(t *testing.T) {
 
 func TestValidateRejectsDuplicateIDsAcrossManifestSections(t *testing.T) {
 	manifest := validManifest()
-	manifest.OPS.Setup.Catalog["database"] = append(manifest.OPS.Setup.Catalog["database"], "postgresql")
+	manifest.OPS.Setup.Catalog["database"] = append(manifest.OPS.Setup.Catalog["database"],
+		prefixedCatalogSelection("postgresql", "AUTH_"),
+		prefixedCatalogSelection("postgresql", "AUTH_"),
+	)
 	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "duplicate provider instance") {
 		t.Fatalf("Validate() error = %v, want duplicate catalog provider selection error", err)
 	}
@@ -745,7 +748,7 @@ func validManifest() Manifest {
 			Version: ManifestVersion,
 			Adapter: "sample",
 			Setup: SetupSpec{
-				Catalog: ProviderCatalogSpec{"database": {"postgresql"}},
+				Catalog: ProviderCatalogSpec{"database": catalogSelections("postgresql")},
 			},
 		},
 	}

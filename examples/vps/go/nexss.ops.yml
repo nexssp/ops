@@ -6,8 +6,6 @@ ops:
   adapter: vps
   setup:
     catalog:
-      cache:
-        - redis
       database:
         - postgresql
       observability:
@@ -17,7 +15,6 @@ ops:
         label: Redis provisioning credential
         description: Target administrator credential used only to provision this project's ACL account.
         secret: true
-        provider: redis
 
   development:
     setup:

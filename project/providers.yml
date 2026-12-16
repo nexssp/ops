@@ -26,10 +26,16 @@ providers:
         default: 30m
   redis:
     name: Redis
-    purpose: Provide an optional cache or target-managed Redis ACL connection.
+    purpose: Connect the application to Redis for caching, queues, or other project-owned use.
     docs_url: https://redis.io/docs/latest/
     category: cache
     type: redis
+    fields:
+      - name: REDIS_URL
+        type: string
+        required: true
+        secret: true
+        conditional_notes: Use a redis:// or rediss:// connection URL, including ACL credentials and database path when needed; OPS does not provision Redis.
   google:
     name: Google
     purpose: Configure Google OAuth client credentials.
@@ -200,14 +206,13 @@ providers:
     docs_url: https://platform.openai.com/docs/api-reference
     category: ai
     type: openai-compatible
-    allow_multiple_instances: true
     fields:
-      - name_template: "{{PREFIX}}_BASE_URL"
+      - name: OPENAI_COMPATIBLE_BASE_URL
         type: url
-      - name_template: "{{PREFIX}}_API_KEY"
+      - name: OPENAI_COMPATIBLE_API_KEY
         type: string
         secret: true
-      - name_template: "{{PREFIX}}_MODEL"
+      - name: OPENAI_COMPATIBLE_MODEL
         type: string
   gemini:
     name: Gemini

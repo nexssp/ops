@@ -13,7 +13,7 @@ func TestRenderEnvironmentExampleUsesRuntimeBindingsAndSafeDefaults(t *testing.T
 		Setting{ID: "RUN_MODE", Label: "Run mode", Type: SettingString, Required: false, Default: "production"},
 		Setting{ID: "TARGET_DATA_DIR", Label: "Target data directory", Type: SettingString, Required: false, DefaultTemplate: "{remote_base_path}/shared/data"},
 	)
-	manifest.OPS.Setup.Catalog = ProviderCatalogSpec{"payments": {"stripe"}}
+	manifest.OPS.Setup.Catalog = ProviderCatalogSpec{"payments": catalogSelections("stripe")}
 	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment,
 		EnvironmentBinding{Name: "PUBLIC_ORIGIN", Setting: "PUBLIC_URL"},
 		EnvironmentBinding{Name: "PAYMENT_API_KEY", Setting: "PAYMENT_SECRET"},
