@@ -248,8 +248,9 @@ func handleProjectEnvExampleWithIO(args []string, stdout, stderr io.Writer) erro
 	}
 
 	var projectContext project.ProjectContext
+	var diagnostics []project.ManifestDiagnostic
 	if options.ProjectDir == "" {
-		projectContext, err = project.DiscoverContext()
+		projectContext, diagnostics, err = project.DiscoverContextWithDiagnostics()
 		if err != nil {
 			return fmt.Errorf("env example: discover project: %w", err)
 		}
@@ -258,9 +259,14 @@ func handleProjectEnvExampleWithIO(args []string, stdout, stderr io.Writer) erro
 		if err != nil {
 			return fmt.Errorf("env example: resolve project directory: %w", err)
 		}
-		projectContext, err = project.LoadContext(projectDir)
+		projectContext, diagnostics, err = project.LoadContextWithDiagnostics(projectDir)
 		if err != nil {
 			return fmt.Errorf("env example: %w", err)
+		}
+	}
+	for _, diagnostic := range diagnostics {
+		if _, err := fmt.Fprintf(stderr, "warning: %s\n", diagnostic); err != nil {
+			return fmt.Errorf("env example: write manifest diagnostic: %w", err)
 		}
 	}
 

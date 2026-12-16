@@ -11,6 +11,7 @@ type environmentExampleEntry struct {
 	name     string
 	value    string
 	note     string
+	enum     []string
 	required bool
 }
 
@@ -47,12 +48,22 @@ func RenderEnvironmentExample(manifest Manifest) ([]byte, error) {
 
 	providerEntries := make(map[string][]environmentExampleEntry, len(providerCategories))
 	appEntries := make(map[string][]environmentExampleEntry, len(normalized.OPS.Setup.Settings))
+	firstEntries := make([]environmentExampleEntry, 0, 1)
+	firstEntryIndex := -1
+	addFirstEntry := func(entry environmentExampleEntry) {
+		if firstEntryIndex >= 0 {
+			firstEntries[firstEntryIndex] = entry
+			return
+		}
+		firstEntryIndex = len(firstEntries)
+		firstEntries = append(firstEntries, entry)
+	}
 	for _, binding := range deployment.Environment {
 		setting, exists := settings[binding.Setting]
 		if !exists {
 			return nil, fmt.Errorf("runtime environment binding %q references an unknown setup setting", binding.Name)
 		}
-		entry := environmentExampleEntry{name: binding.Name}
+		entry := environmentExampleEntry{name: binding.Name, enum: setting.Enum}
 		switch {
 		case setting.DefaultTemplate != "":
 			entry.note = "Target-specific default is resolved by OPS for the selected profile."
@@ -61,6 +72,10 @@ func RenderEnvironmentExample(manifest Manifest) ([]byte, error) {
 		}
 		entry.required = setting.Required && entry.value == ""
 
+		if binding.Name == "APP_ENV" {
+			addFirstEntry(entry)
+			continue
+		}
 		if section := providerSections[setting.Provider]; section != "" {
 			providerEntries[section] = append(providerEntries[section], entry)
 		} else {
@@ -87,23 +102,32 @@ func RenderEnvironmentExample(manifest Manifest) ([]byte, error) {
 			}
 			line = bytes.TrimSuffix(line, []byte("\n"))
 			output.Write(line)
-			if entry.required {
-				output.WriteString(" # required")
+			if entry.required || len(entry.enum) > 0 {
+				output.WriteString(" # ")
+				if entry.required {
+					output.WriteString("required")
+				}
+				if len(entry.enum) > 0 {
+					if entry.required {
+						output.WriteString("; ")
+					}
+					output.WriteString(strings.Join(entry.enum, ", "))
+				}
 			}
 			output.WriteByte('\n')
 		}
 		return nil
 	}
-	for _, category := range providerCategories {
-		entries := providerEntries[category]
-		if len(entries) == 0 {
-			continue
+	for _, name := range environmentValueNames(deployment) {
+		if name == "APP_ENV" {
+			addFirstEntry(environmentExampleEntry{name: name})
 		}
-		if wroteEntries {
-			output.WriteByte('\n')
-		}
-		fmt.Fprintf(&output, "# %s\n", category)
-		if err := writeEntries(entries); err != nil {
+	}
+	if deployment.RedisACL != nil && deployment.RedisACL.ConnectionEnv == "APP_ENV" {
+		addFirstEntry(environmentExampleEntry{name: deployment.RedisACL.ConnectionEnv})
+	}
+	if len(firstEntries) > 0 {
+		if err := writeEntries(firstEntries); err != nil {
 			return nil, err
 		}
 		wroteEntries = true
@@ -125,12 +149,28 @@ func RenderEnvironmentExample(manifest Manifest) ([]byte, error) {
 		}
 		wroteEntries = true
 	}
+	for _, category := range providerCategories {
+		entries := providerEntries[category]
+		if len(entries) == 0 {
+			continue
+		}
+		if wroteEntries {
+			output.WriteByte('\n')
+		}
+		fmt.Fprintf(&output, "# %s\n", category)
+		if err := writeEntries(entries); err != nil {
+			return nil, err
+		}
+		wroteEntries = true
+	}
 
 	otherEntries := make([]environmentExampleEntry, 0, len(deployment.EnvironmentValues)+1)
 	for _, name := range environmentValueNames(deployment) {
-		otherEntries = append(otherEntries, environmentExampleEntry{name: name})
+		if name != "APP_ENV" {
+			otherEntries = append(otherEntries, environmentExampleEntry{name: name})
+		}
 	}
-	if deployment.RedisACL != nil {
+	if deployment.RedisACL != nil && deployment.RedisACL.ConnectionEnv != "APP_ENV" {
 		otherEntries = append(otherEntries, environmentExampleEntry{name: deployment.RedisACL.ConnectionEnv})
 	}
 	if len(otherEntries) > 0 {

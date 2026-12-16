@@ -89,6 +89,10 @@ providers:
       - name: APPLE_PRIVATE_KEY_BASE64
         type: string
         secret: true
+      - name: APPLE_REDIRECT_URI
+        type: url
+        required: false
+        conditional_notes: Optional explicit callback URL; leave blank for the APP_URL-derived callback, and when set it must exactly match Apple's configured callback.
   stripe:
     name: Stripe
     purpose: Configure Stripe API and webhook credentials.
@@ -279,10 +283,12 @@ providers:
         conditional_notes: Use an authentication mechanism supported by the SMTP server; leave unset when authentication is not required.
       - name: SMTP_USER
         type: string
+        required: false
         secret: true
         conditional_notes: Set SMTP_USER and SMTP_PASS together, or leave both blank when the server does not require authentication.
       - name: SMTP_PASS
         type: string
+        required: false
         secret: true
         conditional_notes: Set SMTP_USER and SMTP_PASS together, or leave both blank when the server does not require authentication.
   turnstile:

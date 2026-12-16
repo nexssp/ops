@@ -55,14 +55,14 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		}
 	}
 
-	if len(normalized.OPS.Setup.Settings) != 67 {
-		t.Fatalf("generated setting count = %d, want 67", len(normalized.OPS.Setup.Settings))
+	if len(normalized.OPS.Setup.Settings) != 68 {
+		t.Fatalf("generated setting count = %d, want 68", len(normalized.OPS.Setup.Settings))
 	}
 	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
 	for _, setting := range normalized.OPS.Setup.Settings {
 		settings[setting.ID] = setting
 	}
-	for _, id := range []string{"NEXSS_UP_GOOGLE_REDIRECT_URI", "APPLE_REDIRECT_URI"} {
+	for _, id := range []string{"NEXSS_UP_GOOGLE_REDIRECT_URI"} {
 		if _, exists := settings[id]; exists {
 			t.Errorf("app-derived OAuth callback %q must remain project-owned", id)
 		}
@@ -70,7 +70,7 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	for _, id := range []string{
 		"DATABASE_URL", "DB_MAX_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME",
 		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
-		"FACEBOOK_CLIENT_ID", "FACEBOOK_CLIENT_SECRET", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64",
+		"FACEBOOK_CLIENT_ID", "FACEBOOK_CLIENT_SECRET", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64", "APPLE_REDIRECT_URI",
 		"STRIPE_PUBLIC_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "SUBSCRIPTION_STRIPE_WEBHOOK_SECRET",
 		"PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_SANDBOX_MODE", "PAYPAL_WEBHOOK_ID", "SUBSCRIPTION_PAYPAL_WEBHOOK_ID",
 		"P24_MERCHANT_ID", "P24_POS_ID", "P24_REPORT_KEY", "P24_CRC_KEY", "P24_SANDBOX_MODE",
@@ -90,11 +90,14 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 	for id, wantRequired := range map[string]bool{
 		"DATABASE_URL": true, "TURNSTILE_SITE_KEY": true, "TURNSTILE_SECRET_KEY": true,
-		"SMTP_HOST": false, "RESEND_API_KEY": false,
+		"SMTP_HOST": false, "SMTP_USER": false, "SMTP_PASS": false, "RESEND_API_KEY": false, "APPLE_REDIRECT_URI": false,
 	} {
 		if got := settings[id].Required; got != wantRequired {
 			t.Errorf("setting %q Required = %t, want %t", id, got, wantRequired)
 		}
+	}
+	if settings["APPLE_REDIRECT_URI"].Type != SettingURL || settings["APPLE_REDIRECT_URI"].Provider != "apple" {
+		t.Errorf("Apple redirect setting = %+v, want optional URL owned by Apple provider", settings["APPLE_REDIRECT_URI"])
 	}
 	for id, wantSecret := range map[string]bool{
 		"DATABASE_URL": true, "GOOGLE_CLIENT_SECRET": true, "GITHUB_CLIENT_SECRET": true,
@@ -131,8 +134,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	if settings["OPENAI_COMPATIBLE_1_API_KEY"].Provider != "openai_compatible_1" || settings["OPENAI_COMPATIBLE_2_API_KEY"].Provider != "openai_compatible_2" {
 		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
 	}
-	if len(normalized.OPS.Deployment.Environment) != 67 {
-		t.Fatalf("runtime binding count = %d, want BASE_URL plus 66 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
+	if len(normalized.OPS.Deployment.Environment) != 68 {
+		t.Fatalf("runtime binding count = %d, want BASE_URL plus 67 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
 	}
 	for _, binding := range normalized.OPS.Deployment.Environment {
 		if binding.Name != binding.Setting {

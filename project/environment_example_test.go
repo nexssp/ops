@@ -67,8 +67,14 @@ func TestRenderEnvironmentExampleUsesRuntimeBindingsAndSafeDefaults(t *testing.T
 		}
 	}
 	assertEnvironmentExampleOrder(t, text, []string{
-		"STRIPE_PUBLIC_KEY=", "DATABASE_URL=", "PUBLIC_ORIGIN=", "PAYMENT_API_KEY=", "APP_RUN_MODE=", "UPLOAD_DIR=", "APP_ENV=", "REDIS_URL=",
+		"APP_ENV=", "DATABASE_URL=", "PUBLIC_ORIGIN=", "PAYMENT_API_KEY=", "APP_RUN_MODE=", "UPLOAD_DIR=", "STRIPE_PUBLIC_KEY=", "REDIS_URL=",
 	})
+	if strings.Index(text, "APP_ENV=") > strings.Index(text, "# Payments\n") {
+		t.Errorf("APP_ENV should precede provider category headings:\n%s", text)
+	}
+	if strings.Index(text, "UPLOAD_DIR=") > strings.Index(text, "# Payments\n") {
+		t.Errorf("application settings should precede provider category headings:\n%s", text)
+	}
 	if got := strings.Count(text, "# Payments\n"); got != 1 {
 		t.Errorf("Payments heading count = %d, want one:\n%s", got, text)
 	}
@@ -129,7 +135,7 @@ ops:
 	}
 	text := string(output)
 	assertEnvironmentExampleOrder(t, text, []string{
-		"STRIPE_PUBLIC_KEY=", "PRIMARY_DATABASE_URL=", "ZULU=", "ALPHA=", "ZULU_TRACKED=", "ALPHA_TRACKED=",
+		"ZULU=", "ALPHA=", "STRIPE_PUBLIC_KEY=", "PRIMARY_DATABASE_URL=", "ZULU_TRACKED=", "ALPHA_TRACKED=",
 	})
 	if !strings.Contains(text, "PRIMARY_DATABASE_URL=\"\" # required\n") {
 		t.Errorf("blank required provider binding is missing inline marker:\n%s", text)
@@ -145,14 +151,33 @@ ops:
 	if strings.Index(text, "# Payments\n") > strings.Index(text, "# Database\n") {
 		t.Errorf("provider categories do not follow setup.catalog declaration order:\n%s", text)
 	}
-	if strings.Index(text, "# Database\n") > strings.Index(text, "ZULU=") {
-		t.Errorf("app settings should follow provider catalog sections:\n%s", text)
+	if strings.Index(text, "ALPHA=") > strings.Index(text, "# Payments\n") {
+		t.Errorf("app settings should precede provider catalog sections:\n%s", text)
 	}
 	if strings.Contains(text, "\nDATABASE_URL=\"\"") {
 		t.Errorf("renamed provider binding was emitted a second time under its catalog field name:\n%s", text)
 	}
 	if strings.Contains(text, "ZULU_TRACKED=\"sample\"") || strings.Contains(text, "ALPHA_TRACKED=\"sample\"") {
 		t.Errorf("environment_values data must remain blank in the example:\n%s", text)
+	}
+}
+
+func TestRenderEnvironmentExampleAnnotatesEnumValues(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{
+		ID: "APP_ENV", Label: "Application environment", Type: SettingString,
+		Default: "prod", Enum: []string{"prod", "dev"},
+	})
+	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment,
+		EnvironmentBinding{Name: "APP_ENV", Setting: "APP_ENV"},
+	)
+
+	output, err := RenderEnvironmentExample(manifest)
+	if err != nil {
+		t.Fatalf("RenderEnvironmentExample() error = %v", err)
+	}
+	if !strings.Contains(string(output), "APP_ENV=\"prod\" # prod, dev\n") {
+		t.Fatalf("enum setting did not include its default and allowed values:\n%s", output)
 	}
 }
 

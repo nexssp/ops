@@ -225,6 +225,39 @@ ops:
 	}
 }
 
+func TestLoadDiagnosesExplicitRedundantSettingDefaults(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: setting-style
+ops:
+  version: 1
+  adapter: sample
+  setup:
+    settings:
+      - id: REDUNDANT
+        type: string
+        required: true
+      - id: OPTIONAL
+        required: false
+      - id: BOOLEAN
+        type: boolean
+`)
+
+	_, diagnostics, err := LoadContextWithDiagnostics(projectDir)
+	if err != nil {
+		t.Fatalf("LoadContextWithDiagnostics() error = %v", err)
+	}
+	if len(diagnostics) != 2 {
+		t.Fatalf("diagnostics = %+v, want only explicit string and required-true defaults", diagnostics)
+	}
+	if diagnostics[0].SettingID != "REDUNDANT" || diagnostics[0].Field != "type" || diagnostics[0].Value != "string" || diagnostics[0].Line == 0 {
+		t.Errorf("first diagnostic = %+v, want the explicit string default with a source line", diagnostics[0])
+	}
+	if diagnostics[1].SettingID != "REDUNDANT" || diagnostics[1].Field != "required" || diagnostics[1].Value != "true" || diagnostics[1].Line == 0 {
+		t.Errorf("second diagnostic = %+v, want the explicit required-true default with a source line", diagnostics[1])
+	}
+}
+
 func TestLoadRejectsExplicitEmptySettingType(t *testing.T) {
 	projectDir := t.TempDir()
 	writeManifest(t, projectDir, `project:

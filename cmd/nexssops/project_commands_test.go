@@ -110,6 +110,11 @@ func TestEnvironmentExampleCommandRendersManifestAndKeepsSecretsBlank(t *testing
 		t.Fatalf("env example error = %v", err)
 	}
 	output := stdout.String()
+	appEnvPosition := strings.Index(output, "APP_ENV=\"\"")
+	publicOriginPosition := strings.Index(output, "PUBLIC_ORIGIN=")
+	if appEnvPosition < 0 || publicOriginPosition < 0 || appEnvPosition > publicOriginPosition {
+		t.Errorf("APP_ENV should precede application environment variables:\n%s", output)
+	}
 	for _, expected := range []string{
 		"APP_ENV=\"\"",
 		"PUBLIC_ORIGIN=\"https://app.example.test\"",
@@ -140,6 +145,39 @@ func TestEnvironmentExampleCommandRendersManifestAndKeepsSecretsBlank(t *testing
 		if !strings.Contains(stderr.String(), command) {
 			t.Errorf("next-step guidance is missing %q:\n%s", command, stderr.String())
 		}
+	}
+}
+
+func TestEnvironmentExampleReportsRedundantDefaultsWithoutBlocking(t *testing.T) {
+	projectDir := writeEnvironmentExampleTestProject(t)
+	manifestPath := filepath.Join(projectDir, project.ManifestFileName)
+	manifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(manifest), "        type: url\n        required: false", "        type: string\n        required: true", 1)
+	if updated == string(manifest) {
+		t.Fatal("test manifest did not contain the expected APP_URL declaration")
+	}
+	if err := os.WriteFile(manifestPath, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := handleProjectEnvExampleWithIO([]string{"--project", projectDir}, &stdout, &stderr); err != nil {
+		t.Fatalf("env example error = %v, want warning without failure", err)
+	}
+	for _, expected := range []string{
+		"warning: nexss.ops.yml:",
+		"setup.settings[APP_URL].type: string is the default; omit type",
+		"setup.settings[APP_URL].required: true is the default; omit required",
+	} {
+		if !strings.Contains(stderr.String(), expected) {
+			t.Errorf("stderr is missing %q:\n%s", expected, stderr.String())
+		}
+	}
+	if !strings.Contains(stdout.String(), "PUBLIC_ORIGIN=\"https://app.example.test\"") {
+		t.Fatalf("env example was not generated after diagnostics:\n%s", stdout.String())
 	}
 }
 
