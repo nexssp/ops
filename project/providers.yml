@@ -96,6 +96,9 @@ providers:
     category: payments
     type: stripe
     fields:
+      - name: STRIPE_PUBLIC_KEY
+        type: string
+        conditional_notes: Publishable key for client-side use; pair it with STRIPE_SECRET_KEY for server-side API calls.
       - name: STRIPE_SECRET_KEY
         type: string
         secret: true
@@ -104,6 +107,10 @@ providers:
         type: string
         secret: true
         conditional_notes: Set together with STRIPE_SECRET_KEY when Stripe webhooks are enabled.
+      - name: SUBSCRIPTION_STRIPE_WEBHOOK_SECRET
+        type: string
+        secret: true
+        conditional_notes: Signing secret for a Stripe webhook endpoint that handles subscription events.
   paypal:
     name: PayPal
     purpose: Configure PayPal API credentials.
@@ -118,6 +125,35 @@ providers:
         type: string
         secret: true
         conditional_notes: Set together with PAYPAL_CLIENT_ID to enable PayPal.
+      - name: PAYPAL_SANDBOX_MODE
+        type: boolean
+        conditional_notes: Select sandbox when using sandbox credentials and endpoints; select false for live credentials and endpoints.
+      - name: PAYPAL_WEBHOOK_ID
+        type: string
+        conditional_notes: PayPal webhook identifier for this application integration.
+      - name: SUBSCRIPTION_PAYPAL_WEBHOOK_ID
+        type: string
+        conditional_notes: PayPal webhook identifier used for subscription events.
+  przelewy24:
+    name: Przelewy24
+    purpose: Configure Przelewy24 merchant credentials and environment.
+    docs_url: https://developers.przelewy24.pl/
+    category: payments
+    type: przelewy24
+    fields:
+      - name: P24_MERCHANT_ID
+        type: string
+      - name: P24_POS_ID
+        type: string
+      - name: P24_REPORT_KEY
+        type: string
+        secret: true
+      - name: P24_CRC_KEY
+        type: string
+        secret: true
+      - name: P24_SANDBOX_MODE
+        type: boolean
+        conditional_notes: Select sandbox when using sandbox credentials and endpoints; select false for production credentials and endpoints.
   ollama-cloud:
     name: Ollama Cloud
     purpose: Configure an API key and model for hosted Ollama inference.
@@ -181,6 +217,32 @@ providers:
         secret: true
       - name: GEMINI_MODEL
         type: string
+  inception:
+    name: Inception Labs
+    purpose: Configure an Inception API key for Mercury inference.
+    docs_url: https://docs.inceptionlabs.ai/get-started/authentication
+    category: ai
+    type: inception
+    fields:
+      - name: INCEPTION_API_KEY
+        type: string
+        secret: true
+  mailgun:
+    name: Mailgun
+    purpose: Configure the Mailgun API key, sending domain, and regional API host.
+    docs_url: https://documentation.mailgun.com/docs/mailgun/api-reference/api-overview
+    category: email
+    type: mailgun
+    fields:
+      - name: MAILGUN_API_KEY
+        type: string
+        secret: true
+      - name: MAILGUN_DOMAIN
+        type: string
+      - name: MAILGUN_ENDPOINT
+        type: string
+        default: api.mailgun.net
+        conditional_notes: Use the API host for the account's region, such as api.mailgun.net, api.eu.mailgun.net, or api.au.mailgun.net.
   resend:
     name: Resend
     purpose: Configure the Resend API key for application email.
@@ -204,6 +266,17 @@ providers:
         type: integer
         default: "587"
         conditional_notes: Use the port matching the server's TLS mode.
+      - name: SMTP_ENCRYPTION
+        type: string
+        default: tls
+        conditional_notes: Use the encryption mode supported by the SMTP server.
+      - name: SMTP_TIMEOUT
+        type: integer
+        default: "30"
+        conditional_notes: Connection timeout in seconds.
+      - name: SMTP_AUTH_MODE
+        type: string
+        conditional_notes: Use an authentication mechanism supported by the SMTP server; leave unset when authentication is not required.
       - name: SMTP_USER
         type: string
         secret: true

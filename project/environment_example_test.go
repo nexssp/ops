@@ -13,6 +13,7 @@ func TestRenderEnvironmentExampleUsesRuntimeBindingsAndSafeDefaults(t *testing.T
 		Setting{ID: "RUN_MODE", Label: "Run mode", Type: SettingString, Required: false, Default: "production"},
 		Setting{ID: "TARGET_DATA_DIR", Label: "Target data directory", Type: SettingString, Required: false, DefaultTemplate: "{remote_base_path}/shared/data"},
 	)
+	manifest.OPS.Setup.Catalog = ProviderCatalogSpec{"payments": {"stripe"}}
 	manifest.OPS.Deployment.Environment = append(manifest.OPS.Deployment.Environment,
 		EnvironmentBinding{Name: "PUBLIC_ORIGIN", Setting: "PUBLIC_URL"},
 		EnvironmentBinding{Name: "PAYMENT_API_KEY", Setting: "PAYMENT_SECRET"},
@@ -20,6 +21,7 @@ func TestRenderEnvironmentExampleUsesRuntimeBindingsAndSafeDefaults(t *testing.T
 		EnvironmentBinding{Name: "UPLOAD_DIR", Setting: "TARGET_DATA_DIR"},
 	)
 	manifest.OPS.Deployment.EnvironmentValues = map[string]string{"APP_ENV": "production"}
+	manifest.OPS.Deployment.environmentValuesOrder = []string{"APP_ENV"}
 	manifest.OPS.Deployment.BuildEnvironmentValues = map[string]string{"PUBLIC_BUILD_FLAG": "true"}
 
 	first, err := RenderEnvironmentExample(manifest)
@@ -36,25 +38,121 @@ func TestRenderEnvironmentExampleUsesRuntimeBindingsAndSafeDefaults(t *testing.T
 
 	text := string(first)
 	for _, expected := range []string{
-		"APP_ENV=\"\"\n",
-		"DATABASE_URL=\"\"\n",
-		"PAYMENT_API_KEY=\"\"\n",
+		"DATABASE_URL=\"\" # required\n",
 		"PUBLIC_ORIGIN=\"https://app.example.test\"\n",
+		"PAYMENT_API_KEY=\"\" # required\n",
 		"APP_RUN_MODE=\"production\"\n",
 		"UPLOAD_DIR=\"\"\n",
+		"APP_ENV=\"\"\n",
 		"REDIS_URL=\"\"\n",
-		"Secret value omitted; set it locally.",
+		"# Payments\n",
 		"Target-specific default is resolved by OPS for the selected profile.",
-		"Value omitted because environment_values has no secret classification.",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Errorf("environment example is missing %q:\n%s", expected, text)
+		}
+	}
+	for _, omitted := range []string{
+		"Secret value omitted; set it locally.",
+		"Value omitted because environment_values has no secret classification.",
+		"# Secret setup values are blank",
+	} {
+		if strings.Contains(text, omitted) {
+			t.Errorf("environment example contains an omission comment %q:\n%s", omitted, text)
 		}
 	}
 	for _, excluded := range []string{"PUBLIC_BUILD_FLAG", "OTEL_AUTH", "APP_ENV=\"production\""} {
 		if strings.Contains(text, excluded) {
 			t.Errorf("environment example unexpectedly contains %q:\n%s", excluded, text)
 		}
+	}
+	assertEnvironmentExampleOrder(t, text, []string{
+		"STRIPE_PUBLIC_KEY=", "DATABASE_URL=", "PUBLIC_ORIGIN=", "PAYMENT_API_KEY=", "APP_RUN_MODE=", "UPLOAD_DIR=", "APP_ENV=", "REDIS_URL=",
+	})
+	if got := strings.Count(text, "# Payments\n"); got != 1 {
+		t.Errorf("Payments heading count = %d, want one:\n%s", got, text)
+	}
+	if strings.Index(text, "# Payments\n") > strings.Index(text, "STRIPE_PUBLIC_KEY=") {
+		t.Errorf("Payments heading should precede catalog fields:\n%s", text)
+	}
+}
+
+func TestRenderEnvironmentExamplePreservesCatalogAndSettingOrder(t *testing.T) {
+	manifestYAML := `project:
+  name: env-order
+ops:
+  version: 1
+  adapter: vps
+  setup:
+    catalog:
+      payments:
+        - stripe
+      database:
+        - postgresql
+    settings:
+      - id: ZULU
+        type: string
+        required: false
+      - id: ALPHA
+        type: string
+        required: true
+  deployment:
+    version: 1
+    driver: vps
+    profile: production
+    artifact:
+      path: dist
+    runtime:
+      kind: systemd
+    environment:
+      - name: ZULU
+        setting: ZULU
+      - name: ALPHA
+        setting: ALPHA
+      - name: PRIMARY_DATABASE_URL
+        setting: DATABASE_URL
+    environment_values:
+      ZULU_TRACKED: sample
+      ALPHA_TRACKED: sample
+    health:
+      kind: liveness
+      path: /health
+      timeout_seconds: 5
+`
+	manifest, err := decodeManifest([]byte(manifestYAML))
+	if err != nil {
+		t.Fatalf("decodeManifest() error = %v", err)
+	}
+	output, err := RenderEnvironmentExample(manifest)
+	if err != nil {
+		t.Fatalf("RenderEnvironmentExample() error = %v", err)
+	}
+	text := string(output)
+	assertEnvironmentExampleOrder(t, text, []string{
+		"STRIPE_PUBLIC_KEY=", "PRIMARY_DATABASE_URL=", "ZULU=", "ALPHA=", "ZULU_TRACKED=", "ALPHA_TRACKED=",
+	})
+	if !strings.Contains(text, "PRIMARY_DATABASE_URL=\"\" # required\n") {
+		t.Errorf("blank required provider binding is missing inline marker:\n%s", text)
+	}
+	if !strings.Contains(text, "ALPHA=\"\" # required\n") {
+		t.Errorf("blank required app setting is missing inline marker:\n%s", text)
+	}
+	for _, section := range []string{"# Payments\n", "# Database\n"} {
+		if got := strings.Count(text, section); got != 1 {
+			t.Errorf("heading %q count = %d, want one:\n%s", section, got, text)
+		}
+	}
+	if strings.Index(text, "# Payments\n") > strings.Index(text, "# Database\n") {
+		t.Errorf("provider categories do not follow setup.catalog declaration order:\n%s", text)
+	}
+	if strings.Index(text, "# Database\n") > strings.Index(text, "ZULU=") {
+		t.Errorf("app settings should follow provider catalog sections:\n%s", text)
+	}
+	if strings.Contains(text, "\nDATABASE_URL=\"\"") {
+		t.Errorf("renamed provider binding was emitted a second time under its catalog field name:\n%s", text)
+	}
+	if strings.Contains(text, "ZULU_TRACKED=\"sample\"") || strings.Contains(text, "ALPHA_TRACKED=\"sample\"") {
+		t.Errorf("environment_values data must remain blank in the example:\n%s", text)
 	}
 }
 
@@ -85,5 +183,20 @@ func TestRenderEnvironmentExampleRequiresDeclaredRuntimeEnvironment(t *testing.T
 	manifest.OPS.Deployment.RedisACL = nil
 	if _, err := RenderEnvironmentExample(manifest); err == nil || !strings.Contains(err.Error(), "no runtime environment variables") {
 		t.Fatalf("RenderEnvironmentExample() error = %v, want missing runtime variables guidance", err)
+	}
+}
+
+func assertEnvironmentExampleOrder(t *testing.T, text string, names []string) {
+	t.Helper()
+	previous := -1
+	for _, name := range names {
+		position := strings.Index(text, name)
+		if position < 0 {
+			t.Fatalf("environment example is missing %q:\n%s", name, text)
+		}
+		if position <= previous {
+			t.Errorf("manifest order was not preserved at %q:\n%s", name, text)
+		}
+		previous = position
 	}
 }

@@ -13,9 +13,9 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 			Setup: SetupSpec{Catalog: ProviderCatalogSpec{
 				"database":      {"postgresql"},
 				"login":         {"google", "github", "facebook", "apple"},
-				"payments":      {"stripe", "paypal"},
-				"ai":            {"ollama-cloud", "ollama-local", "deepseek", "openai-compatible", "openai-compatible", "gemini"},
-				"email":         {"resend", "smtp"},
+				"payments":      {"stripe", "paypal", "przelewy24"},
+				"ai":            {"ollama-cloud", "ollama-local", "deepseek", "openai-compatible", "openai-compatible", "gemini", "inception"},
+				"email":         {"resend", "smtp", "mailgun"},
 				"security":      {"turnstile"},
 				"storage":       {"local-storage", "s3-compatible", "nats-jetstream"},
 				"observability": {"openobserve"},
@@ -29,8 +29,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeManifest() error = %v", err)
 	}
-	if len(normalized.OPS.Setup.Providers) != 21 {
-		t.Fatalf("provider count = %d, want 21", len(normalized.OPS.Setup.Providers))
+	if len(normalized.OPS.Setup.Providers) != 24 {
+		t.Fatalf("provider count = %d, want 24", len(normalized.OPS.Setup.Providers))
 	}
 	providers := make(map[string]Provider, len(normalized.OPS.Setup.Providers))
 	for _, provider := range normalized.OPS.Setup.Providers {
@@ -42,7 +42,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 	for id, category := range map[string]string{
 		"resend": "email", "smtp": "email", "turnstile": "security", "openobserve": "observability", "redis": "cache",
-		"google": "login", "github": "login", "facebook": "login", "apple": "login", "stripe": "payments", "paypal": "payments",
+		"google": "login", "github": "login", "facebook": "login", "apple": "login", "stripe": "payments", "paypal": "payments", "przelewy24": "payments",
+		"inception": "ai", "mailgun": "email",
 	} {
 		if providers[id].Category != category {
 			t.Errorf("provider %q category = %q, want %q", id, providers[id].Category, category)
@@ -54,23 +55,31 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 		}
 	}
 
-	if len(normalized.OPS.Setup.Settings) != 50 {
-		t.Fatalf("generated setting count = %d, want 50", len(normalized.OPS.Setup.Settings))
+	if len(normalized.OPS.Setup.Settings) != 67 {
+		t.Fatalf("generated setting count = %d, want 67", len(normalized.OPS.Setup.Settings))
 	}
 	settings := make(map[string]Setting, len(normalized.OPS.Setup.Settings))
 	for _, setting := range normalized.OPS.Setup.Settings {
 		settings[setting.ID] = setting
 	}
+	for _, id := range []string{"NEXSS_UP_GOOGLE_REDIRECT_URI", "APPLE_REDIRECT_URI"} {
+		if _, exists := settings[id]; exists {
+			t.Errorf("app-derived OAuth callback %q must remain project-owned", id)
+		}
+	}
 	for _, id := range []string{
 		"DATABASE_URL", "DB_MAX_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME",
 		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
 		"FACEBOOK_CLIENT_ID", "FACEBOOK_CLIENT_SECRET", "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_BASE64",
-		"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET",
+		"STRIPE_PUBLIC_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "SUBSCRIPTION_STRIPE_WEBHOOK_SECRET",
+		"PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_SANDBOX_MODE", "PAYPAL_WEBHOOK_ID", "SUBSCRIPTION_PAYPAL_WEBHOOK_ID",
+		"P24_MERCHANT_ID", "P24_POS_ID", "P24_REPORT_KEY", "P24_CRC_KEY", "P24_SANDBOX_MODE",
 		"OLLAMA_CLOUD_API_KEY", "OLLAMA_CLOUD_MODEL", "OLLAMA_LOCAL_BASE_URL", "OLLAMA_LOCAL_MODEL",
-		"DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL",
+		"DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL", "INCEPTION_API_KEY",
 		"OPENAI_COMPATIBLE_1_BASE_URL", "OPENAI_COMPATIBLE_1_API_KEY", "OPENAI_COMPATIBLE_1_MODEL",
 		"OPENAI_COMPATIBLE_2_BASE_URL", "OPENAI_COMPATIBLE_2_API_KEY", "OPENAI_COMPATIBLE_2_MODEL",
-		"RESEND_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS",
+		"RESEND_API_KEY", "MAILGUN_API_KEY", "MAILGUN_DOMAIN", "MAILGUN_ENDPOINT",
+		"SMTP_HOST", "SMTP_PORT", "SMTP_ENCRYPTION", "SMTP_TIMEOUT", "SMTP_AUTH_MODE", "SMTP_USER", "SMTP_PASS",
 		"TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "BLOB_STORE_LOCAL_BASE_URL",
 		"S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_FORCE_PATH_STYLE",
 		"NATS_URL", "NATS_BUCKET", "OTEL_AUTH",
@@ -90,11 +99,15 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	for id, wantSecret := range map[string]bool{
 		"DATABASE_URL": true, "GOOGLE_CLIENT_SECRET": true, "GITHUB_CLIENT_SECRET": true,
 		"APPLE_PRIVATE_KEY_BASE64": true, "STRIPE_SECRET_KEY": true, "STRIPE_WEBHOOK_SECRET": true,
+		"SUBSCRIPTION_STRIPE_WEBHOOK_SECRET": true, "INCEPTION_API_KEY": true, "MAILGUN_API_KEY": true,
+		"P24_REPORT_KEY": true, "P24_CRC_KEY": true,
 		"PAYPAL_CLIENT_SECRET": true, "OLLAMA_CLOUD_API_KEY": true, "DEEPSEEK_API_KEY": true,
 		"GEMINI_API_KEY": true, "OPENAI_COMPATIBLE_1_API_KEY": true, "OPENAI_COMPATIBLE_2_API_KEY": true,
 		"RESEND_API_KEY": true, "SMTP_USER": true, "SMTP_PASS": true, "TURNSTILE_SECRET_KEY": true,
 		"S3_ACCESS_KEY": true, "S3_SECRET_KEY": true, "OTEL_AUTH": true,
-		"FACEBOOK_CLIENT_ID": false, "FACEBOOK_CLIENT_SECRET": true,
+		"FACEBOOK_CLIENT_ID": false, "FACEBOOK_CLIENT_SECRET": true, "STRIPE_PUBLIC_KEY": false,
+		"PAYPAL_WEBHOOK_ID": false, "SUBSCRIPTION_PAYPAL_WEBHOOK_ID": false,
+		"P24_MERCHANT_ID": false, "P24_POS_ID": false, "MAILGUN_DOMAIN": false, "MAILGUN_ENDPOINT": false,
 		"OPENAI_COMPATIBLE_1_BASE_URL": false, "OPENAI_COMPATIBLE_2_BASE_URL": false,
 	} {
 		if got := settings[id].Secret; got != wantSecret {
@@ -103,7 +116,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	}
 	for id, wantDefault := range map[string]string{
 		"DB_MAX_CONNS": "25", "DB_MAX_IDLE_CONNS": "5", "DB_CONN_MAX_IDLE_TIME": "5m",
-		"DB_CONN_MAX_LIFETIME": "30m", "SMTP_PORT": "587", "OLLAMA_LOCAL_BASE_URL": "http://localhost:11434",
+		"DB_CONN_MAX_LIFETIME": "30m", "SMTP_PORT": "587", "SMTP_ENCRYPTION": "tls", "SMTP_TIMEOUT": "30",
+		"MAILGUN_ENDPOINT": "api.mailgun.net", "OLLAMA_LOCAL_BASE_URL": "http://localhost:11434",
 		"S3_REGION": "us-east-1", "S3_FORCE_PATH_STYLE": "false", "NATS_BUCKET": "nexss-blobs",
 		"BLOB_STORE_LOCAL_BASE_URL": "/public/blobs",
 	} {
@@ -117,8 +131,8 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	if settings["OPENAI_COMPATIBLE_1_API_KEY"].Provider != "openai_compatible_1" || settings["OPENAI_COMPATIBLE_2_API_KEY"].Provider != "openai_compatible_2" {
 		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
 	}
-	if len(normalized.OPS.Deployment.Environment) != 50 {
-		t.Fatalf("runtime binding count = %d, want BASE_URL plus 49 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
+	if len(normalized.OPS.Deployment.Environment) != 67 {
+		t.Fatalf("runtime binding count = %d, want BASE_URL plus 66 generated runtime bindings", len(normalized.OPS.Deployment.Environment))
 	}
 	for _, binding := range normalized.OPS.Deployment.Environment {
 		if binding.Name != binding.Setting {
@@ -239,9 +253,9 @@ func TestBuiltinProviderCatalogIncludesProviderOwnedFields(t *testing.T) {
 		t.Fatalf("builtinProviderCatalog() error = %v", err)
 	}
 	for id, category := range map[string]string{
-		"resend": "email", "smtp": "email", "turnstile": "security", "postgresql": "database",
-		"google": "login", "stripe": "payments", "openai-compatible": "ai", "ollama-cloud": "ai",
-		"ollama-local": "ai", "deepseek": "ai", "gemini": "ai", "openobserve": "observability",
+		"resend": "email", "smtp": "email", "mailgun": "email", "turnstile": "security", "postgresql": "database",
+		"google": "login", "stripe": "payments", "paypal": "payments", "przelewy24": "payments", "openai-compatible": "ai", "ollama-cloud": "ai",
+		"ollama-local": "ai", "deepseek": "ai", "gemini": "ai", "inception": "ai", "openobserve": "observability",
 	} {
 		if got := catalog[id].Category; got != category {
 			t.Errorf("catalog provider %q category = %q, want %q", id, got, category)
@@ -251,8 +265,9 @@ func TestBuiltinProviderCatalogIncludesProviderOwnedFields(t *testing.T) {
 		}
 	}
 	for providerID, fieldID := range map[string]string{
-		"turnstile": "TURNSTILE_SITE_KEY", "resend": "RESEND_API_KEY", "smtp": "SMTP_HOST",
-		"postgresql": "DATABASE_URL", "openobserve": "OTEL_AUTH",
+		"turnstile": "TURNSTILE_SITE_KEY", "resend": "RESEND_API_KEY", "smtp": "SMTP_ENCRYPTION",
+		"postgresql": "DATABASE_URL", "openobserve": "OTEL_AUTH", "inception": "INCEPTION_API_KEY",
+		"mailgun": "MAILGUN_API_KEY", "stripe": "STRIPE_PUBLIC_KEY", "paypal": "PAYPAL_SANDBOX_MODE", "przelewy24": "P24_CRC_KEY",
 	} {
 		found := false
 		for _, field := range catalog[providerID].Fields {

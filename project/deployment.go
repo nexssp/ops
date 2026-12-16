@@ -54,11 +54,12 @@ type DeploymentSpec struct {
 	EnvironmentFromCatalog  *bool                     `yaml:"environment_from_catalog,omitempty" json:"environment_from_catalog,omitempty"`
 	EnvironmentExclude      []string                  `yaml:"environment_exclude,omitempty" json:"environment_exclude,omitempty"`
 	EnvironmentValues       map[string]string         `yaml:"environment_values,omitempty" json:"environment_values,omitempty"`
-	PostgresBackup          *PostgresBackupSpec       `yaml:"postgres_backup,omitempty" json:"postgres_backup,omitempty"`
-	Health                  HealthCheckSpec           `yaml:"health" json:"health"`
-	Hooks                   LifecycleHooks            `yaml:"hooks" json:"hooks"`
-	Observability           OpenObserveSpec           `yaml:"observability" json:"observability"`
-	RedisACL                *RedisACLSpec             `yaml:"redis_acl,omitempty" json:"redis_acl,omitempty"`
+	environmentValuesOrder  []string
+	PostgresBackup          *PostgresBackupSpec `yaml:"postgres_backup,omitempty" json:"postgres_backup,omitempty"`
+	Health                  HealthCheckSpec     `yaml:"health" json:"health"`
+	Hooks                   LifecycleHooks      `yaml:"hooks" json:"hooks"`
+	Observability           OpenObserveSpec     `yaml:"observability" json:"observability"`
+	RedisACL                *RedisACLSpec       `yaml:"redis_acl,omitempty" json:"redis_acl,omitempty"`
 }
 
 // PostgresBackupSpec opts into the built-in verified custom-format backup.

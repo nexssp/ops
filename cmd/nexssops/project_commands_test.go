@@ -113,12 +113,18 @@ func TestEnvironmentExampleCommandRendersManifestAndKeepsSecretsBlank(t *testing
 	for _, expected := range []string{
 		"APP_ENV=\"\"",
 		"PUBLIC_ORIGIN=\"https://app.example.test\"",
-		"API_SECRET=\"\"",
-		"Secret value omitted; set it locally.",
-		"Value omitted because environment_values has no secret classification.",
+		"API_SECRET=\"\" # required",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("env example output is missing %q:\n%s", expected, output)
+		}
+	}
+	for _, omitted := range []string{
+		"Secret value omitted; set it locally.",
+		"Value omitted because environment_values has no secret classification.",
+	} {
+		if strings.Contains(output, omitted) {
+			t.Errorf("env example output contains omission comment %q:\n%s", omitted, output)
 		}
 	}
 	if strings.Contains(output, "secret-value") {

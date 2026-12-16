@@ -72,10 +72,11 @@ type NativeMenuSpec struct {
 
 // SetupSpec describes provider links and settings shown by the generic UX.
 type SetupSpec struct {
-	Providers []Provider          `yaml:"-" json:"providers,omitempty"`
-	Catalog   ProviderCatalogSpec `yaml:"catalog,omitempty" json:"catalog,omitempty"`
-	Defaults  map[string]string   `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Settings  []Setting           `yaml:"settings" json:"settings"`
+	Providers    []Provider          `yaml:"-" json:"providers,omitempty"`
+	Catalog      ProviderCatalogSpec `yaml:"catalog,omitempty" json:"catalog,omitempty"`
+	Defaults     map[string]string   `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Settings     []Setting           `yaml:"settings" json:"settings"`
+	catalogOrder []string
 }
 
 // ProviderCatalogSpec selects OPS-owned reusable definitions by extensible category.
@@ -328,6 +329,17 @@ func decodeManifest(data []byte) (Manifest, error) {
 	if err := opsDecoder.Decode(&manifest.OPS); err != nil {
 		return Manifest{}, fmt.Errorf("decode ops section: %w", err)
 	}
+	if manifest.OPS.Deployment != nil {
+		deploymentNode, hasDeployment := mappingValue(opsNode, "deployment")
+		if environmentValuesNode, hasValues := mappingValue(deploymentNode, "environment_values"); hasDeployment && hasValues {
+			manifest.OPS.Deployment.environmentValuesOrder = mappingKeys(environmentValuesNode)
+		}
+	}
+	if setupNode, hasSetup := mappingValue(opsNode, "setup"); hasSetup {
+		if catalogNode, hasCatalog := mappingValue(setupNode, "catalog"); hasCatalog {
+			manifest.OPS.Setup.catalogOrder = mappingKeys(catalogNode)
+		}
+	}
 	applyOmittedSettingDefaults(&manifest.OPS, opsNode)
 	manifest, err = normalizeManifest(manifest)
 	if err != nil {
@@ -347,6 +359,21 @@ func mappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
 		}
 	}
 	return nil, false
+}
+
+func mappingKeys(node *yaml.Node) []string {
+	node = yamlAliasTarget(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	keys := make([]string, 0, len(node.Content)/2)
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key := node.Content[index]
+		if key.Kind == yaml.ScalarNode && key.Tag == "!!str" {
+			keys = append(keys, key.Value)
+		}
+	}
+	return keys
 }
 
 func yamlAliasTarget(node *yaml.Node) *yaml.Node {
@@ -386,6 +413,7 @@ func applyOmittedSettingDefaults(ops *OPSMetadata, opsNode *yaml.Node) {
 }
 
 func normalizeManifest(manifest Manifest) (Manifest, error) {
+	manifest.OPS.Setup.catalogOrder = append([]string(nil), manifest.OPS.Setup.catalogOrder...)
 	manifest.OPS.Setup.Settings = append([]Setting(nil), manifest.OPS.Setup.Settings...)
 	for index := range manifest.OPS.Setup.Settings {
 		setting := &manifest.OPS.Setup.Settings[index]
@@ -396,6 +424,7 @@ func normalizeManifest(manifest Manifest) (Manifest, error) {
 	if manifest.OPS.Deployment != nil {
 		deployment := *manifest.OPS.Deployment
 		deployment.Environment = append([]EnvironmentBinding(nil), deployment.Environment...)
+		deployment.environmentValuesOrder = append([]string(nil), deployment.environmentValuesOrder...)
 		for index := range deployment.Environment {
 			binding := &deployment.Environment[index]
 			if binding.Name == "" {

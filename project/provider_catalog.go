@@ -274,10 +274,26 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 	}
 
 	categories := make([]string, 0, len(setup.Catalog))
-	for category := range setup.Catalog {
+	seenCategories := make(map[string]struct{}, len(setup.Catalog))
+	for _, category := range setup.catalogOrder {
+		if _, exists := setup.Catalog[category]; !exists {
+			continue
+		}
+		if _, exists := seenCategories[category]; exists {
+			continue
+		}
 		categories = append(categories, category)
+		seenCategories[category] = struct{}{}
 	}
-	sort.Strings(categories)
+	unlistedCategories := make([]string, 0, len(setup.Catalog)-len(categories))
+	for category := range setup.Catalog {
+		if _, exists := seenCategories[category]; exists {
+			continue
+		}
+		unlistedCategories = append(unlistedCategories, category)
+	}
+	sort.Strings(unlistedCategories)
+	categories = append(categories, unlistedCategories...)
 	for _, category := range categories {
 		if !adapterIDPattern.MatchString(category) {
 			return Manifest{}, fmt.Errorf("ops.setup.catalog category %q must be a lowercase identifier", category)
