@@ -66,6 +66,7 @@ nexssops setup --project ./path/to/project
 nexssops dev setup --project ./path/to/project
 nexssops dev --project ./path/to/project
 nexssops deploy --project ./path/to/project
+nexssops env example > .env.example
 nexssops env update --project ./path/to/project
 nexssops env undo --project ./path/to/project
 nexssops project --project ./path/to/native-project

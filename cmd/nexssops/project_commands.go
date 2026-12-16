@@ -182,14 +182,16 @@ func handleProjectRollback(args []string) error {
 
 func handleProjectEnv(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssops env <review|edit|import|apply|undo> [--project <folder>]\n")
+		fmt.Print("Usage: nexssops env <example|review|edit|import|apply|undo> [--project <folder>]\n")
 		return nil
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("env: action must be review, edit, import, apply, or undo")
+		return fmt.Errorf("env: action must be example, review, edit, import, apply, or undo")
 	}
 	action := args[0]
 	switch action {
+	case "example":
+		return handleProjectEnvExample(args[1:])
 	case "review":
 		return runProjectCommand("env:review", args[1:])
 	case "import":
@@ -201,8 +203,45 @@ func handleProjectEnv(args []string) error {
 	case "undo":
 		return runProjectCommand("env:undo", args[1:])
 	default:
-		return fmt.Errorf("env: action must be review, edit, import, apply, or undo")
+		return fmt.Errorf("env: action must be example, review, edit, import, apply, or undo")
 	}
+}
+
+func handleProjectEnvExample(args []string) error {
+	options, err := parseProjectCommandArgs(args)
+	if err != nil {
+		return fmt.Errorf("env example: %w", err)
+	}
+	if options.Help {
+		fmt.Print("Usage: nexssops env example [--project <folder>]\nRender a safe runtime environment template from nexss.ops.yml to stdout. Secret values are always blank.\nRedirect stdout to create or refresh .env.example.\n")
+		return nil
+	}
+
+	var projectContext project.ProjectContext
+	if options.ProjectDir == "" {
+		projectContext, err = project.DiscoverContext()
+		if err != nil {
+			return fmt.Errorf("env example: discover project: %w", err)
+		}
+	} else {
+		projectDir, err := filepath.Abs(options.ProjectDir)
+		if err != nil {
+			return fmt.Errorf("env example: resolve project directory: %w", err)
+		}
+		projectContext, err = project.LoadContext(projectDir)
+		if err != nil {
+			return fmt.Errorf("env example: %w", err)
+		}
+	}
+
+	example, err := project.RenderEnvironmentExample(projectContext.Manifest)
+	if err != nil {
+		return fmt.Errorf("env example: %w", err)
+	}
+	if _, err := os.Stdout.Write(example); err != nil {
+		return fmt.Errorf("env example: write output: %w", err)
+	}
+	return nil
 }
 
 func handleProjectDatabase(args []string) error {

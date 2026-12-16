@@ -101,6 +101,76 @@ func TestRootCommandHelpShowsUsage(t *testing.T) {
 	}
 }
 
+func TestEnvironmentExampleCommandRendersManifestAndKeepsSecretsBlank(t *testing.T) {
+	projectDir := t.TempDir()
+	manifest := `project:
+  name: env-example-cli
+ops:
+  version: 1
+  adapter: vps
+  setup:
+    settings:
+      - id: APP_URL
+        type: url
+        required: false
+        default: https://app.example.test
+      - id: API_SECRET
+        secret: true
+  deployment:
+    version: 1
+    driver: vps
+    profile: production
+    artifact:
+      path: dist
+    runtime:
+      kind: systemd
+    environment:
+      - name: PUBLIC_ORIGIN
+        setting: APP_URL
+      - name: API_SECRET
+        setting: API_SECRET
+    environment_values:
+      APP_ENV: production
+    health:
+      kind: liveness
+      path: /health
+      timeout_seconds: 5
+`
+	if err := os.WriteFile(filepath.Join(projectDir, project.ManifestFileName), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	output := captureProviderCommandOutput(t, func() error {
+		return handleProjectEnv([]string{"example", "--project", projectDir})
+	})
+	for _, expected := range []string{
+		"APP_ENV=\"\"",
+		"PUBLIC_ORIGIN=\"https://app.example.test\"",
+		"API_SECRET=\"\"",
+		"Secret value omitted; set it locally.",
+		"Value omitted because environment_values has no secret classification.",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("env example output is missing %q:\n%s", expected, output)
+		}
+	}
+	if strings.Contains(output, "secret-value") {
+		t.Fatalf("env example output contains a secret value: %s", output)
+	}
+}
+
+func TestEnvironmentExampleCommandHelpAndArgumentValidation(t *testing.T) {
+	output := captureProviderCommandOutput(t, func() error {
+		return handleProjectEnv([]string{"example", "--help"})
+	})
+	if !strings.Contains(output, "Usage: nexssops env example") || !strings.Contains(output, "stdout") {
+		t.Fatalf("env example help = %q, want usage and stdout guidance", output)
+	}
+	if err := handleProjectEnv([]string{"example", "--unknown"}); err == nil || !strings.Contains(err.Error(), "unknown argument") {
+		t.Fatalf("env example unknown argument error = %v, want argument validation", err)
+	}
+}
+
 func TestDatabaseHelpDoesNotAdvertiseProjectOption(t *testing.T) {
 	output := captureProviderCommandOutput(t, func() error {
 		return handleProjectDatabase([]string{"--help"})

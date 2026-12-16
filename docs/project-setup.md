@@ -105,6 +105,7 @@ nexssops dev setup
 nexssops dev
 nexssops deploy
 nexssops deploy --project ./path/to/project
+nexssops env example > .env.example
 nexssops env review
 nexssops env import
 nexssops env edit
@@ -128,6 +129,8 @@ The selected project still keeps its normal `nexss.ops.yml` inside `nexss_invoic
 Run `nexssops vps:init` in a project folder to create or extend a project-specific VPS `nexss.ops.yml`; it fills only missing or blank VPS fields and preserves existing values and unrelated YAML. It is separate from `ui:init`, does not edit `_nexss.yml`, and does not provision or deploy a VPS. See [Create a project-specific scaffold](vps-deployment.md#create-a-project-specific-scaffold).
 
 `deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssops deploy` action. For a VPS project with an external runtime environment, `nexssops env review` reads the bounded remote file over strict-host SSH and displays only declared runtime settings; secret values and undeclared variables are omitted. `nexssops env import` previews and, after confirmation, imports only present manifest-bound values into local OPS settings. Matching local values are replaced, while absent or undeclared settings and the VPS file are unchanged. Secret values are stored in native credential storage. Import is local-only: it does not change the remote environment; a later environment update or deploy remains a separate confirmed action and may trigger project-specific startup behavior. `nexssops env edit` opens the local declared-settings workflow; it does not edit the remote file. `nexssops env update` writes the configured runtime environment, restarts a systemd runtime or health-checks a static site without restarting, and never builds or switches code. `nexssops env undo` restores the one-step previous environment and uses the same systemd-versus-static behavior. Static build-time settings need a new release. These commands accept `--help`.
+
+`nexssops env example` renders a runtime `.env` template to stdout from the selected project's `ops.deployment.environment` bindings and `environment_values` keys; redirect it to create or refresh `.env.example`. Bound non-secret setting defaults are included, secret settings are always blank, target-relative defaults stay blank with a note, and target-generated Redis connection values are blank. Direct `environment_values` entries are listed blank because their schema has no secret classification; build-only values are excluded. The manifest remains the source of truth, so regenerate the example after changing it. Credentials belong in `secret: true` setup settings. The command reads no stored settings or secrets and makes no adapter or network calls.
 
 An optional `ops.development` section declares local `setup` commands and one `start` command. Run them with `nexssops dev setup` and `nexssops dev`; they execute as argument arrays from within the project tree and do not contact a deployment target.
 
