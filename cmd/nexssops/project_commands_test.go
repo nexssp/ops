@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -102,6 +104,88 @@ func TestRootCommandHelpShowsUsage(t *testing.T) {
 }
 
 func TestEnvironmentExampleCommandRendersManifestAndKeepsSecretsBlank(t *testing.T) {
+	projectDir := writeEnvironmentExampleTestProject(t)
+	var stdout, stderr bytes.Buffer
+	if err := handleProjectEnvExampleWithIO([]string{"--project", projectDir}, &stdout, &stderr); err != nil {
+		t.Fatalf("env example error = %v", err)
+	}
+	output := stdout.String()
+	for _, expected := range []string{
+		"APP_ENV=\"\"",
+		"PUBLIC_ORIGIN=\"https://app.example.test\"",
+		"API_SECRET=\"\"",
+		"Secret value omitted; set it locally.",
+		"Value omitted because environment_values has no secret classification.",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("env example output is missing %q:\n%s", expected, output)
+		}
+	}
+	if strings.Contains(output, "secret-value") {
+		t.Fatalf("env example output contains a secret value: %s", output)
+	}
+	if strings.Contains(output, "Next steps") || strings.Contains(output, "nexssops target") {
+		t.Fatalf("next-step guidance contaminated stdout template: %s", output)
+	}
+	if _, err := os.Lstat(filepath.Join(projectDir, ".env")); !os.IsNotExist(err) {
+		t.Fatalf("default env example unexpectedly created .env: %v", err)
+	}
+	for _, command := range []string{"nexssops target", "nexssops setup", "nexssops dev setup", "nexssops dev`", "nexssops deploy"} {
+		if !strings.Contains(stderr.String(), command) {
+			t.Errorf("next-step guidance is missing %q:\n%s", command, stderr.String())
+		}
+	}
+}
+
+func TestEnvironmentExampleWriteCreatesPrivateFileWithoutOverwriting(t *testing.T) {
+	projectDir := writeEnvironmentExampleTestProject(t)
+	args := []string{"--write", "--project", projectDir}
+	var stdout, stderr bytes.Buffer
+	if err := handleProjectEnvExampleWithIO(args, &stdout, &stderr); err != nil {
+		t.Fatalf("env example --write error = %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("env example --write wrote template to stdout: %q", stdout.String())
+	}
+	environmentPath := filepath.Join(projectDir, ".env")
+	original, err := os.ReadFile(environmentPath)
+	if err != nil {
+		t.Fatalf("read generated .env: %v", err)
+	}
+	for _, expected := range []string{"APP_ENV=\"\"", "API_SECRET=\"\"", "PUBLIC_ORIGIN=\"https://app.example.test\""} {
+		if !strings.Contains(string(original), expected) {
+			t.Errorf("generated .env is missing %q:\n%s", expected, original)
+		}
+	}
+	info, err := os.Stat(environmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("generated .env permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	for _, expected := range []string{"Created new", "Next steps", "nexssops target", "nexssops setup", "nexssops dev setup", "nexssops dev`", "nexssops deploy"} {
+		if !strings.Contains(stderr.String(), expected) {
+			t.Errorf("--write guidance is missing %q:\n%s", expected, stderr.String())
+		}
+	}
+
+	var secondStdout, secondStderr bytes.Buffer
+	err = handleProjectEnvExampleWithIO(args, &secondStdout, &secondStderr)
+	if err == nil || !strings.Contains(err.Error(), "already exists; refusing to overwrite") {
+		t.Fatalf("second env example --write error = %v, want no-overwrite error", err)
+	}
+	unchanged, err := os.ReadFile(environmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(unchanged, original) {
+		t.Fatalf("existing .env changed after refused write:\n%s\n---\n%s", original, unchanged)
+	}
+}
+
+func writeEnvironmentExampleTestProject(t *testing.T) string {
+	t.Helper()
 	projectDir := t.TempDir()
 	manifest := `project:
   name: env-example-cli
@@ -135,39 +219,68 @@ ops:
       kind: liveness
       path: /health
       timeout_seconds: 5
+  development:
+    setup:
+      - run: ["bun", "install"]
+    start:
+      run: ["bun", "run", "dev"]
 `
 	if err := os.WriteFile(filepath.Join(projectDir, project.ManifestFileName), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return projectDir
+}
 
-	output := captureProviderCommandOutput(t, func() error {
-		return handleProjectEnv([]string{"example", "--project", projectDir})
-	})
+func TestEnvironmentExampleNextStepsForNonVPSAdapter(t *testing.T) {
+	var output bytes.Buffer
+	projectContext := project.ProjectContext{Manifest: project.Manifest{OPS: project.OPSMetadata{Adapter: "custom"}}}
+	if err := writeEnvironmentExampleNextSteps(&output, projectContext, false); err != nil {
+		t.Fatalf("writeEnvironmentExampleNextSteps() error = %v", err)
+	}
+	text := output.String()
 	for _, expected := range []string{
-		"APP_ENV=\"\"",
-		"PUBLIC_ORIGIN=\"https://app.example.test\"",
-		"API_SECRET=\"\"",
-		"Secret value omitted; set it locally.",
-		"Value omitted because environment_values has no secret classification.",
+		"2. Run `nexssops setup`",
+		"3. When ready, run `nexssops deploy` to execute this project's deployment adapter.",
 	} {
-		if !strings.Contains(output, expected) {
-			t.Errorf("env example output is missing %q:\n%s", expected, output)
+		if !strings.Contains(text, expected) {
+			t.Errorf("non-VPS next-step guidance is missing %q:\n%s", expected, text)
 		}
 	}
-	if strings.Contains(output, "secret-value") {
-		t.Fatalf("env example output contains a secret value: %s", output)
+	for _, excluded := range []string{"nexssops target", "build, upload, and activate"} {
+		if strings.Contains(text, excluded) {
+			t.Errorf("non-VPS next-step guidance unexpectedly contains %q:\n%s", excluded, text)
+		}
+	}
+}
+
+func TestEnvironmentExampleNextStepsForNativeMenu(t *testing.T) {
+	var output bytes.Buffer
+	projectContext := project.ProjectContext{Manifest: project.Manifest{OPS: project.OPSMetadata{
+		Adapter:    "vps",
+		NativeMenu: &project.NativeMenuSpec{Run: []string{"./ops-menu"}},
+	}}}
+	if err := writeEnvironmentExampleNextSteps(&output, projectContext, false); err != nil {
+		t.Fatalf("writeEnvironmentExampleNextSteps() error = %v", err)
+	}
+	text := output.String()
+	if !strings.Contains(text, "nexssops project") || strings.Contains(text, "nexssops target") || strings.Contains(text, "nexssops setup") || strings.Contains(text, "nexssops deploy") {
+		t.Fatalf("native-menu next-step guidance does not match command behavior:\n%s", text)
 	}
 }
 
 func TestEnvironmentExampleCommandHelpAndArgumentValidation(t *testing.T) {
-	output := captureProviderCommandOutput(t, func() error {
-		return handleProjectEnv([]string{"example", "--help"})
-	})
-	if !strings.Contains(output, "Usage: nexssops env example") || !strings.Contains(output, "stdout") {
-		t.Fatalf("env example help = %q, want usage and stdout guidance", output)
+	var helpOutput, helpError bytes.Buffer
+	if err := handleProjectEnvExampleWithIO([]string{"--help"}, &helpOutput, &helpError); err != nil {
+		t.Fatalf("env example help error = %v", err)
+	}
+	if !strings.Contains(helpOutput.String(), "Usage: nexssops env example") || !strings.Contains(helpOutput.String(), "stdout") || !strings.Contains(helpOutput.String(), "--write") {
+		t.Fatalf("env example help = %q, want usage and stdout guidance", helpOutput.String())
 	}
 	if err := handleProjectEnv([]string{"example", "--unknown"}); err == nil || !strings.Contains(err.Error(), "unknown argument") {
 		t.Fatalf("env example unknown argument error = %v, want argument validation", err)
+	}
+	if err := handleProjectEnv([]string{"example", "--write", "--write"}); err == nil || !strings.Contains(err.Error(), "--write may be specified only once") {
+		t.Fatalf("duplicate env example --write error = %v, want duplicate rejection", err)
 	}
 }
 

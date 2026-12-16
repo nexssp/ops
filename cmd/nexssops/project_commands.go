@@ -182,7 +182,7 @@ func handleProjectRollback(args []string) error {
 
 func handleProjectEnv(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Print("Usage: nexssops env <example|review|edit|import|apply|undo> [--project <folder>]\n")
+		fmt.Print("Usage: nexssops env <example|review|edit|import|apply|undo> [--project <folder>]\nFor env example, add --write to create a new .env without overwriting an existing file.\n")
 		return nil
 	}
 	if len(args) == 0 {
@@ -208,12 +208,42 @@ func handleProjectEnv(args []string) error {
 }
 
 func handleProjectEnvExample(args []string) error {
-	options, err := parseProjectCommandArgs(args)
+	return handleProjectEnvExampleWithIO(args, os.Stdout, os.Stderr)
+}
+
+type projectEnvExampleOptions struct {
+	ProjectDir string
+	Help       bool
+	Write      bool
+}
+
+func parseProjectEnvExampleArgs(args []string) (projectEnvExampleOptions, error) {
+	remaining := make([]string, 0, len(args))
+	write := false
+	for _, argument := range args {
+		if argument != "--write" {
+			remaining = append(remaining, argument)
+			continue
+		}
+		if write {
+			return projectEnvExampleOptions{}, fmt.Errorf("--write may be specified only once")
+		}
+		write = true
+	}
+	projectOptions, err := parseProjectCommandArgs(remaining)
+	if err != nil {
+		return projectEnvExampleOptions{}, err
+	}
+	return projectEnvExampleOptions{ProjectDir: projectOptions.ProjectDir, Help: projectOptions.Help, Write: write}, nil
+}
+
+func handleProjectEnvExampleWithIO(args []string, stdout, stderr io.Writer) error {
+	options, err := parseProjectEnvExampleArgs(args)
 	if err != nil {
 		return fmt.Errorf("env example: %w", err)
 	}
 	if options.Help {
-		fmt.Print("Usage: nexssops env example [--project <folder>]\nRender a safe runtime environment template from nexss.ops.yml to stdout. Secret values are always blank.\nRedirect stdout to create or refresh .env.example.\n")
+		fmt.Fprint(stdout, "Usage: nexssops env example [--write] [--project <folder>]\nRender a safe runtime environment template from nexss.ops.yml. Secret values are always blank.\nBy default the template is written to stdout; --write creates a new .env only if it does not already exist.\n")
 		return nil
 	}
 
@@ -238,10 +268,110 @@ func handleProjectEnvExample(args []string) error {
 	if err != nil {
 		return fmt.Errorf("env example: %w", err)
 	}
-	if _, err := os.Stdout.Write(example); err != nil {
+	if options.Write {
+		environmentPath := filepath.Join(projectContext.Dir, ".env")
+		if err := writeNewEnvironmentFile(environmentPath, example); err != nil {
+			return fmt.Errorf("env example: %w", err)
+		}
+		if _, err := fmt.Fprintf(stderr, "Created new %s (mode 0600 where Unix permissions apply).\n", environmentPath); err != nil {
+			return fmt.Errorf("env example: write status: %w", err)
+		}
+	} else if _, err := stdout.Write(example); err != nil {
 		return fmt.Errorf("env example: write output: %w", err)
 	}
+	if err := writeEnvironmentExampleNextSteps(stderr, projectContext, options.Write); err != nil {
+		return fmt.Errorf("env example: write next steps: %w", err)
+	}
 	return nil
+}
+
+func writeNewEnvironmentFile(path string, contents []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("%s already exists; refusing to overwrite", filepath.Base(path))
+		}
+		return fmt.Errorf("create %s: %w", filepath.Base(path), err)
+	}
+	written, writeErr := file.Write(contents)
+	if writeErr == nil && written != len(contents) {
+		writeErr = io.ErrShortWrite
+	}
+	if writeErr != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), writeErr)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("sync %s: %w", filepath.Base(path), err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("close %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+func writeEnvironmentExampleNextSteps(output io.Writer, projectContext project.ProjectContext, wroteFile bool) error {
+	if !wroteFile {
+		if _, err := fmt.Fprintln(output, "Use `nexssops env example --write` to create a new `.env`, or redirect stdout to `.env.example`."); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(output, "Next steps (run from this project folder):"); err != nil {
+		return err
+	}
+	step := 1
+	artifact := "generated template"
+	if wroteFile {
+		artifact = "local `.env`"
+	}
+	if _, err := fmt.Fprintf(output, "%d. Review the %s and fill in blank application values. Keep `.env` out of version control; this command does not load it into OPS settings or send it anywhere.\n", step, artifact); err != nil {
+		return err
+	}
+	step++
+	if projectContext.Manifest.OPS.NativeMenu != nil {
+		if _, err := fmt.Fprintf(output, "%d. Run `nexssops project` to open this project's declared native workflow; it replaces the generic lifecycle commands.\n", step); err != nil {
+			return err
+		}
+		step++
+	} else {
+		if projectContext.Manifest.OPS.Adapter == "vps" {
+			if _, err := fmt.Fprintf(output, "%d. Run `nexssops target` to configure the private VPS connection and project paths.\n", step); err != nil {
+				return err
+			}
+			step++
+		}
+		if _, err := fmt.Fprintf(output, "%d. Run `nexssops setup` to enter declared settings and check readiness.\n", step); err != nil {
+			return err
+		}
+		step++
+	}
+	if development := projectContext.Manifest.OPS.Development; development != nil {
+		if len(development.Setup) > 0 {
+			if _, err := fmt.Fprintf(output, "%d. Optionally run `nexssops dev setup` for local development dependencies.\n", step); err != nil {
+				return err
+			}
+			step++
+		}
+		if _, err := fmt.Fprintf(output, "%d. Optionally run `nexssops dev` to start the local project.\n", step); err != nil {
+			return err
+		}
+		step++
+	}
+	if projectContext.Manifest.OPS.NativeMenu == nil {
+		deployGuidance := "run `nexssops deploy` to execute this project's deployment adapter."
+		if projectContext.Manifest.OPS.Adapter == "vps" {
+			deployGuidance = "run `nexssops deploy` to build, upload, and activate the release."
+		}
+		if _, err := fmt.Fprintf(output, "%d. When ready, %s\n", step, deployGuidance); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintln(output, "Add `--project <folder>` to commands when running outside this project folder.")
+	return err
 }
 
 func handleProjectDatabase(args []string) error {
