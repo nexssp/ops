@@ -31,6 +31,10 @@ func RunBuild(ctx context.Context, project ProjectContext, client AdapterClient,
 	return nil
 }
 
+type releaseTargetRebindClient interface {
+	uploadReleaseWithTargetRebind(context.Context, ProjectContext, string, *releasePlanTargetMismatchError) error
+}
+
 // RunUpload resumes a selected local build unless a release ID is supplied.
 func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI) error {
 	if err := validateRunInputs(project, client, ui); err != nil {
@@ -62,9 +66,24 @@ func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient
 		return nil
 	}
 	if err := phases.UploadRelease(ctx, project, releaseID); err != nil {
-		return fmt.Errorf("upload failed: %w", err)
+		var mismatch *releasePlanTargetMismatchError
+		rebinder, canRebind := client.(releaseTargetRebindClient)
+		if !errors.As(err, &mismatch) || !canRebind {
+			return fmt.Errorf("upload failed: %w", err)
+		}
+		confirmed, confirmErr := ui.Confirm("The local release plan is bound to a different target. Rebind it to the currently configured target and upload? A complete or partial staged copy may remain on the previous target; this will not activate the release.")
+		if confirmErr != nil {
+			return fmt.Errorf("read target rebind confirmation: %w", confirmErr)
+		}
+		if !confirmed {
+			ui.Info("Upload cancelled; the release plan remains bound to its existing target.")
+			return nil
+		}
+		if err := rebinder.uploadReleaseWithTargetRebind(ctx, project, releaseID, mismatch); err != nil {
+			return fmt.Errorf("upload failed after target rebind confirmation: %w", err)
+		}
 	}
-	ui.Success("Release " + releaseID + " is verified in the target staging area.")
+	ui.Success("Release " + releaseID + " is verified in the target staging area; it has not been activated.")
 	ui.Info("Next: nexssops activate " + releaseID)
 	return nil
 }

@@ -3,6 +3,7 @@ package project
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -297,5 +298,73 @@ func TestResolvedActiveProfileNameIsBoundToReleaseTarget(t *testing.T) {
 	}
 	if profile.profileName != "staging" || profile.SSH.Host != "staging.example.invalid" || binding.Root != "/srv/staging/project-example" {
 		t.Fatalf("resolved target = (%q, %q, %q), want active staging profile", profile.profileName, profile.SSH.Host, binding.Root)
+	}
+}
+
+func TestReleasePlanTargetRebindRequiresExactConfirmedFingerprints(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	const releaseID = "20261217T125500Z-abcdefgh"
+	if err := saveBuiltArtifact(project, releaseID, []byte("verified local artifact")); err != nil {
+		t.Fatalf("saveBuiltArtifact() error = %v", err)
+	}
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("ops.example.invalid ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalProfile := testTargetProfiles().Profiles["production"]
+	originalProfile.profileName = "production"
+	originalProfile.SSH.KnownHostsFile = knownHosts
+	binding := originalProfile.Projects[project.Manifest.Project.Name]
+	if err := bindReleasePlanTarget(project, releaseID, originalProfile, binding); err != nil {
+		t.Fatalf("bindReleasePlanTarget() error = %v", err)
+	}
+	originalTarget, err := releaseTargetFingerprint(project, originalProfile, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newProfile := originalProfile
+	newProfile.SSH.Host = "new-target.example.invalid"
+	_, err = verifyReleasePlanUploadTarget(project, releaseID, newProfile, binding)
+	if !errors.Is(err, errReleasePlanTargetMismatch) {
+		t.Fatalf("verifyReleasePlanUploadTarget() error = %v, want target mismatch", err)
+	}
+	var mismatch *releasePlanTargetMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("target mismatch error type = %T, want captured mismatch fingerprints", err)
+	}
+	if mismatch.boundTargetSHA256 != originalTarget {
+		t.Fatalf("captured bound target = %q, want %q", mismatch.boundTargetSHA256, originalTarget)
+	}
+
+	driftedProfile := newProfile
+	driftedProfile.SSH.Host = "unconfirmed-target.example.invalid"
+	if err := rebindReleasePlanTarget(project, releaseID, driftedProfile, binding, mismatch); err == nil || !strings.Contains(err.Error(), "configured target changed") {
+		t.Fatalf("rebindReleasePlanTarget() after config drift error = %v, want fail-closed drift error", err)
+	}
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.TargetSHA256 != originalTarget {
+		t.Fatalf("plan target after rejected drift = %q, want original %q", plan.TargetSHA256, originalTarget)
+	}
+
+	if err := rebindReleasePlanTarget(project, releaseID, newProfile, binding, mismatch); err != nil {
+		t.Fatalf("rebindReleasePlanTarget() for confirmed target error = %v", err)
+	}
+	newTarget, err := releaseTargetFingerprint(project, newProfile, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = loadReleasePlan(project, releaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.TargetSHA256 != newTarget {
+		t.Fatalf("rebound plan target = %q, want %q", plan.TargetSHA256, newTarget)
+	}
+	if err := bindReleasePlanTarget(project, releaseID, originalProfile, binding); !errors.Is(err, errReleasePlanTargetMismatch) {
+		t.Fatalf("default bind back to original target error = %v, want fail-closed mismatch", err)
 	}
 }

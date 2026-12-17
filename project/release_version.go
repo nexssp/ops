@@ -150,6 +150,10 @@ func verifyBuiltReleaseTag(ctx context.Context, project ProjectContext, releaseI
 }
 
 func acquireReleaseBuildLock(project ProjectContext, releaseID string) (func() error, error) {
+	return acquireReleaseOperationLock(project, releaseID)
+}
+
+func acquireReleaseOperationLock(project ProjectContext, releaseID string) (func() error, error) {
 	directory, err := builtArtifactDirectory(project)
 	if err != nil {
 		return nil, err
@@ -163,21 +167,21 @@ func acquireReleaseBuildLock(project ProjectContext, releaseID string) (func() e
 	lockPath := filepath.Join(directory, releaseID+".build.lock")
 	if err := os.Mkdir(lockPath, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("a build for release tag %q is already running or a stale lock exists at %s; confirm no build is active before removing the lock", releaseID, lockPath)
+			return nil, fmt.Errorf("a release operation for %q is already running or a stale lock exists at %s; confirm no release operation is active before removing the lock", releaseID, lockPath)
 		}
-		return nil, fmt.Errorf("create local release build lock at %s: %w", lockPath, err)
+		return nil, fmt.Errorf("create local release operation lock at %s: %w", lockPath, err)
 	}
 	owner := fmt.Sprintf("pid=%d\nstarted_at=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
 	if err := os.WriteFile(filepath.Join(lockPath, "owner"), []byte(owner), 0o600); err != nil {
 		cleanupErr := os.RemoveAll(lockPath)
 		if cleanupErr != nil {
-			return nil, fmt.Errorf("write local release build lock: %v; clean up failed lock: %w", err, cleanupErr)
+			return nil, fmt.Errorf("write local release operation lock: %v; clean up failed lock: %w", err, cleanupErr)
 		}
-		return nil, fmt.Errorf("write local release build lock: %w", err)
+		return nil, fmt.Errorf("write local release operation lock: %w", err)
 	}
 	return func() error {
 		if err := os.RemoveAll(lockPath); err != nil {
-			return fmt.Errorf("remove local release build lock at %s: %w", lockPath, err)
+			return fmt.Errorf("remove local release operation lock at %s: %w", lockPath, err)
 		}
 		return nil
 	}, nil

@@ -246,6 +246,103 @@ func (client *uploadSelectionTestClient) ListStagedReleases(context.Context, Pro
 	return client.staged, client.stagedErr
 }
 
+func TestRunUploadRequiresSeparateConfirmationToRebindAndNeverActivates(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	const releaseID = "1111111111111111111111111111111111111111"
+	client := &targetMismatchUploadClient{}
+	ui := &fakeSetupUI{confirms: []bool{true, true}}
+	if err := RunUpload(context.Background(), project, client, releaseID, ui); err != nil {
+		t.Fatalf("RunUpload() error = %v", err)
+	}
+	if client.uploadCalls != 1 || client.rebindCalls != 1 || client.activatedCalls != 0 {
+		t.Fatalf("upload/rebind/activation calls = %d/%d/%d, want 1/1/0", client.uploadCalls, client.rebindCalls, client.activatedCalls)
+	}
+	if client.confirmedMismatch == nil {
+		t.Fatal("confirmed rebind did not receive the target fingerprints from the mismatch")
+	}
+	var rebindPrompt string
+	for _, message := range ui.messages {
+		if strings.Contains(message, "Rebind it to the currently configured target") {
+			rebindPrompt = message
+		}
+	}
+	if !strings.Contains(rebindPrompt, "partial staged copy") || !strings.Contains(rebindPrompt, "will not activate") {
+		t.Fatalf("rebind prompt = %q, want prior-stage and no-activation warning", rebindPrompt)
+	}
+	if got := ui.messages[len(ui.messages)-2]; got != "Release "+releaseID+" is verified in the target staging area; it has not been activated." {
+		t.Fatalf("upload result = %q, want explicit staged-but-not-activated status", got)
+	}
+}
+
+func TestRunUploadDecliningTargetRebindKeepsPlanBoundAndDoesNotUploadOrActivate(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	const releaseID = "1111111111111111111111111111111111111111"
+	client := &targetMismatchUploadClient{}
+	ui := &fakeSetupUI{confirms: []bool{true, false}}
+	if err := RunUpload(context.Background(), project, client, releaseID, ui); err != nil {
+		t.Fatalf("RunUpload() error = %v, want clean cancellation", err)
+	}
+	if client.uploadCalls != 1 || client.rebindCalls != 0 || client.activatedCalls != 0 {
+		t.Fatalf("upload/rebind/activation calls = %d/%d/%d, want 1/0/0", client.uploadCalls, client.rebindCalls, client.activatedCalls)
+	}
+	if got := ui.messages[len(ui.messages)-1]; got != "Upload cancelled; the release plan remains bound to its existing target." {
+		t.Fatalf("cancellation message = %q", got)
+	}
+}
+
+func TestRunUploadTargetMismatchFailsClosedWithoutRebindSupport(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	const releaseID = "1111111111111111111111111111111111111111"
+	client := &targetMismatchOnlyUploadClient{}
+	ui := &fakeSetupUI{confirms: []bool{true, false}}
+	err := RunUpload(context.Background(), project, client, releaseID, ui)
+	if !errors.Is(err, errReleasePlanTargetMismatch) {
+		t.Fatalf("RunUpload() error = %v, want fail-closed target mismatch", err)
+	}
+	if client.uploadCalls != 1 || len(ui.confirms) != 1 {
+		t.Fatalf("upload calls = %d, unused confirmations = %d; no rebind prompt is available without the internal capability", client.uploadCalls, len(ui.confirms))
+	}
+}
+
+type targetMismatchUploadClient struct {
+	uploadSelectionTestClient
+	rebindCalls       int
+	activatedCalls    int
+	confirmedMismatch *releasePlanTargetMismatchError
+}
+
+func (client *targetMismatchUploadClient) UploadRelease(_ context.Context, _ ProjectContext, releaseID string) error {
+	client.uploadCalls++
+	client.uploadedID = releaseID
+	return &releasePlanTargetMismatchError{
+		boundTargetSHA256:   strings.Repeat("1", 64),
+		currentTargetSHA256: strings.Repeat("2", 64),
+	}
+}
+
+func (client *targetMismatchUploadClient) uploadReleaseWithTargetRebind(_ context.Context, _ ProjectContext, _ string, mismatch *releasePlanTargetMismatchError) error {
+	client.rebindCalls++
+	client.confirmedMismatch = mismatch
+	return nil
+}
+
+func (client *targetMismatchUploadClient) ActivateRelease(context.Context, ProjectContext, string) error {
+	client.activatedCalls++
+	return nil
+}
+
+type targetMismatchOnlyUploadClient struct {
+	uploadSelectionTestClient
+}
+
+func (client *targetMismatchOnlyUploadClient) UploadRelease(context.Context, ProjectContext, string) error {
+	client.uploadCalls++
+	return &releasePlanTargetMismatchError{
+		boundTargetSHA256:   strings.Repeat("1", 64),
+		currentTargetSHA256: strings.Repeat("2", 64),
+	}
+}
+
 func TestRunActivateReloadsManifestAfterConfirmation(t *testing.T) {
 	projectDir := t.TempDir()
 	originalManifest := validManifest()

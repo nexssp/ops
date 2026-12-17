@@ -201,9 +201,30 @@ func verifyCachedVersionedArtifact(project ProjectContext, tag, commit string) (
 
 // Upload resumes a previously built archive from the verified remote byte offset.
 func (driver *VPSReleaseDriver) Upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string) error {
+	return driver.upload(ctx, project, profile, binding, releaseID, nil)
+}
+
+func (driver *VPSReleaseDriver) uploadWithTargetRebind(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string, mismatch *releasePlanTargetMismatchError) error {
+	return driver.upload(ctx, project, profile, binding, releaseID, mismatch)
+}
+
+func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string, mismatch *releasePlanTargetMismatchError) (uploadErr error) {
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
+	unlock, err := acquireReleaseOperationLock(project, releaseID)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if unlockErr := unlock(); unlockErr != nil {
+			if uploadErr == nil {
+				uploadErr = unlockErr
+			} else {
+				uploadErr = fmt.Errorf("%w (release operation lock cleanup failed: %v)", uploadErr, unlockErr)
+			}
+		}
+	}()
 	artifact, err := loadBuiltArtifact(project, releaseID)
 	if err != nil {
 		return fmt.Errorf("verify local release %q before upload: %w", releaseID, err)
@@ -212,7 +233,12 @@ func (driver *VPSReleaseDriver) Upload(ctx context.Context, project ProjectConte
 	if err := verifyBuiltReleaseTag(ctx, project, releaseID); err != nil {
 		return err
 	}
-	if err := bindReleasePlanTarget(project, releaseID, profile, binding); err != nil {
+	if mismatch == nil {
+		err = bindReleasePlanTarget(project, releaseID, profile, binding)
+	} else {
+		err = rebindReleasePlanTarget(project, releaseID, profile, binding, mismatch)
+	}
+	if err != nil {
 		return err
 	}
 	digest := sha256.Sum256(artifact)

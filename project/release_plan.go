@@ -18,11 +18,27 @@ const (
 	maxKnownHostsFileSize = 8 << 20
 )
 
-var errReleasePlanManifestMismatch = errors.New("local release plan does not match the current project manifest")
+var (
+	errReleasePlanManifestMismatch = errors.New("local release plan does not match the current project manifest")
+	errReleasePlanTargetMismatch   = errors.New("local release plan is already bound to a different target")
+)
+
+type releasePlanTargetMismatchError struct {
+	boundTargetSHA256   string
+	currentTargetSHA256 string
+}
+
+func (err *releasePlanTargetMismatchError) Error() string {
+	return errReleasePlanTargetMismatch.Error()
+}
+
+func (err *releasePlanTargetMismatchError) Is(target error) bool {
+	return target == errReleasePlanTargetMismatch
+}
 
 // releasePlanRecord binds a locally built archive to the normalized project
-// manifest and, after upload, to one effective target. It contains fingerprints
-// only; runtime secrets continue to be resolved freshly at activation.
+// manifest and records its target before the first upload transfer. It contains
+// fingerprints only; runtime secrets continue to be resolved freshly at activation.
 type releasePlanRecord struct {
 	Version        int                      `json:"version"`
 	ArtifactSHA256 string                   `json:"artifact_sha256"`
@@ -247,7 +263,65 @@ func verifyReleasePlanManifest(project ProjectContext, plan releasePlanRecord) e
 	return nil
 }
 
+// verifyReleasePlanUploadTarget checks target identity without binding an unbound plan.
+func verifyReleasePlanUploadTarget(project ProjectContext, releaseID string, profile VPSProfile, binding VPSProjectTarget) (string, error) {
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		return "", err
+	}
+	if err := verifyReleasePlanManifest(project, plan); err != nil {
+		return "", err
+	}
+	targetDigest, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		return "", err
+	}
+	if plan.TargetSHA256 != "" && plan.TargetSHA256 != targetDigest {
+		return "", &releasePlanTargetMismatchError{
+			boundTargetSHA256:   plan.TargetSHA256,
+			currentTargetSHA256: targetDigest,
+		}
+	}
+	return targetDigest, nil
+}
+
 func bindReleasePlanTarget(project ProjectContext, releaseID string, profile VPSProfile, binding VPSProjectTarget) error {
+	targetDigest, err := verifyReleasePlanUploadTarget(project, releaseID, profile, binding)
+	if err != nil {
+		return err
+	}
+	return bindReleasePlanTargetFingerprint(project, releaseID, profile, binding, targetDigest)
+}
+
+func rebindReleasePlanTarget(project ProjectContext, releaseID string, profile VPSProfile, binding VPSProjectTarget, mismatch *releasePlanTargetMismatchError) error {
+	if mismatch == nil || !isSHA256Digest(mismatch.boundTargetSHA256) || !isSHA256Digest(mismatch.currentTargetSHA256) {
+		return fmt.Errorf("release target rebind confirmation is invalid")
+	}
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		return err
+	}
+	if err := verifyReleasePlanManifest(project, plan); err != nil {
+		return err
+	}
+	if plan.TargetSHA256 != mismatch.boundTargetSHA256 {
+		return fmt.Errorf("local release plan changed after target rebind confirmation; no upload was started")
+	}
+	targetDigest, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		return err
+	}
+	if targetDigest != mismatch.currentTargetSHA256 {
+		return fmt.Errorf("configured target changed after target rebind confirmation; no upload was started")
+	}
+	plan.TargetSHA256 = targetDigest
+	return writeReleasePlan(project, releaseID, plan)
+}
+
+func bindReleasePlanTargetFingerprint(project ProjectContext, releaseID string, profile VPSProfile, binding VPSProjectTarget, expectedDigest string) error {
+	if !isSHA256Digest(expectedDigest) {
+		return fmt.Errorf("release target fingerprint is invalid")
+	}
 	plan, err := loadReleasePlan(project, releaseID)
 	if err != nil {
 		return err
@@ -259,13 +333,19 @@ func bindReleasePlanTarget(project ProjectContext, releaseID string, profile VPS
 	if err != nil {
 		return err
 	}
+	if targetDigest != expectedDigest {
+		return fmt.Errorf("release target changed during upload; local release plan was not bound")
+	}
 	if plan.TargetSHA256 != "" {
-		if plan.TargetSHA256 != targetDigest {
-			return fmt.Errorf("local release plan is already bound to a different target")
+		if plan.TargetSHA256 != expectedDigest {
+			return &releasePlanTargetMismatchError{
+				boundTargetSHA256:   plan.TargetSHA256,
+				currentTargetSHA256: expectedDigest,
+			}
 		}
 		return nil
 	}
-	plan.TargetSHA256 = targetDigest
+	plan.TargetSHA256 = expectedDigest
 	return writeReleasePlan(project, releaseID, plan)
 }
 

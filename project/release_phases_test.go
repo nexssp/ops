@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -275,6 +276,102 @@ func TestPackageArtifactIncludesUnderlyingError(t *testing.T) {
 	_, err := packageArtifact(projectDir, ArtifactSpec{Path: "dist", ExecutableFiles: []string{"missing"}})
 	if err == nil || !strings.Contains(err.Error(), "declared executable artifact path") {
 		t.Fatalf("packageArtifact() error = %v, want the underlying packaging failure", err)
+	}
+}
+
+func TestUploadFailureKeepsReleasePlanBoundForSameTargetRetry(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	const releaseID = "20261217T124400Z-abcdefgh"
+	if err := saveBuiltArtifact(project, releaseID, []byte("verified local artifact")); err != nil {
+		t.Fatalf("saveBuiltArtifact() error = %v", err)
+	}
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("ops.example.invalid ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := testTargetProfiles().Profiles["production"]
+	profile.profileName = "production"
+	profile.SSH.KnownHostsFile = knownHosts
+	binding := profile.Projects[project.Manifest.Project.Name]
+	driver := &VPSReleaseDriver{SSHPath: filepath.Join(t.TempDir(), "missing-ssh")}
+	if err := driver.Upload(context.Background(), project, profile, binding, releaseID); err == nil {
+		t.Fatal("Upload() succeeded without an SSH executable")
+	}
+	if err := driver.Upload(context.Background(), project, profile, binding, releaseID); err == nil {
+		t.Fatal("retry Upload() succeeded without an SSH executable")
+	} else if errors.Is(err, errReleasePlanTargetMismatch) {
+		t.Fatalf("same-target retry was rejected as a target mismatch: %v", err)
+	}
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		t.Fatalf("loadReleasePlan() error = %v", err)
+	}
+	expectedTarget, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		t.Fatalf("releaseTargetFingerprint() error = %v", err)
+	}
+	if plan.TargetSHA256 != expectedTarget {
+		t.Fatalf("failed upload target fingerprint = %q, want bound target %q", plan.TargetSHA256, expectedTarget)
+	}
+}
+
+func TestUploadResumesAfterInterruptedPartialTransfer(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	const releaseID = "20261217T125700Z-abcdefgh"
+	artifact := bytes.Repeat([]byte("x"), releaseUploadChunkSize+1)
+	if err := saveBuiltArtifact(project, releaseID, artifact); err != nil {
+		t.Fatalf("saveBuiltArtifact() error = %v", err)
+	}
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("ops.example.invalid ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := testTargetProfiles().Profiles["production"]
+	profile.profileName = "production"
+	profile.SSH.KnownHostsFile = knownHosts
+	binding := profile.Projects[project.Manifest.Project.Name]
+	binding.Root = filepath.Join(project.Dir, "remote", project.Manifest.Project.Name)
+	callCountPath := filepath.Join(project.Dir, "ssh-calls")
+	sshPath := filepath.Join(project.Dir, "ssh")
+	sshScript := "#!/bin/sh\nset -eu\ncount=0\nif [ -f " + shellQuote(callCountPath) + " ]; then count=$(cat -- " + shellQuote(callCountPath) + "); fi\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > " + shellQuote(callCountPath) + "\nlast=\nfor argument do last=$argument; done\nif [ \"$count\" -eq 3 ]; then exit 255; fi\n/bin/sh -c \"$last\"\nif [ \"$count\" -eq 2 ]; then exit 255; fi\n"
+	if err := os.WriteFile(sshPath, []byte(sshScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	driver := &VPSReleaseDriver{SSHPath: sshPath}
+	if err := driver.Upload(context.Background(), project, profile, binding, releaseID); err == nil {
+		t.Fatal("first Upload() unexpectedly succeeded despite a dropped chunk acknowledgement and failed state check")
+	}
+	partialPath := filepath.Join(binding.Root, "incoming", releaseID, "release.tar.gz.partial")
+	partial, err := os.ReadFile(partialPath)
+	if err != nil {
+		t.Fatalf("read retained partial upload: %v", err)
+	}
+	if len(partial) != releaseUploadChunkSize {
+		t.Fatalf("retained partial size = %d, want %d bytes", len(partial), releaseUploadChunkSize)
+	}
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedTarget, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.TargetSHA256 != expectedTarget {
+		t.Fatalf("partial upload plan target = %q, want %q", plan.TargetSHA256, expectedTarget)
+	}
+	if err := driver.Upload(context.Background(), project, profile, binding, releaseID); err != nil {
+		t.Fatalf("same-target retry did not resume the retained partial upload: %v", err)
+	}
+	archivePath := filepath.Join(binding.Root, "incoming", releaseID, "release.tar.gz")
+	archive, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatalf("read finalized upload: %v", err)
+	}
+	if !bytes.Equal(archive, artifact) {
+		t.Fatalf("finalized archive has %d bytes, want exact %d-byte local artifact", len(archive), len(artifact))
 	}
 }
 

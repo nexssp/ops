@@ -154,11 +154,23 @@ func (client VPSAdapterClient) BuildRelease(ctx context.Context, project Project
 
 // UploadRelease stages a previously built artifact on the selected private target.
 func (client VPSAdapterClient) UploadRelease(ctx context.Context, project ProjectContext, releaseID string) error {
+	return client.uploadRelease(ctx, project, releaseID, nil)
+}
+
+func (client VPSAdapterClient) uploadReleaseWithTargetRebind(ctx context.Context, project ProjectContext, releaseID string, mismatch *releasePlanTargetMismatchError) error {
+	return client.uploadRelease(ctx, project, releaseID, mismatch)
+}
+
+func (client VPSAdapterClient) uploadRelease(ctx context.Context, project ProjectContext, releaseID string, mismatch *releasePlanTargetMismatchError) error {
 	_, profile, binding, err := client.sharedAdapter().target(project)
 	if err != nil {
 		return err
 	}
-	return client.sharedAdapter().releaseDriver().Upload(ctx, project, profile, binding, releaseID)
+	driver := client.sharedAdapter().releaseDriver()
+	if mismatch != nil {
+		return driver.uploadWithTargetRebind(ctx, project, profile, binding, releaseID, mismatch)
+	}
+	return driver.Upload(ctx, project, profile, binding, releaseID)
 }
 
 // ActivateRelease activates one named, verified upload without rebuilding it.
