@@ -407,10 +407,16 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 		needsEnvironmentFile = true
 	}
 	if profileErr == nil && needsEnvironmentFile && binding.EnvironmentFile == "" {
-		checks = append(checks, Check{ID: "runtime_environment", Status: CheckMissing, Message: "configure an external environment-file binding in the private target profile", Required: true})
+		message := "run `nexssops target` and set Environment file in the private target profile"
+		if suggestedPath := resolveTargetPathDefault(deployment.EnvironmentFileTemplate, DefaultVPSEnvironmentFileTemplate, profile.SSH.User, project.Manifest.Project.Name); suggestedPath != "" {
+			message += fmt.Sprintf(" (suggested: %s, mode 0600)", suggestedPath)
+		}
+		message += "; `nexssops setup` is for project settings"
+		checks = append(checks, Check{ID: "runtime_environment", Status: CheckMissing, Message: message, Required: true})
 	}
 	if profileErr == nil && deployment.PostgresBackup != nil && binding.BackupRoot == "" {
-		checks = append(checks, Check{ID: "backup_root", Status: CheckMissing, Message: "configure a private PostgreSQL backup root in the target profile", Required: true})
+		message := "run `nexssops target` and set Remote backup root (example: /home/<ssh-user>/apps/<project>/backups/postgres) for PostgreSQL snapshots. Code release ZIPs contain code, not database data. Required only while `ops.deployment.postgres_backup` is declared; remove that stanza to opt out"
+		checks = append(checks, Check{ID: "backup_root", Status: CheckMissing, Message: message, Required: true})
 	}
 	if profileErr == nil && binding.HealthBaseURL == "" {
 		checks = append(checks, Check{ID: "runtime_health", Status: CheckMissing, Message: "configure the health-check base URL in the private target profile", Required: true})

@@ -807,13 +807,72 @@ func TestReadinessRequiresEnvironmentFileForTrackedRuntimeValues(t *testing.T) {
 	}
 	for _, check := range checks {
 		if check.ID == "runtime_environment" {
-			if check.Status != CheckMissing || !check.Required {
+			if check.Status != CheckMissing || !check.Required ||
+				!strings.Contains(check.Message, "nexssops target") ||
+				!strings.Contains(check.Message, "Environment file") ||
+				!strings.Contains(check.Message, "/home/deploy-user/apps/project-example/shared/.env") ||
+				!strings.Contains(check.Message, "mode 0600") ||
+				!strings.Contains(check.Message, "nexssops setup") {
 				t.Fatalf("runtime_environment readiness = %+v, want required missing check", check)
 			}
 			return
 		}
 	}
 	t.Fatal("Readiness() omitted required runtime_environment check")
+}
+
+func TestReadinessExplainsOptionalPostgresBackupRoot(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Deployment.PostgresBackup = &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL"}
+	profiles := testTargetProfiles()
+	profile := profiles.Profiles["production"]
+	binding := profile.Projects[manifest.Project.Name]
+	binding.BackupRoot = ""
+	profile.Projects[manifest.Project.Name] = binding
+	profiles.Profiles["production"] = profile
+
+	profilesDir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(profilesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profilesPath := filepath.Join(profilesDir, "targets.yml")
+	if err := SaveTargetProfiles(profilesPath, profiles); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	adapter := SharedVPSAdapter{ProfilesPath: profilesPath}
+	checks, err := adapter.Readiness(context.Background(), ProjectContext{Manifest: manifest}, newMemorySecretStore())
+	if err != nil {
+		t.Fatalf("Readiness() with PostgreSQL backup error = %v", err)
+	}
+	foundBackupCheck := false
+	for _, check := range checks {
+		if check.ID == "backup_root" {
+			foundBackupCheck = true
+			if check.Status != CheckMissing || !check.Required ||
+				!strings.Contains(check.Message, "nexssops target") ||
+				!strings.Contains(check.Message, "Remote backup root") ||
+				!strings.Contains(check.Message, "PostgreSQL snapshots") ||
+				!strings.Contains(check.Message, "release ZIPs contain code, not database data") ||
+				!strings.Contains(check.Message, "remove that stanza to opt out") {
+				t.Fatalf("backup_root readiness = %+v, want actionable required check", check)
+			}
+		}
+	}
+	if !foundBackupCheck {
+		t.Fatal("Readiness() omitted required backup_root check")
+	}
+
+	manifest.OPS.Deployment.PostgresBackup = nil
+	checks, err = adapter.Readiness(context.Background(), ProjectContext{Manifest: manifest}, newMemorySecretStore())
+	if err != nil {
+		t.Fatalf("Readiness() without PostgreSQL backup error = %v", err)
+	}
+	for _, check := range checks {
+		if check.ID == "backup_root" {
+			t.Fatalf("backup_root readiness = %+v, want no check when PostgreSQL backup is omitted", check)
+		}
+	}
 }
 
 func TestRuntimeValuesConfigureNexssOTLPAndStandardOpenTelemetry(t *testing.T) {
