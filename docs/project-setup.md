@@ -36,8 +36,10 @@ ops:
       security:
         - turnstile
       ai:
-        - openai-compatible
-        - openai-compatible
+        - provider: openai-compatible
+          prefix: PRIMARY_
+        - provider: openai-compatible
+          prefix: SECONDARY_
     defaults:
       AUTH_DB_MAX_CONNS: "50"
     settings:
@@ -73,12 +75,10 @@ ops:
   adapter: vps
   menu_actions:
     provider: invoicerx
-    submenu: true # optional; defaults to true
 ```
 
-OPS adds a `Project-specific actions` submenu while preserving the common
-setup, deploy, release, backup, environment, and rollback actions. With
-`submenu: false`, provider actions are listed inline. `ops.menu_actions.provider`
+OPS groups provider actions under a `Project-specific actions` submenu by
+default; set `submenu: false` to list them inline. `ops.menu_actions.provider`
 is a lowercase ID independent of `ops.adapter`; OPS resolves it only to the
 fixed executable `nexssp-project-actions-<provider>` on `PATH`. A manifest cannot
 provide an executable path, shell command, or arguments. `ops.native_menu` is a
@@ -105,28 +105,7 @@ VPS projects can use `default_template` for a target-relative default on a non-s
 
 ## Commands
 
-```sh
-nexssops vps:init
-nexssops setup
-nexssops providers list
-nexssops providers info database/postgresql
-nexssops setup --project ./path/to/project
-nexssops dev setup
-nexssops dev
-nexssops deploy
-nexssops deploy --project ./path/to/project
-nexssops env example --write
-nexssops env example > .env.example
-nexssops env review
-nexssops env import
-nexssops env edit
-nexssops env update
-nexssops env undo
-nexssops project
-nexssops project --project ./path/to/native-project
-nexssops backup
-nexssops rollback
-```
+See [VPS command workflows](vps-deployment.md) for setup, direct and phased deployment, rollback, runtime environment, backup, and release-maintenance commands.
 
 To avoid repeating `--project`, place a selector in a workspace folder beside the project folder:
 
@@ -137,7 +116,7 @@ project_dir: ./nexss_invoicerx
 
 The selected project still keeps its normal `nexss.ops.yml` inside `nexss_invoicerx`. With no `--project`, OPS uses `nexss.ops.yml` in the current folder when present; otherwise it reads `nexss.ops.config.yml` and resolves `project_dir` relative to that folder. An explicit `--project` always wins, and OPS does not search parent folders or fall back to `_nexss.yml`. `setup` shows provider links and readiness, validates proposed values, and calls the adapter only after the user reviews and confirms. Exiting or cancelling before confirmation leaves project and secret storage unchanged. Values are never displayed in the review summary. `nexssops project` runs the shared lifecycle menu, adding `ops.menu_actions` as a project-actions submenu or inline entries when declared. A launcher-only `ops.native_menu` replaces that menu; individual generic lifecycle commands are not mapped to native actions.
 
-Run `nexssops vps:init` in a project folder to create or extend a project-specific VPS `nexss.ops.yml`; it fills only missing or blank VPS fields and preserves existing values and unrelated YAML. It is separate from `ui:init`, does not edit `_nexss.yml`, and does not provision or deploy a VPS. See [Create a project-specific scaffold](vps-deployment.md#create-a-project-specific-scaffold).
+Run `nexssops vps:init` in a project folder to create or extend its VPS manifest; it does not provision or deploy a VPS. See [VPS command workflows](vps-deployment.md).
 
 `deploy` checks readiness first and does not call the deploy operation while any required check is missing, invalid, or warning. A deploy call is always an explicit `nexssops deploy` action. For a VPS project with an external runtime environment, `nexssops env review` reads the bounded remote file over strict-host SSH and displays only declared runtime settings; secret values and undeclared variables are omitted. `nexssops env import` previews and, after confirmation, imports only present manifest-bound values into local OPS settings. Matching local values are replaced, while absent or undeclared settings and the VPS file are unchanged. Secret values are stored in native credential storage. Import is local-only: it does not change the remote environment; a later environment update or deploy remains a separate confirmed action and may trigger project-specific startup behavior. `nexssops env edit` opens the local declared-settings workflow; it does not edit the remote file. `nexssops env update` writes the configured runtime environment, restarts a systemd runtime or health-checks a static site without restarting, and never builds or switches code. `nexssops env undo` restores the one-step previous environment and uses the same systemd-versus-static behavior. Static build-time settings need a new release. These commands accept `--help`.
 
@@ -149,7 +128,7 @@ Backup and code rollback are separate confirmed recovery actions; OPS shows read
 
 ## Adapter executable
 
-OPS includes a built-in shared VPS adapter for `ops.adapter: vps`. See [Shared VPS deployment](vps-deployment.md) for target setup, deploy, environment-only update/undo, verified PostgreSQL backup, code rollback, and Go/PHP/NFlow examples. A project may compose optional project actions using `ops.menu_actions` without replacing those shared behaviors. For other adapter IDs such as `sample-service`, install an adapter executable named `nexssp-adapter-sample-service` on `PATH`. The CLI derives this fixed executable name from the validated adapter ID; it does not run a shell, accept a manifest-provided command path for an adapter, or auto-install custom adapters. A custom adapter is a separately installed program the user or project owner has chosen to make available.
+OPS includes a built-in shared VPS adapter for `ops.adapter: vps`. See [VPS command workflows](vps-deployment.md) for its supported command sequences. A project may compose optional project actions using `ops.menu_actions` without replacing those shared behaviors. For other adapter IDs such as `sample-service`, install an adapter executable named `nexssp-adapter-sample-service` on `PATH`. The CLI derives this fixed executable name from the validated adapter ID; it does not run a shell, accept a manifest-provided command path for an adapter, or auto-install custom adapters. A custom adapter is a separately installed program the user or project owner has chosen to make available.
 
 The executable reads one bounded JSON request from stdin and writes one JSON response to stdout. It can implement the `project.Adapter` interface and call `project.ServeAdapter`; that helper validates the protocol, gates configure/deploy on readiness, and maps raw errors to stable error codes rather than serializing error text. Adapter stderr is suppressed by the shared CLI. A minimal entry point is:
 

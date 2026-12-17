@@ -75,11 +75,11 @@ nexssops project --project ./path/to/native-project
 
 To avoid repeating `--project`, add `nexss.ops.config.yml` beside your project folder with `project_dir: ./path/to/project`. Project commands then use that selection from the workspace folder; a local `nexss.ops.yml` takes precedence and OPS does not search parent folders.
 
-The [project setup and adapter contract](docs/project-setup.md) documents the v1 `nexss.ops.yml` setup metadata, generic terminal flow, native secret-store boundary, adapter protocol, and optional native-menu launcher. The [shared VPS deployment guide](docs/vps-deployment.md) covers the built-in deploy adapter, environment-only update/undo, verified PostgreSQL backup, external public-root switching, code rollback, and example project manifests. KSeF continues to use its native operations menu. Boost uses its `nexss.ops.yml` manifest for shared release deployment; Boost-specific environment, database-provisioning/schema, and pricing procedures remain in Boost.
+The [project setup and adapter contract](docs/project-setup.md) documents manifest setup and adapter behavior. See [VPS command workflows](docs/vps-deployment.md) for common setup, deployment, rollback, backup, runtime-environment, and maintenance commands. KSeF continues to use its native operations menu. Boost uses its `nexss.ops.yml` manifest for shared release deployment; Boost-specific environment, database-provisioning/schema, and pricing procedures remain in Boost.
 
 `ops.development.setup` and `ops.development.start` are optional local commands in the same manifest. `nexssops dev setup` prepares dependencies and `nexssops dev` runs the start command from the project directory; neither contacts a deployment target.
 
-The NFlow API/UI manifests under `examples/vps/nflow` are scaffold-only, not deployable configuration, and do not describe the current `nflow_backend` project. See [the NFlow scaffold notes](docs/vps-deployment.md#nflow-vps-example-scaffold-only). The examples record the intended Turnstile contract: API `AUTH_TURNSTILE_ENABLED` defaults to `true`, maps to UI `PUBLIC_TURNSTILE_ENABLED` (true/on by default), and `PUBLIC_TURNSTILE_SITE_KEY` is required only while enabled.
+The NFlow API/UI manifests under `examples/vps/nflow` are scaffolds, not deployable configuration or the current `nflow_backend` project.
 
 `nexssops backend` builds its route table from action contracts: it mounts only Go actions and NFlow pipelines that explicitly declare HTTP routes. Use `--exclude-action <name>` or `--exclude-pipeline <name>` to leave a route out. OPS does not invent routes or action implementations; application code supplies the registered actions and their Flow bundles to the generated server.
 
