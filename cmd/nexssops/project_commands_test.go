@@ -16,17 +16,20 @@ import (
 
 func TestParseProjectCommandArgs(t *testing.T) {
 	tests := []struct {
-		name       string
-		args       []string
-		projectDir string
-		help       bool
-		wantErr    bool
+		name          string
+		args          []string
+		projectDir    string
+		help          bool
+		chooseProfile bool
+		editSSH       bool
+		wantErr       bool
 	}{
 		{name: "no project uses current folder", args: nil},
 		{name: "separate project value", args: []string{"--project", "./service"}, projectDir: "./service"},
 		{name: "equals project value", args: []string{"--project=./service"}, projectDir: "./service"},
 		{name: "help", args: []string{"--help"}, help: true},
 		{name: "help with project", args: []string{"--project", "./service", "-h"}, projectDir: "./service", help: true},
+		{name: "target options", args: []string{"--choose-profile", "--edit-ssh"}, chooseProfile: true, editSSH: true},
 		{name: "missing path", args: []string{"--project"}, wantErr: true},
 		{name: "empty equals path", args: []string{"--project="}, wantErr: true},
 		{name: "duplicate project", args: []string{"--project", "one", "--project=two"}, wantErr: true},
@@ -41,8 +44,8 @@ func TestParseProjectCommandArgs(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if options.ProjectDir != test.projectDir || options.Help != test.help {
-				t.Fatalf("options = %+v, want projectDir %q help %t", options, test.projectDir, test.help)
+			if options.ProjectDir != test.projectDir || options.Help != test.help || options.ChooseProfile != test.chooseProfile || options.EditSSH != test.editSSH {
+				t.Fatalf("options = %+v, want projectDir %q help %t chooseProfile %t editSSH %t", options, test.projectDir, test.help, test.chooseProfile, test.editSSH)
 			}
 		})
 	}

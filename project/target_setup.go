@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -17,6 +18,18 @@ import (
 // RunTargetSetup creates or extends the private target profile for the current
 // project. It never writes target data into the project manifest or repository.
 func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath string, ui SetupUI) error {
+	return RunTargetSetupWithOptions(ctx, project, profilesPath, TargetSetupOptions{}, ui)
+}
+
+// TargetSetupOptions controls optional changes to an existing target profile.
+type TargetSetupOptions struct {
+	ChooseProfile bool
+	EditSSH       bool
+}
+
+// RunTargetSetupWithOptions creates or extends a private target profile, applying
+// only the explicitly requested profile and SSH selection changes.
+func RunTargetSetupWithOptions(ctx context.Context, project ProjectContext, profilesPath string, options TargetSetupOptions, ui SetupUI) error {
 	if err := validateRunInputs(project, &targetSetupClient{}, ui); err != nil {
 		return err
 	}
@@ -58,14 +71,17 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 	if profileName == "" {
 		profileName = project.Manifest.OPS.Deployment.Profile
 	}
-	if len(config.Profiles) > 0 {
-		var selected bool
-		profileName, selected, err = chooseTargetProfile(config, projectName, profileName, ui)
-		if err != nil {
-			return targetPromptError(err)
-		}
-		if !selected {
-			return nil
+	if options.ChooseProfile || len(config.Profiles) > 0 {
+		_, profileExists := config.Profiles[profileName]
+		if options.ChooseProfile || !profileExists {
+			var selected bool
+			profileName, selected, err = chooseTargetProfile(config, projectName, profileName, ui)
+			if err != nil {
+				return targetPromptError(err)
+			}
+			if !selected {
+				return nil
+			}
 		}
 	}
 	if config.ActiveProfiles == nil {
@@ -112,13 +128,16 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 				return targetPromptError(err)
 			}
 		} else if profileExists || editingAgain {
-			profile, binding, err = editSavedTargetProfile(ctx, ui, project, profile, binding)
+			profile, binding, err = editSavedTargetProfile(ctx, ui, project, profile, binding, options.EditSSH)
 			if err != nil {
 				if errors.Is(err, errTargetSetupCancelled) {
 					return nil
 				}
 				return targetPromptError(err)
 			}
+		}
+		if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
+			binding.BackupRoot = defaultRemotePostgresBackupRoot(binding.Root)
 		}
 		if project.Manifest.OPS.Deployment.PostgresBackup != nil && binding.BackupRoot == "" {
 			if binding.BackupRoot, err = promptTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps; do not overlap releases or current/previous code pointers. Example: /home/<ssh-user>/apps/<project>/backups/postgres.", true, ""); err != nil {
@@ -230,11 +249,12 @@ func RunTargetSetup(ctx context.Context, project ProjectContext, profilesPath st
 }
 
 type targetSetupStatusField struct {
-	label        string
-	value        string
-	required     bool
-	defaultValue string
-	example      string
+	label            string
+	value            string
+	required         bool
+	defaultValue     string
+	example          string
+	hideDefaultValue bool
 }
 
 func deploymentPathTemplate(manifestTemplate, fallback string) string {
@@ -317,8 +337,9 @@ func targetSetupChecklistFields(project ProjectContext, profile VPSProfile, bind
 		fields = append(fields, targetSetupStatusField{label: "OpenSSH config alias", value: profile.SSH.HostAlias, required: true})
 	}
 	if deployment.PostgresBackup != nil {
+		backupRootDefault := defaultRemotePostgresBackupRoot(binding.Root)
 		fields = append(fields,
-			targetSetupStatusField{label: "Remote backup root", value: binding.BackupRoot, required: true, example: "/home/<ssh-user>/apps/<project>/backups/postgres"},
+			targetSetupStatusField{label: "Remote backup root", value: binding.BackupRoot, required: true, defaultValue: backupRootDefault, example: "/home/<ssh-user>/apps/<project>/backups/postgres", hideDefaultValue: true},
 			targetSetupStatusField{label: "Local PostgreSQL backup download directory", value: binding.LocalBackupDirectory, defaultValue: defaultLocalBackupDirectory(profilesPath, project.Manifest.Project.Name)},
 		)
 	}
@@ -407,7 +428,7 @@ func showTargetSetupChecklist(ui SetupUI, fields []targetSetupStatusField) {
 			label += " (example: " + field.example + ")"
 		}
 		message := fmt.Sprintf("[%s] %s", status, label)
-		if status == "DEFAULT" && field.defaultValue != "" {
+		if status == "DEFAULT" && field.defaultValue != "" && !field.hideDefaultValue {
 			message += " — suggested: " + field.defaultValue
 		}
 		if printer, ok := ui.(interface{ fieldStatus(status, label string) }); ok {
@@ -456,6 +477,17 @@ func pathsOnDifferentVolumes(first, second string) bool {
 
 func defaultLocalBackupDirectory(profilesPath, projectName string) string {
 	return filepath.Join(filepath.Dir(profilesPath), "backups", projectName)
+}
+
+func defaultRemotePostgresBackupRoot(releaseRoot string) string {
+	if !path.IsAbs(releaseRoot) || validateRemoteAbsolutePath(releaseRoot) != nil {
+		return ""
+	}
+	backupRoot := path.Join(releaseRoot, "backups", "postgres")
+	if err := validateRemoteAbsolutePath(backupRoot); err != nil {
+		return ""
+	}
+	return backupRoot
 }
 
 func resolveFuturePath(filePath string) (string, error) {

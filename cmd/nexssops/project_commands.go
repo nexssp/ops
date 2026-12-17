@@ -12,8 +12,10 @@ import (
 )
 
 type projectCommandOptions struct {
-	ProjectDir string
-	Help       bool
+	ProjectDir    string
+	Help          bool
+	ChooseProfile bool
+	EditSSH       bool
 }
 
 func parseProjectCommandArgs(args []string) (projectCommandOptions, error) {
@@ -43,6 +45,10 @@ func parseProjectCommandArgs(args []string) (projectCommandOptions, error) {
 				return projectCommandOptions{}, fmt.Errorf("--project requires a folder path")
 			}
 			seenProject = true
+		case argument == "--choose-profile":
+			options.ChooseProfile = true
+		case argument == "--edit-ssh":
+			options.EditSSH = true
 		default:
 			return projectCommandOptions{}, fmt.Errorf("unknown argument %q", argument)
 		}
@@ -567,6 +573,9 @@ func runProjectCommandWithLocalDestination(command, releaseID, destination strin
 		printProjectCommandHelp(command)
 		return nil
 	}
+	if command != "target" && (options.ChooseProfile || options.EditSSH) {
+		return fmt.Errorf("%s: --choose-profile and --edit-ssh are only valid for target", command)
+	}
 
 	var projectContext project.ProjectContext
 	if options.ProjectDir == "" {
@@ -641,7 +650,10 @@ func runProjectCommandWithLocalDestination(command, releaseID, destination strin
 	case "project":
 		return project.RunProjectMenu(ctx, projectContext, client, ui)
 	case "target":
-		return project.RunTargetSetup(ctx, projectContext, targetProfilesPath, ui)
+		return project.RunTargetSetupWithOptions(ctx, projectContext, targetProfilesPath, project.TargetSetupOptions{
+			ChooseProfile: options.ChooseProfile,
+			EditSSH:       options.EditSSH,
+		}, ui)
 	case "target:trust-host-key":
 		return project.RunProjectHostKeyTrust(ctx, projectContext, targetProfilesPath, ui)
 	default:
@@ -792,10 +804,12 @@ undo, and code rollback menu when those actions apply to the manifest. If the
 manifest declares ops.native_menu, launch that project-owned workflow instead.
 `)
 	case "target":
-		fmt.Print(`Usage: nexssops target [<project-folder> | --project <folder>]
+		fmt.Print(`Usage: nexssops target [<project-folder> | --project <folder>] [--choose-profile] [--edit-ssh]
 
 Configure this project's private VPS target profile outside its repository.
 Uses the current project selection by default; pass a project folder directly or with --project.
+Edits the selected profile and keeps its saved SSH target by default. Use --choose-profile to
+select or create another profile, and --edit-ssh to change the selected profile's SSH target.
 `)
 	case "target:trust-host-key":
 		fmt.Print(`Usage: nexssops target trust-host-key [--project <folder>]

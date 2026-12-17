@@ -932,8 +932,8 @@ func TestRunTargetSetupSavesEditsAndCancelsAliasPinWithoutRedirectingRelease(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelUI := &fakeSetupUI{interactive: true, selects: []int{1, 0}}
-	if err := RunTargetSetup(context.Background(), project, profilesPath, cancelUI); err != nil {
+	cancelUI := &fakeSetupUI{interactive: true, selects: []int{0}}
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{EditSSH: true}, cancelUI); err != nil {
 		t.Fatalf("RunTargetSetup(cancel edit) error = %v", err)
 	}
 	afterCancel, err := os.ReadFile(profilesPath)
@@ -948,8 +948,8 @@ func TestRunTargetSetupSavesEditsAndCancelsAliasPinWithoutRedirectingRelease(t *
 	if err := os.WriteFile(configPath, []byte(changedProfileConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	editUI := &fakeSetupUI{interactive: true, selects: []int{1, sshAliasChoice(t, "prod-edge"), 1}, prompts: []string{"", "", "", "", ""}}
-	if err := RunTargetSetup(context.Background(), project, profilesPath, editUI); err != nil {
+	editUI := &fakeSetupUI{interactive: true, selects: []int{sshAliasChoice(t, "prod-edge"), 1}, prompts: []string{"", "", "", "", ""}}
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{EditSSH: true}, editUI); err != nil {
 		t.Fatalf("RunTargetSetup(edit) error = %v", err)
 	}
 	editMessages := strings.Join(editUI.messages, "\n")

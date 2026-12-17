@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -97,6 +98,61 @@ func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
 	checklist := strings.Join(ui.messages, "\n")
 	if !strings.Contains(checklist, "[DEFAULT] Remote release root") || !strings.Contains(checklist, "suggested: /home/deploy/apps/project-example") {
 		t.Fatalf("checklist did not show the derived release-root default: %s", checklist)
+	}
+}
+
+func TestRunTargetSetupEditsSelectedProfileAndDefaultsPostgresBackupRoot(t *testing.T) {
+	manifest := minimalTargetSetupManifest()
+	manifest.OPS.Deployment.PostgresBackup = &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL"}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "DATABASE_URL", Setting: "DATABASE_URL"}}
+	manifest.OPS.Setup.Settings = []Setting{{ID: "DATABASE_URL", Label: "Database URL", Type: SettingString, Required: true, Secret: true}}
+	project := testProjectContext(t, manifest)
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	profileName := project.Manifest.OPS.Deployment.Profile
+	ssh := VPSSSHConfig{
+		Host: "vps1.nexss", User: "nexss-boost", Port: 22,
+		HostAlias: "vps1.nexss", ConfigSHA256: strings.Repeat("a", 64),
+	}
+	config := TargetProfilesFile{
+		Version:        TargetProfilesVersion,
+		ActiveProfiles: map[string]string{project.Manifest.Project.Name: profileName},
+		Profiles: map[string]VPSProfile{
+			profileName: {
+				SSH:      ssh,
+				Projects: map[string]VPSProjectTarget{project.Manifest.Project.Name: {Root: "/home/nexss-boost/apps/project-example", HealthBaseURL: "https://project-example.example.test"}},
+			},
+		},
+	}
+	if err := SaveTargetProfiles(profilesPath, config); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	ui := &fakeSetupUI{interactive: true, selects: []int{1}, prompts: []string{"/srv/custom/project-example", "", "", "", "", "", ""}}
+	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+		t.Fatalf("RunTargetSetup() error = %v", err)
+	}
+	updated, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	updatedProfile := updated.Profiles[profileName]
+	if !reflect.DeepEqual(updatedProfile.SSH, ssh) {
+		t.Fatalf("saved SSH target changed without --edit-ssh: %+v", updatedProfile.SSH)
+	}
+	binding := updatedProfile.Projects[project.Manifest.Project.Name]
+	if got, want := binding.BackupRoot, "/srv/custom/project-example/backups/postgres"; got != want {
+		t.Fatalf("backup root = %q, want %q", got, want)
+	}
+	if updated.ActiveProfiles[project.Manifest.Project.Name] != profileName {
+		t.Fatalf("active profile = %q, want %q", updated.ActiveProfiles[project.Manifest.Project.Name], profileName)
+	}
+	menus := strings.Join(ui.menus, "\n")
+	if strings.Contains(menus, "Choose a private target profile") || strings.Contains(menus, "Choose an SSH profile") {
+		t.Fatalf("ordinary target edit unexpectedly asked to reselect a profile or SSH target: %s", menus)
+	}
+	for _, setting := range ui.promptSettings {
+		if strings.HasPrefix(setting.Label, "SSH ") {
+			t.Fatalf("ordinary target edit prompted for saved SSH setting %q", setting.Label)
+		}
 	}
 }
 
@@ -236,7 +292,7 @@ func TestRunTargetSetupPromptsForNewProjectBindingOnSharedProfile(t *testing.T) 
 		prompts:     []string{"/srv/apps/project-example", "/srv/www/project-example", "worker.service", "/etc/project-example.env", "0640", "www-data", "https://project-example.example.test"},
 	}
 
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{ChooseProfile: true}, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)
@@ -288,13 +344,10 @@ func TestRunTargetSetupReturnToEditingReopensProjectBindingEditor(t *testing.T) 
 	ui := &fakeSetupUI{
 		interactive: true,
 		selects:     []int{1, 2, 1},
-		prompts: []string{
-			"/srv/apps/project-example", "", "", "",
-			"", "", "22", "", "", "", "", "", "",
-		},
+		prompts:     []string{"/srv/apps/project-example", "", "", "", "", "", "", ""},
 	}
 
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{ChooseProfile: true}, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)
@@ -329,7 +382,7 @@ func TestRunTargetSetupBackFromSaveDoesNotWriteNewBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(before) error = %v", err)
 	}
-	ui := &fakeSetupUI{interactive: true, selects: []int{1, 0}, prompts: []string{"", "", "", ""}}
+	ui := &fakeSetupUI{interactive: true, selects: []int{0}, prompts: []string{"", "", "", ""}}
 
 	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
@@ -450,6 +503,22 @@ func TestTargetSetupFieldStatus(t *testing.T) {
 	}
 }
 
+func TestDefaultRemotePostgresBackupRootRequiresNormalizedAbsoluteRoot(t *testing.T) {
+	for _, test := range []struct {
+		root string
+		want string
+	}{
+		{root: "/srv/apps/project-example", want: "/srv/apps/project-example/backups/postgres"},
+		{root: "relative/project"},
+		{root: "/srv/apps/../project-example"},
+		{root: "/srv/apps/project-example\n"},
+	} {
+		if got := defaultRemotePostgresBackupRoot(test.root); got != test.want {
+			t.Errorf("defaultRemotePostgresBackupRoot(%q) = %q, want %q", test.root, got, test.want)
+		}
+	}
+}
+
 func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *testing.T) {
 	deployment := &DeploymentSpec{
 		Runtime:        RuntimeSpec{Kind: "systemd", PublicDirectory: "public"},
@@ -473,7 +542,7 @@ func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *t
 		"SSH host":            "SET",
 		"SSH port":            "DEFAULT",
 		"Remote release root": "SET",
-		"Remote backup root":  "REQUIRED MISSING",
+		"Remote backup root":  "DEFAULT",
 		"Local PostgreSQL backup download directory": "DEFAULT",
 		"Systemd service":                   "DEFAULT",
 		"External public root":              "SET",
@@ -505,6 +574,9 @@ func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *t
 	}
 	if !strings.Contains(messages, "example: https://your-site.example") {
 		t.Fatalf("checklist omitted the health URL example: %s", messages)
+	}
+	if !strings.Contains(messages, "[DEFAULT] Remote backup root") || strings.Contains(messages, "/srv/demo/backups/postgres") {
+		t.Fatalf("checklist did not show a private, redacted backup-root default: %s", messages)
 	}
 }
 

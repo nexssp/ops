@@ -10,15 +10,18 @@ import (
 	"strings"
 )
 
-func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectContext, profile VPSProfile, binding VPSProjectTarget) (VPSProfile, VPSProjectTarget, error) {
-	sshConfig, selected, err := configureTargetSSH(ctx, ui, profile.SSH, false)
-	if err != nil {
-		return profile, binding, err
+func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, editSSH bool) (VPSProfile, VPSProjectTarget, error) {
+	var err error
+	if editSSH {
+		sshConfig, selected, err := configureTargetSSH(ctx, ui, profile.SSH, false)
+		if err != nil {
+			return profile, binding, err
+		}
+		if !selected {
+			return profile, binding, errTargetSetupCancelled
+		}
+		profile.SSH = sshConfig
 	}
-	if !selected {
-		return profile, binding, errTargetSetupCancelled
-	}
-	profile.SSH = sshConfig
 
 	binding, err = editTargetProjectBinding(ui, project, binding)
 	if err != nil {
@@ -112,6 +115,9 @@ func editTargetProjectBinding(ui SetupUI, project ProjectContext, binding VPSPro
 		return binding, err
 	}
 	if project.Manifest.OPS.Deployment.PostgresBackup != nil {
+		if binding.BackupRoot == "" {
+			binding.BackupRoot = defaultRemotePostgresBackupRoot(binding.Root)
+		}
 		binding.BackupRoot, err = promptEditableTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps, outside live release paths.", binding.BackupRoot, true)
 		if err != nil {
 			return binding, err
