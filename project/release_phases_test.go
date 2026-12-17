@@ -316,6 +316,40 @@ func TestUploadFailureKeepsReleasePlanBoundForSameTargetRetry(t *testing.T) {
 	}
 }
 
+func TestUploadToTargetRejectsFingerprintDriftBeforeBindingOrTransfer(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	const releaseID = "20261217T124500Z-abcdefgh"
+	if err := saveBuiltArtifact(project, releaseID, []byte("verified local artifact")); err != nil {
+		t.Fatalf("saveBuiltArtifact() error = %v", err)
+	}
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("ops.example.invalid ssh-ed25519 AAAA-test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := testTargetProfiles().Profiles["production"]
+	profile.profileName = "production"
+	profile.SSH.KnownHostsFile = knownHosts
+	binding := profile.Projects[project.Manifest.Project.Name]
+	binding.Root = filepath.Join(project.Dir, "remote")
+	driver := &VPSReleaseDriver{SSHPath: filepath.Join(t.TempDir(), "missing-ssh")}
+
+	err := driver.uploadToTarget(context.Background(), project, profile, binding, releaseID, strings.Repeat("f", 64))
+	if err == nil || !strings.Contains(err.Error(), "configured target changed after confirmation") {
+		t.Fatalf("uploadToTarget() error = %v, want target drift guard", err)
+	}
+	plan, err := loadReleasePlan(project, releaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.TargetSHA256 != "" {
+		t.Fatalf("release was bound to target %q despite fingerprint drift", plan.TargetSHA256)
+	}
+	if _, err := os.Stat(binding.Root); !os.IsNotExist(err) {
+		t.Fatalf("target root exists after rejected drift, stat error = %v", err)
+	}
+}
+
 func TestUploadResumesAfterInterruptedPartialTransfer(t *testing.T) {
 	project := testProjectContext(t, deploymentTestManifest())
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
@@ -340,7 +374,11 @@ func TestUploadResumesAfterInterruptedPartialTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &VPSReleaseDriver{SSHPath: sshPath}
-	if err := driver.Upload(context.Background(), project, profile, binding, releaseID); err == nil {
+	expectedTarget, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.uploadToTarget(context.Background(), project, profile, binding, releaseID, expectedTarget); err == nil {
 		t.Fatal("first Upload() unexpectedly succeeded despite a dropped chunk acknowledgement and failed state check")
 	}
 	partialPath := filepath.Join(binding.Root, "incoming", releaseID, "release.tar.gz.partial")
@@ -355,14 +393,10 @@ func TestUploadResumesAfterInterruptedPartialTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedTarget, err := releaseTargetFingerprint(project, profile, binding)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if plan.TargetSHA256 != expectedTarget {
 		t.Fatalf("partial upload plan target = %q, want %q", plan.TargetSHA256, expectedTarget)
 	}
-	if err := driver.Upload(context.Background(), project, profile, binding, releaseID); err != nil {
+	if err := driver.uploadToTarget(context.Background(), project, profile, binding, releaseID, expectedTarget); err != nil {
 		t.Fatalf("same-target retry did not resume the retained partial upload: %v", err)
 	}
 	archivePath := filepath.Join(binding.Root, "incoming", releaseID, "release.tar.gz")

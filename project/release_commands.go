@@ -27,8 +27,37 @@ func RunBuild(ctx context.Context, project ProjectContext, client AdapterClient,
 		return fmt.Errorf("build failed: %w", err)
 	}
 	ui.Success("Local release " + releaseID + " is ready.")
-	ui.Info("Next: nexssops upload " + releaseID)
+	ui.Info("Next: nexssops deploy " + releaseID + " to upload and separately confirm activation, or nexssops upload " + releaseID + " to stage only.")
 	return nil
+}
+
+type releaseTargetSnapshot struct {
+	profile     VPSProfile
+	binding     VPSProjectTarget
+	fingerprint string
+	display     string
+}
+
+func (snapshot releaseTargetSnapshot) validate(project ProjectContext) error {
+	if !isSHA256Digest(snapshot.fingerprint) {
+		return fmt.Errorf("resolved target identity is invalid")
+	}
+	fingerprint, err := releaseTargetFingerprint(project, snapshot.profile, snapshot.binding)
+	if err != nil {
+		return err
+	}
+	if fingerprint != snapshot.fingerprint {
+		return fmt.Errorf("target identity changed after it was displayed; no operation was started")
+	}
+	return nil
+}
+
+type releaseTargetSnapshotClient interface {
+	resolveReleaseTarget(ProjectContext) (releaseTargetSnapshot, error)
+	uploadReleaseToTarget(context.Context, ProjectContext, string, releaseTargetSnapshot) error
+	uploadReleaseWithTargetRebindOnTarget(context.Context, ProjectContext, string, *releasePlanTargetMismatchError, releaseTargetSnapshot) error
+	preflightActivationOnTarget(context.Context, ProjectContext, releaseTargetSnapshot) error
+	activateReleaseOnTarget(context.Context, ProjectContext, string, releaseTargetSnapshot) error
 }
 
 type releaseTargetRebindClient interface {
@@ -37,55 +66,119 @@ type releaseTargetRebindClient interface {
 
 // RunUpload resumes a selected local build unless a release ID is supplied.
 func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI) error {
+	_, _, err := runUpload(ctx, project, client, releaseID, ui, true)
+	return err
+}
+
+func runUpload(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI, showNextStep bool) (bool, *releaseTargetSnapshot, error) {
 	if err := validateRunInputs(project, client, ui); err != nil {
-		return err
+		return false, nil, err
 	}
 	phases, ok := client.(ReleasePhasesClient)
 	if !ok {
-		return fmt.Errorf("the selected project adapter does not support separate release uploads")
+		return false, nil, fmt.Errorf("the selected project adapter does not support separate release uploads")
+	}
+	var targetSnapshot *releaseTargetSnapshot
+	var targetClient releaseTargetSnapshotClient
+	if resolvedClient, ok := client.(releaseTargetSnapshotClient); ok {
+		targetClient = resolvedClient
+		snapshot, err := targetClient.resolveReleaseTarget(project)
+		if err != nil {
+			return false, nil, fmt.Errorf("resolve upload target: %w", err)
+		}
+		targetSnapshot = &snapshot
 	}
 	if releaseID == "" {
 		var err error
 		releaseID, err = selectBuiltReleaseForUpload(ctx, project, client, ui)
 		if err != nil {
-			return err
+			return false, targetSnapshot, err
 		}
 		if releaseID == "" {
-			return nil
+			return false, targetSnapshot, nil
 		}
+	}
+	if !safeReleaseIDPattern.MatchString(releaseID) {
+		return false, targetSnapshot, fmt.Errorf("invalid release identifier")
+	}
+	confirmation := "Upload release " + releaseID + " to the configured target?"
+	if targetSnapshot != nil {
+		confirmation = "Upload release " + releaseID + " to " + targetSnapshot.display + "?"
+	}
+	confirmed, err := ui.Confirm(confirmation)
+	if err != nil {
+		return false, targetSnapshot, fmt.Errorf("read upload confirmation: %w", err)
+	}
+	if !confirmed {
+		ui.Info("Upload cancelled.")
+		return false, targetSnapshot, nil
+	}
+	var uploadErr error
+	if targetSnapshot != nil {
+		uploadErr = targetClient.uploadReleaseToTarget(ctx, project, releaseID, *targetSnapshot)
+	} else {
+		uploadErr = phases.UploadRelease(ctx, project, releaseID)
+	}
+	if uploadErr != nil {
+		var mismatch *releasePlanTargetMismatchError
+		if !errors.As(uploadErr, &mismatch) {
+			return false, targetSnapshot, fmt.Errorf("upload failed: %w", uploadErr)
+		}
+		var legacyRebinder releaseTargetRebindClient
+		if targetSnapshot != nil {
+		} else {
+			legacyRebinder, _ = client.(releaseTargetRebindClient)
+			if legacyRebinder == nil {
+				return false, nil, fmt.Errorf("upload failed: %w", uploadErr)
+			}
+		}
+		currentTarget := mismatch.currentTargetDisplay
+		if currentTarget == "" && targetSnapshot != nil {
+			currentTarget = targetSnapshot.display
+		}
+		prompt := "The saved local release record is bound to a different target. Rebind it to the currently configured target and upload? A complete or partial staged copy may remain on the previous target; this will not activate the release."
+		if currentTarget != "" {
+			prompt = "The saved local release record is bound to a different target; its previous readable target name was not saved. Current target: " + currentTarget + ". Rebind it to the currently configured target and upload? A complete or partial staged copy may remain on the previous target; this will not activate the release."
+		}
+		confirmed, confirmErr := ui.Confirm(prompt)
+		if confirmErr != nil {
+			return false, targetSnapshot, fmt.Errorf("read target rebind confirmation: %w", confirmErr)
+		}
+		if !confirmed {
+			ui.Info("Upload cancelled; the saved release record remains bound to its existing target.")
+			return false, targetSnapshot, nil
+		}
+		var rebindErr error
+		if targetSnapshot != nil {
+			rebindErr = targetClient.uploadReleaseWithTargetRebindOnTarget(ctx, project, releaseID, mismatch, *targetSnapshot)
+		} else {
+			rebindErr = legacyRebinder.uploadReleaseWithTargetRebind(ctx, project, releaseID, mismatch)
+		}
+		if rebindErr != nil {
+			return false, targetSnapshot, fmt.Errorf("upload failed after target rebind confirmation: %w", rebindErr)
+		}
+	}
+	ui.Success("Release " + releaseID + " is verified in the target staging area; it has not been activated.")
+	if showNextStep {
+		ui.Info("Next: nexssops activate " + releaseID)
+	}
+	return true, targetSnapshot, nil
+}
+
+// RunDeployRelease uploads an already-built local release and, only after verified
+// upload, asks separately before activating it.
+func RunDeployRelease(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI) error {
+	if releaseID == "" {
+		return fmt.Errorf("deploying an existing release requires its release ID")
 	}
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
-	confirmed, err := ui.Confirm("Upload release " + releaseID + " to the configured target?")
-	if err != nil {
-		return fmt.Errorf("read upload confirmation: %w", err)
+	uploaded, targetSnapshot, err := runUpload(ctx, project, client, releaseID, ui, false)
+	if err != nil || !uploaded {
+		return err
 	}
-	if !confirmed {
-		ui.Info("Upload cancelled.")
-		return nil
-	}
-	if err := phases.UploadRelease(ctx, project, releaseID); err != nil {
-		var mismatch *releasePlanTargetMismatchError
-		rebinder, canRebind := client.(releaseTargetRebindClient)
-		if !errors.As(err, &mismatch) || !canRebind {
-			return fmt.Errorf("upload failed: %w", err)
-		}
-		confirmed, confirmErr := ui.Confirm("The local release plan is bound to a different target. Rebind it to the currently configured target and upload? A complete or partial staged copy may remain on the previous target; this will not activate the release.")
-		if confirmErr != nil {
-			return fmt.Errorf("read target rebind confirmation: %w", confirmErr)
-		}
-		if !confirmed {
-			ui.Info("Upload cancelled; the release plan remains bound to its existing target.")
-			return nil
-		}
-		if err := rebinder.uploadReleaseWithTargetRebind(ctx, project, releaseID, mismatch); err != nil {
-			return fmt.Errorf("upload failed after target rebind confirmation: %w", err)
-		}
-	}
-	ui.Success("Release " + releaseID + " is verified in the target staging area; it has not been activated.")
-	ui.Info("Next: nexssops activate " + releaseID)
-	return nil
+	return runActivate(ctx, project, client, releaseID, ui, targetSnapshot)
 }
 
 func selectBuiltReleaseForUpload(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) (string, error) {
@@ -186,6 +279,10 @@ func builtReleaseTargetStatuses(ctx context.Context, project ProjectContext, cli
 
 // RunActivate switches to one already uploaded release after an explicit confirmation.
 func RunActivate(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI) error {
+	return runActivate(ctx, project, client, releaseID, ui, nil)
+}
+
+func runActivate(ctx context.Context, project ProjectContext, client AdapterClient, releaseID string, ui SetupUI, targetSnapshot *releaseTargetSnapshot) error {
 	if err := validateRunInputs(project, client, ui); err != nil {
 		return err
 	}
@@ -199,16 +296,48 @@ func RunActivate(ctx context.Context, project ProjectContext, client AdapterClie
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("activate requires a valid release identifier")
 	}
-	if preflight, ok := client.(ReleaseActivationPreflightClient); ok {
-		preflightProject, err := LoadContext(project.Dir)
-		if err != nil {
-			return fmt.Errorf("reload project manifest before activation preflight: %w", err)
+	var err error
+	var preflightProject ProjectContext
+	preflightProjectLoaded := false
+	if targetSnapshot == nil {
+		if preflight, ok := client.(ReleaseActivationPreflightClient); ok {
+			preflightProject, err = LoadContext(project.Dir)
+			if err != nil {
+				return fmt.Errorf("reload project manifest before activation preflight: %w", err)
+			}
+			preflightProjectLoaded = true
+			if err := preflight.PreflightActivation(ctx, preflightProject); err != nil {
+				return fmt.Errorf("activation preflight failed: %w", err)
+			}
 		}
-		if err := preflight.PreflightActivation(ctx, preflightProject); err != nil {
+		if targetClient, ok := client.(releaseTargetSnapshotClient); ok {
+			snapshot, err := targetClient.resolveReleaseTarget(project)
+			if err != nil {
+				return fmt.Errorf("resolve activation target: %w", err)
+			}
+			targetSnapshot = &snapshot
+		}
+	}
+	if targetSnapshot != nil {
+		targetClient, ok := client.(releaseTargetSnapshotClient)
+		if !ok {
+			return fmt.Errorf("the selected project adapter cannot preflight the displayed activation target")
+		}
+		if !preflightProjectLoaded {
+			preflightProject, err = LoadContext(project.Dir)
+			if err != nil {
+				return fmt.Errorf("reload project manifest before activation preflight: %w", err)
+			}
+		}
+		if err := targetClient.preflightActivationOnTarget(ctx, preflightProject, *targetSnapshot); err != nil {
 			return fmt.Errorf("activation preflight failed: %w", err)
 		}
 	}
-	confirmed, err := ui.Confirm("Activate release " + releaseID + "? This applies its declared backup, environment, runtime, and health-check steps.")
+	confirmation := "Activate release " + releaseID + "? This applies its declared backup, environment, runtime, and health-check steps."
+	if targetSnapshot != nil {
+		confirmation = "Activate release " + releaseID + " on " + targetSnapshot.display + "? This applies its declared backup, environment, runtime, and health-check steps."
+	}
+	confirmed, err := ui.Confirm(confirmation)
 	if err != nil {
 		return fmt.Errorf("read activation confirmation: %w", err)
 	}
@@ -220,8 +349,18 @@ func RunActivate(ctx context.Context, project ProjectContext, client AdapterClie
 	if err != nil {
 		return fmt.Errorf("reload project manifest before activation: %w", err)
 	}
-	if err := phases.ActivateRelease(ctx, currentProject, releaseID); err != nil {
-		return fmt.Errorf("activation failed: %w", err)
+	var activationErr error
+	if targetSnapshot != nil {
+		targetClient, ok := client.(releaseTargetSnapshotClient)
+		if !ok {
+			return fmt.Errorf("the selected project adapter cannot activate on the displayed target")
+		}
+		activationErr = targetClient.activateReleaseOnTarget(ctx, currentProject, releaseID, *targetSnapshot)
+	} else {
+		activationErr = phases.ActivateRelease(ctx, currentProject, releaseID)
+	}
+	if activationErr != nil {
+		return fmt.Errorf("activation failed: %w", activationErr)
 	}
 	ui.Success("Release " + releaseID + " is active and passed its configured health check.")
 	ui.Info("Next: nexssops status")

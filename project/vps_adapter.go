@@ -99,17 +99,17 @@ func (client VPSAdapterClient) selectedProfileName(project ProjectContext) strin
 }
 
 func (client VPSAdapterClient) projectSecretStore(project ProjectContext) (SecretStore, error) {
+	return client.projectSecretStoreForProfile(project, client.selectedProfileName(project))
+}
+
+func (client VPSAdapterClient) projectSecretStoreForProfile(project ProjectContext, profileName string) (SecretStore, error) {
 	if client.NewProjectSecretStoreWithProfile != nil {
-		return client.NewProjectSecretStoreWithProfile(project, client.selectedProfileName(project))
+		return client.NewProjectSecretStoreWithProfile(project, profileName)
 	}
-	if client.NewProjectSecretStore == nil {
-		return NewProfiledNativeSecretStore(project, client.selectedProfileName(project))
+	if client.NewProjectSecretStore != nil {
+		return client.NewProjectSecretStore(project)
 	}
-	factory := client.NewProjectSecretStore
-	if factory == nil {
-		factory = NativeSecretStoreFactory
-	}
-	return factory(project)
+	return NewProfiledNativeSecretStore(project, profileName)
 }
 
 func (client VPSAdapterClient) sharedAdapter() SharedVPSAdapter {
@@ -157,8 +157,42 @@ func (client VPSAdapterClient) UploadRelease(ctx context.Context, project Projec
 	return client.uploadRelease(ctx, project, releaseID, nil)
 }
 
+func (client VPSAdapterClient) resolveReleaseTarget(project ProjectContext) (releaseTargetSnapshot, error) {
+	_, profile, binding, err := client.sharedAdapter().target(project)
+	if err != nil {
+		return releaseTargetSnapshot{}, err
+	}
+	fingerprint, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		return releaseTargetSnapshot{}, err
+	}
+	return releaseTargetSnapshot{
+		profile:     profile,
+		binding:     binding,
+		fingerprint: fingerprint,
+		display:     releaseTargetDisplay(project, profile, binding),
+	}, nil
+}
+
+func (client VPSAdapterClient) uploadReleaseToTarget(ctx context.Context, project ProjectContext, releaseID string, target releaseTargetSnapshot) error {
+	if err := target.validate(project); err != nil {
+		return err
+	}
+	return client.sharedAdapter().releaseDriver().uploadToTarget(ctx, project, target.profile, target.binding, releaseID, target.fingerprint)
+}
+
 func (client VPSAdapterClient) uploadReleaseWithTargetRebind(ctx context.Context, project ProjectContext, releaseID string, mismatch *releasePlanTargetMismatchError) error {
 	return client.uploadRelease(ctx, project, releaseID, mismatch)
+}
+
+func (client VPSAdapterClient) uploadReleaseWithTargetRebindOnTarget(ctx context.Context, project ProjectContext, releaseID string, mismatch *releasePlanTargetMismatchError, target releaseTargetSnapshot) error {
+	if err := target.validate(project); err != nil {
+		return err
+	}
+	if mismatch == nil || mismatch.currentTargetSHA256 != target.fingerprint {
+		return fmt.Errorf("confirmed target no longer matches the saved target difference; no upload was started")
+	}
+	return client.sharedAdapter().releaseDriver().uploadWithTargetRebind(ctx, project, target.profile, target.binding, releaseID, mismatch)
 }
 
 func (client VPSAdapterClient) uploadRelease(ctx context.Context, project ProjectContext, releaseID string, mismatch *releasePlanTargetMismatchError) error {
@@ -189,17 +223,47 @@ func (client VPSAdapterClient) PreflightActivation(ctx context.Context, project 
 	return err
 }
 
+func (client VPSAdapterClient) preflightActivationOnTarget(ctx context.Context, project ProjectContext, target releaseTargetSnapshot) error {
+	if err := target.validate(project); err != nil {
+		return err
+	}
+	_, _, _, values, err := client.activationRuntimeValuesForTarget(ctx, project, target.profile, target.binding)
+	clear(values)
+	return err
+}
+
+func (client VPSAdapterClient) activateReleaseOnTarget(ctx context.Context, project ProjectContext, releaseID string, target releaseTargetSnapshot) error {
+	if err := target.validate(project); err != nil {
+		return err
+	}
+	adapter, profile, binding, values, err := client.activationRuntimeValuesForTarget(ctx, project, target.profile, target.binding)
+	if err != nil {
+		return err
+	}
+	defer clear(values)
+	return adapter.releaseDriver().Activate(ctx, project, profile, binding, values, releaseID)
+}
+
 func (client VPSAdapterClient) activationRuntimeValues(ctx context.Context, project ProjectContext) (SharedVPSAdapter, VPSProfile, VPSProjectTarget, map[string]string, error) {
-	secrets, err := client.projectSecretStore(project)
+	adapter := client.sharedAdapter()
+	_, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
+	}
+	return client.activationRuntimeValuesForTarget(ctx, project, profile, binding)
+}
+
+func (client VPSAdapterClient) activationRuntimeValuesForTarget(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget) (SharedVPSAdapter, VPSProfile, VPSProjectTarget, map[string]string, error) {
+	profileName := profile.profileName
+	if profileName == "" {
+		profileName = client.selectedProfileName(project)
+	}
+	secrets, err := client.projectSecretStoreForProfile(project, profileName)
 	if err != nil {
 		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
 	}
 	adapter := client.sharedAdapter()
-	config, profile, binding, err := adapter.target(project)
-	if err != nil {
-		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
-	}
-	values, err := adapter.runtimeValues(ctx, project, secrets, profile, selectedTargetProfileName(project, config))
+	values, err := adapter.runtimeValues(ctx, project, secrets, profile, profileName)
 	if err != nil {
 		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
 	}

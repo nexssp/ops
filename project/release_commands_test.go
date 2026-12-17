@@ -25,8 +25,8 @@ func TestRunBuildReportsProgressBeforeStarting(t *testing.T) {
 	if len(ui.messages) < 2 || ui.messages[len(ui.messages)-2] != "Local release "+client.releaseID+" is ready." {
 		t.Fatalf("UI messages = %v, want release readiness before next-step hint", ui.messages)
 	}
-	if got := ui.messages[len(ui.messages)-1]; got != "Next: nexssops upload "+client.releaseID {
-		t.Fatalf("next-step message = %q, want explicit upload command", got)
+	if got := ui.messages[len(ui.messages)-1]; got != "Next: nexssops deploy "+client.releaseID+" to upload and separately confirm activation, or nexssops upload "+client.releaseID+" to stage only." {
+		t.Fatalf("next-step message = %q, want combined deploy and upload-only commands", got)
 	}
 }
 
@@ -147,6 +147,180 @@ func TestRunUploadWithExplicitIDSkipsPickerAndInventory(t *testing.T) {
 	}
 	if got := ui.messages[len(ui.messages)-1]; got != "Next: nexssops activate "+releaseID {
 		t.Fatalf("next-step message = %q, want explicit activation command", got)
+	}
+}
+
+func TestRunDeployReleaseUploadsBeforeSeparateActivationConfirmation(t *testing.T) {
+	project, client, ui := deployReleaseTestInputs(t, []bool{true, true})
+	const releaseID = "v0.4.101"
+
+	if err := RunDeployRelease(context.Background(), project, client, releaseID, ui); err != nil {
+		t.Fatalf("RunDeployRelease() error = %v", err)
+	}
+	if got, want := strings.Join(client.events, ","), "upload,preflight,activate"; got != want {
+		t.Fatalf("release operations = %q, want %q", got, want)
+	}
+	confirmations := releaseConfirmationMessages(ui)
+	if len(confirmations) != 2 || !strings.Contains(confirmations[0], "Upload release "+releaseID+" to "+client.target.display) || !strings.Contains(confirmations[1], "Activate release "+releaseID+" on "+client.target.display) {
+		t.Fatalf("confirmations = %q, want separate upload and activation prompts showing %q", confirmations, client.target.display)
+	}
+	verifiedAt := messageIndex(ui.messages, "is verified in the target staging area")
+	activationAt := messageIndex(ui.messages, "Activate release "+releaseID)
+	if verifiedAt < 0 || activationAt <= verifiedAt {
+		t.Fatalf("upload verification must precede activation prompt; messages = %q", ui.messages)
+	}
+}
+
+func TestRunDeployReleaseUploadCancellationOrFailureNeverActivates(t *testing.T) {
+	t.Run("cancelled upload", func(t *testing.T) {
+		project, client, ui := deployReleaseTestInputs(t, []bool{false})
+		if err := RunDeployRelease(context.Background(), project, client, "v0.4.101", ui); err != nil {
+			t.Fatalf("RunDeployRelease() error = %v, want clean cancellation", err)
+		}
+		if len(client.events) != 0 || len(releaseConfirmationMessages(ui)) != 1 {
+			t.Fatalf("cancelled deployment operations=%v prompts=%q; want no upload/activation", client.events, releaseConfirmationMessages(ui))
+		}
+	})
+
+	t.Run("upload failure", func(t *testing.T) {
+		project, client, ui := deployReleaseTestInputs(t, []bool{true})
+		client.uploadErr = errors.New("network interrupted")
+		if err := RunDeployRelease(context.Background(), project, client, "v0.4.101", ui); err == nil || !strings.Contains(err.Error(), "network interrupted") {
+			t.Fatalf("RunDeployRelease() error = %v, want upload failure", err)
+		}
+		if got, want := strings.Join(client.events, ","), "upload"; got != want || len(releaseConfirmationMessages(ui)) != 1 {
+			t.Fatalf("failed upload operations=%q prompts=%q; want no activation", got, releaseConfirmationMessages(ui))
+		}
+	})
+}
+
+func TestRunDeployReleaseRequiresSeparateActivationConfirmationAfterRebind(t *testing.T) {
+	project, client, ui := deployReleaseTestInputs(t, []bool{true, true, false})
+	client.uploadErr = releaseTargetMismatch(client.target)
+
+	if err := RunDeployRelease(context.Background(), project, client, "v0.4.101", ui); err != nil {
+		t.Fatalf("RunDeployRelease() error = %v", err)
+	}
+	if got, want := strings.Join(client.events, ","), "upload,rebind,preflight"; got != want {
+		t.Fatalf("release operations = %q, want %q after activation is declined", got, want)
+	}
+	if len(releaseConfirmationMessages(ui)) != 3 {
+		t.Fatalf("confirmations = %q, want upload, rebind, and later activation prompts", releaseConfirmationMessages(ui))
+	}
+	if !strings.Contains(strings.Join(ui.messages, "\n"), "Current target: "+client.target.display) {
+		t.Fatalf("rebind confirmation does not identify the selected target: %q", ui.messages)
+	}
+}
+
+func TestRunDeployReleaseDecliningRebindStopsBeforeActivation(t *testing.T) {
+	project, client, ui := deployReleaseTestInputs(t, []bool{true, false})
+	client.uploadErr = releaseTargetMismatch(client.target)
+
+	if err := RunDeployRelease(context.Background(), project, client, "v0.4.101", ui); err != nil {
+		t.Fatalf("RunDeployRelease() error = %v, want clean rebind cancellation", err)
+	}
+	if got, want := strings.Join(client.events, ","), "upload"; got != want {
+		t.Fatalf("release operations = %q, want no rebind upload or activation", got)
+	}
+	if len(releaseConfirmationMessages(ui)) != 2 {
+		t.Fatalf("confirmations = %q, want upload and rebind only", releaseConfirmationMessages(ui))
+	}
+}
+
+func deployReleaseTestInputs(t *testing.T, confirms []bool) (ProjectContext, *combinedDeployTestClient, *fakeSetupUI) {
+	t.Helper()
+	project := testProjectContext(t, deploymentTestManifest())
+	writeSerializedManifest(t, project.Dir, project.Manifest)
+	ui := &fakeSetupUI{confirms: confirms}
+	client := &combinedDeployTestClient{
+		target: releaseTargetSnapshot{
+			fingerprint: strings.Repeat("a", 64),
+			display:     "production — deploy@ops.example.test:2222 — /srv/apps/sample",
+		},
+	}
+	return project, client, ui
+}
+
+func releaseConfirmationMessages(ui *fakeSetupUI) []string {
+	var messages []string
+	for _, message := range ui.messages {
+		if strings.HasPrefix(message, "Upload release ") || strings.HasPrefix(message, "Activate release ") || strings.Contains(message, "Rebind it to the currently configured target") {
+			messages = append(messages, message)
+		}
+	}
+	return messages
+}
+
+func messageIndex(messages []string, contains string) int {
+	for index, message := range messages {
+		if strings.Contains(message, contains) {
+			return index
+		}
+	}
+	return -1
+}
+
+type combinedDeployTestClient struct {
+	target       releaseTargetSnapshot
+	uploadErr    error
+	rebindErr    error
+	preflightErr error
+	activateErr  error
+	events       []string
+}
+
+func (*combinedDeployTestClient) Call(context.Context, AdapterRequest) (AdapterResponse, error) {
+	return AdapterResponse{Version: AdapterProtocolVersion}, nil
+}
+
+func (*combinedDeployTestClient) BuildRelease(context.Context, ProjectContext) (string, error) {
+	return "", nil
+}
+
+func (client *combinedDeployTestClient) UploadRelease(context.Context, ProjectContext, string) error {
+	client.events = append(client.events, "upload")
+	return client.uploadErr
+}
+
+func (client *combinedDeployTestClient) uploadReleaseToTarget(context.Context, ProjectContext, string, releaseTargetSnapshot) error {
+	client.events = append(client.events, "upload")
+	return client.uploadErr
+}
+
+func (client *combinedDeployTestClient) uploadReleaseWithTargetRebindOnTarget(context.Context, ProjectContext, string, *releasePlanTargetMismatchError, releaseTargetSnapshot) error {
+	client.events = append(client.events, "rebind")
+	return client.rebindErr
+}
+
+func (client *combinedDeployTestClient) resolveReleaseTarget(ProjectContext) (releaseTargetSnapshot, error) {
+	return client.target, nil
+}
+
+func (client *combinedDeployTestClient) PreflightActivation(context.Context, ProjectContext) error {
+	client.events = append(client.events, "preflight")
+	return client.preflightErr
+}
+
+func (client *combinedDeployTestClient) preflightActivationOnTarget(context.Context, ProjectContext, releaseTargetSnapshot) error {
+	client.events = append(client.events, "preflight")
+	return client.preflightErr
+}
+
+func (client *combinedDeployTestClient) ActivateRelease(context.Context, ProjectContext, string) error {
+	client.events = append(client.events, "activate")
+	return client.activateErr
+}
+
+func (client *combinedDeployTestClient) activateReleaseOnTarget(context.Context, ProjectContext, string, releaseTargetSnapshot) error {
+	client.events = append(client.events, "activate")
+	return client.activateErr
+}
+
+func releaseTargetMismatch(target releaseTargetSnapshot) *releasePlanTargetMismatchError {
+	return &releasePlanTargetMismatchError{
+		boundTargetSHA256:    strings.Repeat("1", 64),
+		currentTargetSHA256:  target.fingerprint,
+		currentTargetDisplay: target.display,
 	}
 }
 
@@ -285,7 +459,7 @@ func TestRunUploadDecliningTargetRebindKeepsPlanBoundAndDoesNotUploadOrActivate(
 	if client.uploadCalls != 1 || client.rebindCalls != 0 || client.activatedCalls != 0 {
 		t.Fatalf("upload/rebind/activation calls = %d/%d/%d, want 1/0/0", client.uploadCalls, client.rebindCalls, client.activatedCalls)
 	}
-	if got := ui.messages[len(ui.messages)-1]; got != "Upload cancelled; the release plan remains bound to its existing target." {
+	if got := ui.messages[len(ui.messages)-1]; got != "Upload cancelled; the saved release record remains bound to its existing target." {
 		t.Fatalf("cancellation message = %q", got)
 	}
 }

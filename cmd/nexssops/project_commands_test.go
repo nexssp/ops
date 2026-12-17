@@ -73,6 +73,7 @@ func TestTakeOptionalReleaseIDAfterProjectOptions(t *testing.T) {
 		{name: "project option before id", args: []string{"--project", "./service", "release-123"}, id: "release-123", rest: []string{"--project", "./service"}},
 		{name: "project equals before id", args: []string{"--project=./service", "release-123"}, id: "release-123", rest: []string{"--project=./service"}},
 		{name: "id before project option", args: []string{"release-123", "--project", "./service"}, id: "release-123", rest: []string{"--project", "./service"}},
+		{name: "deploy release after project option", args: []string{"--project", "./service", "v0.4.101"}, id: "v0.4.101", rest: []string{"--project", "./service"}},
 		{name: "help is not an id", args: []string{"--project", "./service", "--help"}, rest: []string{"--project", "./service", "--help"}},
 	}
 	for _, test := range tests {
@@ -82,6 +83,22 @@ func TestTakeOptionalReleaseIDAfterProjectOptions(t *testing.T) {
 				t.Fatalf("takeOptionalReleaseID(%#v) = %q, %#v; want %q, %#v", test.args, id, remaining, test.id, test.rest)
 			}
 		})
+	}
+}
+
+func TestHandleProjectDeployHelpDescribesExistingReleaseFlow(t *testing.T) {
+	output := captureProviderCommandOutput(t, func() error {
+		return handleProjectDeploy([]string{"--help"})
+	})
+	for _, expected := range []string{
+		"Usage: nexssops deploy [<release>]",
+		"upload/resume an existing local release to the displayed target",
+		"ask separately before activation after upload verification",
+		"requires its own explicit confirmation",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("deploy help is missing %q:\n%s", expected, output)
+		}
 	}
 }
 

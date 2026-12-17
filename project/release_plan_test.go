@@ -60,6 +60,27 @@ project: {name: demo} # equivalent data, different ordering and presentation
 	}
 }
 
+func TestReleaseTargetDisplayIncludesProfileEndpointAndProjectRoot(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	profile := VPSProfile{
+		SSH: VPSSSHConfig{
+			Host:      "ops.example.test",
+			User:      "deploy",
+			Port:      2222,
+			HostAlias: "prod-ops",
+		},
+		profileName: "production",
+	}
+	binding := VPSProjectTarget{Root: "/srv/apps/sample"}
+
+	display := releaseTargetDisplay(project, profile, binding)
+	for _, expected := range []string{"production", "deploy@ops.example.test:2222", "SSH alias prod-ops", "/srv/apps/sample"} {
+		if !strings.Contains(display, expected) {
+			t.Errorf("target display %q omits %q", display, expected)
+		}
+	}
+}
+
 func TestReleasePlanBindsManifestArtifactAndTargetWithoutStoringValues(t *testing.T) {
 	projectDir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(projectDir, "cache"))
@@ -335,6 +356,9 @@ func TestReleasePlanTargetRebindRequiresExactConfirmedFingerprints(t *testing.T)
 	}
 	if mismatch.boundTargetSHA256 != originalTarget {
 		t.Fatalf("captured bound target = %q, want %q", mismatch.boundTargetSHA256, originalTarget)
+	}
+	if !strings.Contains(mismatch.currentTargetDisplay, "new-target.example.invalid") || !strings.Contains(mismatch.currentTargetDisplay, binding.Root) {
+		t.Fatalf("captured current target display = %q, want host and root", mismatch.currentTargetDisplay)
 	}
 
 	driftedProfile := newProfile

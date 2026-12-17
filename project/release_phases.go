@@ -201,14 +201,21 @@ func verifyCachedVersionedArtifact(project ProjectContext, tag, commit string) (
 
 // Upload resumes a previously built archive from the verified remote byte offset.
 func (driver *VPSReleaseDriver) Upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string) error {
-	return driver.upload(ctx, project, profile, binding, releaseID, nil)
+	return driver.upload(ctx, project, profile, binding, releaseID, nil, "")
+}
+
+func (driver *VPSReleaseDriver) uploadToTarget(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID, expectedTargetSHA256 string) error {
+	return driver.upload(ctx, project, profile, binding, releaseID, nil, expectedTargetSHA256)
 }
 
 func (driver *VPSReleaseDriver) uploadWithTargetRebind(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string, mismatch *releasePlanTargetMismatchError) error {
-	return driver.upload(ctx, project, profile, binding, releaseID, mismatch)
+	if mismatch == nil {
+		return fmt.Errorf("release target rebind confirmation is invalid")
+	}
+	return driver.upload(ctx, project, profile, binding, releaseID, mismatch, mismatch.currentTargetSHA256)
 }
 
-func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string, mismatch *releasePlanTargetMismatchError) (uploadErr error) {
+func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string, mismatch *releasePlanTargetMismatchError, expectedTargetSHA256 string) (uploadErr error) {
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
@@ -234,8 +241,18 @@ func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectConte
 		return err
 	}
 	if mismatch == nil {
-		err = bindReleasePlanTarget(project, releaseID, profile, binding)
+		var targetDigest string
+		targetDigest, err = verifyReleasePlanUploadTarget(project, releaseID, profile, binding)
+		if err == nil && expectedTargetSHA256 != "" && targetDigest != expectedTargetSHA256 {
+			err = fmt.Errorf("configured target changed after confirmation; no upload was started")
+		}
+		if err == nil {
+			err = bindReleasePlanTargetFingerprint(project, releaseID, profile, binding, targetDigest)
+		}
 	} else {
+		if expectedTargetSHA256 != "" && expectedTargetSHA256 != mismatch.currentTargetSHA256 {
+			return fmt.Errorf("confirmed target changed after confirmation; no upload was started")
+		}
 		err = rebindReleasePlanTarget(project, releaseID, profile, binding, mismatch)
 	}
 	if err != nil {

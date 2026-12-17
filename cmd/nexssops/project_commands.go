@@ -101,7 +101,8 @@ func takeOptionalReleaseID(args []string) (string, []string) {
 }
 
 func handleProjectDeploy(args []string) error {
-	return runProjectCommand("deploy", args)
+	releaseID, args := takeOptionalReleaseID(args)
+	return runProjectCommandWithRelease("deploy", releaseID, args)
 }
 
 func handleProjectBackup(args []string) error {
@@ -626,6 +627,9 @@ func runProjectCommandWithLocalDestination(command, releaseID, destination strin
 	case "activate":
 		return project.RunActivate(ctx, projectContext, client, releaseID, ui)
 	case "deploy":
+		if releaseID != "" {
+			return project.RunDeployRelease(ctx, projectContext, client, releaseID, ui)
+		}
 		return project.RunDeploy(ctx, projectContext, client, ui)
 	case "backup":
 		return project.RunBackup(ctx, projectContext, client, ui)
@@ -725,9 +729,12 @@ Run the project's local development setup commands or start command.
 With no action, 'start' is used. This does not contact a deployment target.
 `)
 	case "deploy":
-		fmt.Print(`Usage: nexssops deploy [--project <folder>]
+		fmt.Print(`Usage: nexssops deploy [<release>] [--project <folder>]
 
-Check required readiness and run the selected project's deploy adapter.
+Without <release>, check readiness and build, upload, and activate a new release.
+With <release>, upload/resume an existing local release to the displayed target,
+then ask separately before activation after upload verification. Rebinding a
+release saved for another target requires its own explicit confirmation.
 With no --project, use nexss.ops.yml here or nexss.ops.config.yml's project_dir.
 `)
 	case "backup":

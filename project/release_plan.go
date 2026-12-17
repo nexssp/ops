@@ -24,8 +24,9 @@ var (
 )
 
 type releasePlanTargetMismatchError struct {
-	boundTargetSHA256   string
-	currentTargetSHA256 string
+	boundTargetSHA256    string
+	currentTargetSHA256  string
+	currentTargetDisplay string
 }
 
 func (err *releasePlanTargetMismatchError) Error() string {
@@ -108,6 +109,30 @@ func releaseTargetFingerprint(project ProjectContext, profile VPSProfile, bindin
 	}
 	digest := sha256.Sum256(canonical)
 	return hex.EncodeToString(digest[:]), nil
+}
+
+func releaseTargetDisplay(project ProjectContext, profile VPSProfile, binding VPSProjectTarget) string {
+	profileName := profile.profileName
+	if profileName == "" && project.Manifest.OPS.Deployment != nil {
+		profileName = project.Manifest.OPS.Deployment.Profile
+	}
+	if profileName == "" {
+		profileName = "configured VPS profile"
+	}
+
+	host := profile.SSH.Host
+	if profile.SSH.User != "" {
+		host = profile.SSH.User + "@" + host
+	}
+	port := profile.SSH.Port
+	if port == 0 {
+		port = 22
+	}
+	endpoint := fmt.Sprintf("%s:%d", host, port)
+	if profile.SSH.HostAlias != "" {
+		endpoint += " (SSH alias " + profile.SSH.HostAlias + ")"
+	}
+	return fmt.Sprintf("%s — %s — %s", profileName, endpoint, binding.Root)
 }
 
 func effectiveKnownHostsPath(config VPSSSHConfig) (string, error) {
@@ -278,8 +303,9 @@ func verifyReleasePlanUploadTarget(project ProjectContext, releaseID string, pro
 	}
 	if plan.TargetSHA256 != "" && plan.TargetSHA256 != targetDigest {
 		return "", &releasePlanTargetMismatchError{
-			boundTargetSHA256:   plan.TargetSHA256,
-			currentTargetSHA256: targetDigest,
+			boundTargetSHA256:    plan.TargetSHA256,
+			currentTargetSHA256:  targetDigest,
+			currentTargetDisplay: releaseTargetDisplay(project, profile, binding),
 		}
 	}
 	return targetDigest, nil
@@ -339,8 +365,9 @@ func bindReleasePlanTargetFingerprint(project ProjectContext, releaseID string, 
 	if plan.TargetSHA256 != "" {
 		if plan.TargetSHA256 != expectedDigest {
 			return &releasePlanTargetMismatchError{
-				boundTargetSHA256:   plan.TargetSHA256,
-				currentTargetSHA256: expectedDigest,
+				boundTargetSHA256:    plan.TargetSHA256,
+				currentTargetSHA256:  expectedDigest,
+				currentTargetDisplay: releaseTargetDisplay(project, profile, binding),
 			}
 		}
 		return nil
