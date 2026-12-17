@@ -367,11 +367,30 @@ func readVisiblePromptInput(input io.Reader, output io.Writer) ([]byte, error) {
 }
 
 func (ui *TerminalUI) Confirm(message string) (bool, error) {
-	choice, err := ui.Select(message, []string{"Apply changes", "Return to editing"})
-	if err != nil {
-		return false, err
+	if !ui.interactive || (ui.input == nil && ui.reader == nil) || ui.output == nil {
+		return false, fmt.Errorf("interactive terminal input is unavailable")
 	}
-	return choice == 1, nil
+	for {
+		_, _ = fmt.Fprintln(ui.output, safeTerminalText(message))
+		_, _ = fmt.Fprint(ui.output, "Confirm [y/N]: ")
+		line, overflow, err := ui.readChoiceLine()
+		_, _ = fmt.Fprintln(ui.output)
+		if err != nil {
+			clear(line)
+			return false, err
+		}
+		choice := strings.ToLower(strings.TrimSpace(string(line)))
+		clear(line)
+		if !overflow {
+			switch choice {
+			case "", "n", "no":
+				return false, nil
+			case "y", "yes":
+				return true, nil
+			}
+		}
+		ui.Error("Enter y/yes or n/no.")
+	}
 }
 
 func (ui *TerminalUI) readLine() (string, error) {

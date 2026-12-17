@@ -163,20 +163,35 @@ func (client VPSAdapterClient) UploadRelease(ctx context.Context, project Projec
 
 // ActivateRelease activates one named, verified upload without rebuilding it.
 func (client VPSAdapterClient) ActivateRelease(ctx context.Context, project ProjectContext, releaseID string) error {
-	secrets, err := client.projectSecretStore(project)
-	if err != nil {
-		return err
-	}
-	adapter := client.sharedAdapter()
-	config, profile, binding, err := adapter.target(project)
-	if err != nil {
-		return err
-	}
-	values, err := adapter.runtimeValues(ctx, project, secrets, profile, selectedTargetProfileName(project, config))
+	adapter, profile, binding, values, err := client.activationRuntimeValues(ctx, project)
 	if err != nil {
 		return err
 	}
 	return adapter.releaseDriver().Activate(ctx, project, profile, binding, values, releaseID)
+}
+
+// PreflightActivation checks required runtime settings without contacting or changing the target.
+func (client VPSAdapterClient) PreflightActivation(ctx context.Context, project ProjectContext) error {
+	_, _, _, values, err := client.activationRuntimeValues(ctx, project)
+	clear(values)
+	return err
+}
+
+func (client VPSAdapterClient) activationRuntimeValues(ctx context.Context, project ProjectContext) (SharedVPSAdapter, VPSProfile, VPSProjectTarget, map[string]string, error) {
+	secrets, err := client.projectSecretStore(project)
+	if err != nil {
+		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
+	}
+	adapter := client.sharedAdapter()
+	config, profile, binding, err := adapter.target(project)
+	if err != nil {
+		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
+	}
+	values, err := adapter.runtimeValues(ctx, project, secrets, profile, selectedTargetProfileName(project, config))
+	if err != nil {
+		return SharedVPSAdapter{}, VPSProfile{}, VPSProjectTarget{}, nil, err
+	}
+	return adapter, profile, binding, values, nil
 }
 
 // SharedVPSAdapter implements common setup and lifecycle operations for

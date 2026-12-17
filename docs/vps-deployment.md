@@ -19,7 +19,7 @@ nexssops deploy                           # build, upload, activate after confir
 
 # Or run release phases separately
 nexssops build                            # clean tree; exactly one vX.Y.Z tag at HEAD
-nexssops upload                           # choose a built release
+nexssops upload [<release>]               # specify an ID or choose a built release
 nexssops activate                         # choose an uploaded release
 
 # Roll back code

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // RunBuild creates a local release artifact and never contacts the target.
@@ -26,6 +27,7 @@ func RunBuild(ctx context.Context, project ProjectContext, client AdapterClient,
 		return fmt.Errorf("build failed: %w", err)
 	}
 	ui.Success("Local release " + releaseID + " is ready.")
+	ui.Info("Next: nexssops upload " + releaseID)
 	return nil
 }
 
@@ -63,11 +65,15 @@ func RunUpload(ctx context.Context, project ProjectContext, client AdapterClient
 		return fmt.Errorf("upload failed: %w", err)
 	}
 	ui.Success("Release " + releaseID + " is verified in the target staging area.")
+	ui.Info("Next: nexssops activate " + releaseID)
 	return nil
 }
 
 func selectBuiltReleaseForUpload(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) (string, error) {
-	releases, err := ListBuiltReleases(project)
+	releases, staleReleaseIDs, err := listBuiltReleases(project)
+	if len(staleReleaseIDs) > 0 {
+		ui.Warn("Skipped stale local release(s) that do not match the current project manifest: " + strings.Join(staleReleaseIDs, ", ") + ". Cached files were kept.")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -174,6 +180,15 @@ func RunActivate(ctx context.Context, project ProjectContext, client AdapterClie
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("activate requires a valid release identifier")
 	}
+	if preflight, ok := client.(ReleaseActivationPreflightClient); ok {
+		preflightProject, err := LoadContext(project.Dir)
+		if err != nil {
+			return fmt.Errorf("reload project manifest before activation preflight: %w", err)
+		}
+		if err := preflight.PreflightActivation(ctx, preflightProject); err != nil {
+			return fmt.Errorf("activation preflight failed: %w", err)
+		}
+	}
 	confirmed, err := ui.Confirm("Activate release " + releaseID + "? This applies its declared backup, environment, runtime, and health-check steps.")
 	if err != nil {
 		return fmt.Errorf("read activation confirmation: %w", err)
@@ -190,6 +205,7 @@ func RunActivate(ctx context.Context, project ProjectContext, client AdapterClie
 		return fmt.Errorf("activation failed: %w", err)
 	}
 	ui.Success("Release " + releaseID + " is active and passed its configured health check.")
+	ui.Info("Next: nexssops status")
 	return nil
 }
 

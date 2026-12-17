@@ -31,6 +31,11 @@ type ReleasePhasesClient interface {
 	ActivateRelease(context.Context, ProjectContext, string) error
 }
 
+// ReleaseActivationPreflightClient validates activation inputs without changing target state.
+type ReleaseActivationPreflightClient interface {
+	PreflightActivation(context.Context, ProjectContext) error
+}
+
 // Build creates a private local archive and checksum without contacting a target.
 func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContext, buildValues map[string]string) (string, error) {
 	deployment := project.Manifest.OPS.Deployment
@@ -201,7 +206,7 @@ func (driver *VPSReleaseDriver) Upload(ctx context.Context, project ProjectConte
 	}
 	artifact, err := loadBuiltArtifact(project, releaseID)
 	if err != nil {
-		return err
+		return fmt.Errorf("verify local release %q before upload: %w", releaseID, err)
 	}
 	defer clear(artifact)
 	if err := verifyBuiltReleaseTag(ctx, project, releaseID); err != nil {
@@ -813,18 +818,24 @@ func builtArtifactDirectory(project ProjectContext) (string, error) {
 
 // ListBuiltReleases returns verified local release artifacts, newest first.
 func ListBuiltReleases(project ProjectContext) ([]BuiltReleaseRecord, error) {
+	releases, _, err := listBuiltReleases(project)
+	return releases, err
+}
+
+func listBuiltReleases(project ProjectContext) ([]BuiltReleaseRecord, []string, error) {
 	directory, err := builtArtifactDirectory(project)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("no local built release is available")
+			return nil, nil, fmt.Errorf("no local built release is available")
 		}
-		return nil, fmt.Errorf("list local built releases: %w", err)
+		return nil, nil, fmt.Errorf("list local built releases: %w", err)
 	}
 	releases := make([]BuiltReleaseRecord, 0, len(entries))
+	staleReleaseIDs := make([]string, 0)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".tar.gz.sha256") {
@@ -837,20 +848,27 @@ func ListBuiltReleases(project ProjectContext) ([]BuiltReleaseRecord, error) {
 		path := filepath.Join(directory, name)
 		info, err := os.Lstat(path)
 		if err != nil {
-			return nil, fmt.Errorf("inspect local built release %q: %w", releaseID, err)
+			return nil, staleReleaseIDs, fmt.Errorf("inspect local built release %q: %w", releaseID, err)
 		}
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("local built release %q has an unsafe checksum file", releaseID)
+			return nil, staleReleaseIDs, fmt.Errorf("local built release %q has an unsafe checksum file", releaseID)
 		}
 		artifact, err := loadBuiltArtifact(project, releaseID)
 		if err != nil {
-			return nil, fmt.Errorf("verify local built release %q: %w", releaseID, err)
+			if errors.Is(err, errReleasePlanManifestMismatch) {
+				staleReleaseIDs = append(staleReleaseIDs, releaseID)
+				continue
+			}
+			return nil, staleReleaseIDs, fmt.Errorf("verify local built release %q: %w", releaseID, err)
 		}
 		clear(artifact)
 		releases = append(releases, BuiltReleaseRecord{ID: releaseID, BuiltAt: info.ModTime()})
 	}
 	if len(releases) == 0 {
-		return nil, fmt.Errorf("no local built release is available")
+		if len(staleReleaseIDs) > 0 {
+			return nil, staleReleaseIDs, fmt.Errorf("no current local built release is available; stale releases do not match the current project manifest: %s", strings.Join(staleReleaseIDs, ", "))
+		}
+		return nil, nil, fmt.Errorf("no local built release is available")
 	}
 	sort.Slice(releases, func(i, j int) bool {
 		if releases[i].BuiltAt.Equal(releases[j].BuiltAt) {
@@ -858,7 +876,7 @@ func ListBuiltReleases(project ProjectContext) ([]BuiltReleaseRecord, error) {
 		}
 		return releases[i].BuiltAt.After(releases[j].BuiltAt)
 	})
-	return releases, nil
+	return releases, staleReleaseIDs, nil
 }
 
 // LatestBuiltRelease returns the most recently built local release.

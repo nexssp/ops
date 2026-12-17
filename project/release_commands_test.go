@@ -22,8 +22,11 @@ func TestRunBuildReportsProgressBeforeStarting(t *testing.T) {
 	if len(client.messagesAtBuild) != 1 || client.messagesAtBuild[0] != "Preparing local release..." {
 		t.Fatalf("messages before BuildRelease() = %v, want the build-start message", client.messagesAtBuild)
 	}
-	if got := ui.messages[len(ui.messages)-1]; got != "Local release "+client.releaseID+" is ready." {
-		t.Fatalf("final UI message = %q, want release readiness", got)
+	if len(ui.messages) < 2 || ui.messages[len(ui.messages)-2] != "Local release "+client.releaseID+" is ready." {
+		t.Fatalf("UI messages = %v, want release readiness before next-step hint", ui.messages)
+	}
+	if got := ui.messages[len(ui.messages)-1]; got != "Next: nexssops upload "+client.releaseID {
+		t.Fatalf("next-step message = %q, want explicit upload command", got)
 	}
 }
 
@@ -142,6 +145,62 @@ func TestRunUploadWithExplicitIDSkipsPickerAndInventory(t *testing.T) {
 	if client.uploadedID != releaseID || len(ui.menus) != 0 || client.installedCalls != 0 || client.stagedCalls != 0 {
 		t.Fatalf("explicit upload result: ID=%q menus=%d installed=%d staged=%d", client.uploadedID, len(ui.menus), client.installedCalls, client.stagedCalls)
 	}
+	if got := ui.messages[len(ui.messages)-1]; got != "Next: nexssops activate "+releaseID {
+		t.Fatalf("next-step message = %q, want explicit activation command", got)
+	}
+}
+
+func TestRunUploadSkipsStaleCacheAndUploadsCurrentBuild(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	const staleID = "v0.4.94"
+	const currentID = "v0.4.101"
+	if err := saveBuiltArtifact(project, staleID, []byte("release "+staleID)); err != nil {
+		t.Fatalf("save stale built release %q: %v", staleID, err)
+	}
+	project.Manifest.OPS.Deployment.Artifact.Exclude = append(project.Manifest.OPS.Deployment.Artifact.Exclude, "dist/generated")
+	if err := saveBuiltArtifact(project, currentID, []byte("release "+currentID)); err != nil {
+		t.Fatalf("save current built release %q: %v", currentID, err)
+	}
+	client := &uploadSelectionTestClient{}
+	ui := &fakeSetupUI{confirms: []bool{true}}
+	if err := RunUpload(context.Background(), project, client, "", ui); err != nil {
+		t.Fatalf("RunUpload() error = %v", err)
+	}
+	if client.uploadCalls != 1 || client.uploadedID != currentID {
+		t.Fatalf("uploaded release = %q in %d calls, want current build %q once", client.uploadedID, client.uploadCalls, currentID)
+	}
+	warning := ""
+	for _, message := range ui.messages {
+		if strings.Contains(message, staleID) {
+			warning = message
+		}
+	}
+	if !strings.Contains(warning, "stale") || !strings.Contains(warning, "Cached files were kept") {
+		t.Fatalf("stale cache warning = %q, want stale ID and retained-cache notice", warning)
+	}
+}
+
+func TestRunUploadWithOnlyStaleCacheReportsUnavailableCurrentBuild(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(project.Dir, "cache"))
+	const staleID = "v0.4.94"
+	if err := saveBuiltArtifact(project, staleID, []byte("stale release")); err != nil {
+		t.Fatal(err)
+	}
+	project.Manifest.OPS.Deployment.Artifact.Exclude = append(project.Manifest.OPS.Deployment.Artifact.Exclude, "dist/generated")
+	client := &uploadSelectionTestClient{}
+	ui := &fakeSetupUI{}
+	err := RunUpload(context.Background(), project, client, "", ui)
+	if err == nil || !strings.Contains(err.Error(), staleID) || !strings.Contains(err.Error(), "current project manifest") {
+		t.Fatalf("RunUpload() error = %v, want stale ID and manifest mismatch", err)
+	}
+	if client.uploadCalls != 0 {
+		t.Fatalf("RunUpload() uploaded with no current build: %d calls", client.uploadCalls)
+	}
+	if len(ui.confirms) != 0 {
+		t.Fatal("RunUpload() asked for confirmation without a current build")
+	}
 }
 
 type uploadSelectionTestClient struct {
@@ -215,6 +274,9 @@ func TestRunActivateReloadsManifestAfterConfirmation(t *testing.T) {
 	if got := client.activatedProject.Manifest.Project.Name; got != updatedManifest.Project.Name {
 		t.Fatalf("activated manifest project name = %q, want %q", got, updatedManifest.Project.Name)
 	}
+	if got := ui.messages[len(ui.messages)-1]; got != "Next: nexssops status" {
+		t.Fatalf("next-step message = %q, want readiness status command", got)
+	}
 }
 
 func TestRunActivateFailsClosedWhenManifestBecomesInvalid(t *testing.T) {
@@ -241,6 +303,38 @@ func TestRunActivateFailsClosedWhenManifestBecomesInvalid(t *testing.T) {
 	}
 }
 
+func TestRunActivatePreflightsRequiredRuntimeSettingsBeforeConfirmation(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	writeSerializedManifest(t, project.Dir, project.Manifest)
+	profiles, err := yaml.Marshal(testTargetProfiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profilesPath := filepath.Join(t.TempDir(), "targets.yml")
+	if err := os.WriteFile(profilesPath, profiles, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := &activationPreflightSpy{VPSAdapterClient: VPSAdapterClient{
+		ProfilesPath: profilesPath,
+		NewProjectSecretStore: func(ProjectContext) (SecretStore, error) {
+			return newMemorySecretStore(), nil
+		},
+	}}
+	ui := &fakeSetupUI{interactive: true}
+	err = RunActivate(context.Background(), project, client, "v0.4.101", ui)
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") || !strings.Contains(err.Error(), "nexssops setup") {
+		t.Fatalf("RunActivate() error = %v, want missing DATABASE_URL with setup remediation", err)
+	}
+	if client.activationCalls != 0 {
+		t.Fatalf("activation calls = %d, want preflight to stop before activation or backup", client.activationCalls)
+	}
+	for _, message := range ui.messages {
+		if strings.Contains(message, "Activate release") {
+			t.Fatalf("activation confirmation shown before required setting check: %q", message)
+		}
+	}
+}
+
 type captureActivationClient struct {
 	activatedProject ProjectContext
 	activationCalls  int
@@ -262,6 +356,16 @@ func (client *captureActivationClient) ActivateRelease(_ context.Context, projec
 	client.activatedProject = project
 	client.activationCalls++
 	return nil
+}
+
+type activationPreflightSpy struct {
+	VPSAdapterClient
+	activationCalls int
+}
+
+func (client *activationPreflightSpy) ActivateRelease(ctx context.Context, project ProjectContext, releaseID string) error {
+	client.activationCalls++
+	return client.VPSAdapterClient.ActivateRelease(ctx, project, releaseID)
 }
 
 type mutatingConfirmationUI struct {

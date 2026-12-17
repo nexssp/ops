@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,8 @@ const (
 	releasePlanVersion    = 1
 	maxKnownHostsFileSize = 8 << 20
 )
+
+var errReleasePlanManifestMismatch = errors.New("local release plan does not match the current project manifest")
 
 // releasePlanRecord binds a locally built archive to the normalized project
 // manifest and, after upload, to one effective target. It contains fingerprints
@@ -239,7 +242,7 @@ func verifyReleasePlanManifest(project ProjectContext, plan releasePlanRecord) e
 		return err
 	}
 	if plan.ManifestSHA256 != manifestDigest {
-		return fmt.Errorf("local release plan does not match the current project manifest")
+		return errReleasePlanManifestMismatch
 	}
 	return nil
 }

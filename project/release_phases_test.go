@@ -89,6 +89,21 @@ func TestLatestBuiltReleaseUsesArtifactModificationTimeForCommitIDs(t *testing.T
 	}
 }
 
+func TestExplicitUploadRejectsStaleNamedReleaseClearly(t *testing.T) {
+	projectDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(projectDir, "cache"))
+	project := ProjectContext{Dir: projectDir, Manifest: deploymentTestManifest()}
+	const releaseID = "v0.4.94"
+	if err := saveBuiltArtifact(project, releaseID, []byte("stale release")); err != nil {
+		t.Fatal(err)
+	}
+	project.Manifest.OPS.Deployment.Artifact.Exclude = append(project.Manifest.OPS.Deployment.Artifact.Exclude, "dist/generated")
+	err := (&VPSReleaseDriver{}).Upload(context.Background(), project, VPSProfile{}, VPSProjectTarget{}, releaseID)
+	if err == nil || !strings.Contains(err.Error(), releaseID) || !strings.Contains(err.Error(), "current project manifest") {
+		t.Fatalf("explicit upload error = %v, want named release and manifest mismatch", err)
+	}
+}
+
 func TestUploadPrefixScriptVerifiesPartialContents(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

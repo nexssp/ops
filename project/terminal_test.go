@@ -134,6 +134,51 @@ func TestTerminalUISelectEchoesShortChoice(t *testing.T) {
 	}
 }
 
+func TestTerminalUIConfirmUsesYesNoPromptWithoutSetupChoices(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		input     string
+		confirmed bool
+	}{
+		{name: "yes", input: "Yes\n", confirmed: true},
+		{name: "no", input: "n\n", confirmed: false},
+		{name: "default no", input: "\n", confirmed: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output, err := os.CreateTemp(t.TempDir(), "confirm-output-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer output.Close()
+			ui := &TerminalUI{
+				output:      output,
+				reader:      bufio.NewReader(strings.NewReader(test.input)),
+				interactive: true,
+			}
+			confirmed, err := ui.Confirm("Proceed with this operation?")
+			if err != nil || confirmed != test.confirmed {
+				t.Fatalf("Confirm() = (%t, %v), want (%t, nil)", confirmed, err, test.confirmed)
+			}
+			if _, err := output.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			contents, err := io.ReadAll(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(contents)
+			if !strings.Contains(text, "Confirm [y/N]:") {
+				t.Fatalf("confirmation did not show a Yes/No prompt: %q", text)
+			}
+			for _, unrelated := range []string{"Apply changes", "Return to editing", "Back/exit"} {
+				if strings.Contains(text, unrelated) {
+					t.Fatalf("confirmation displayed unrelated setup choice %q: %q", unrelated, text)
+				}
+			}
+		})
+	}
+}
+
 func TestTerminalUIReadsConsecutivePromptChoicePromptLines(t *testing.T) {
 	input, err := os.CreateTemp(t.TempDir(), "terminal-input-")
 	if err != nil {
