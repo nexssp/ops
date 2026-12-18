@@ -815,8 +815,12 @@ manifest declares ops.native_menu, launch that project-owned workflow instead.
 
 Configure this project's private VPS target profile outside its repository.
 Uses the current project selection by default; pass a project folder directly or with --project.
-Edits the selected profile and keeps its saved SSH target by default. Use --choose-profile to
-select or create another profile, and --edit-ssh to change the selected profile's SSH target.
+Selects an existing target profile or creates a new one. SSH alias or host/user/port
+details are display-only, not a command. It inspects remote folders read-only when reachable,
+derives safe path suggestions for the chosen SSH account, checks paths before saving, and asks for explicit
+approval before creating any missing remote folder.
+Use --choose-profile to open the profile chooser even with no saved profiles, and --edit-ssh to
+jump directly to changing the selected profile's SSH target.
 `)
 	case "target:trust-host-key":
 		fmt.Print(`Usage: nexssops target trust-host-key [--project <folder>]

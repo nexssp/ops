@@ -50,8 +50,13 @@ func runSetupWithState(ctx context.Context, project ProjectContext, client Adapt
 	}
 	if project.Manifest.OPS.Adapter == "vps" && checkStatusMap(checks)["vps_target"] != CheckReady {
 		ui.Warn("The private VPS target profile needs to be configured before application settings can be applied.")
-		if err := RunTargetSetup(ctx, project, "", ui); err != nil {
+		targetSetupCancelled := false
+		if err := RunTargetSetupWithOptions(ctx, project, "", TargetSetupOptions{targetSetupCancelled: &targetSetupCancelled}, ui); err != nil {
 			return err
+		}
+		if targetSetupCancelled {
+			ui.Info("Application setup was not started. The target profile remains incomplete, and no application settings were changed.")
+			return nil
 		}
 		checks, err = fetchReadiness(ctx, project, client)
 		if err != nil {

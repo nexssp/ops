@@ -67,9 +67,21 @@ func inspectSSHIdentityFile(identityFile string) sshIdentityFileState {
 }
 
 type safeSSHCommandError struct {
-	message string
-	cause   error
+	message                 string
+	kind                    sshFailureKind
+	remoteDiagnosticSummary string
+	cause                   error
 }
+
+type sshFailureKind uint8
+
+const (
+	sshFailureOther sshFailureKind = iota
+	sshFailureUnknownHostKey
+	sshFailureChangedHostKey
+	sshFailureHostKeyVerification
+	sshFailureRemoteCommand
+)
 
 func (failure *safeSSHCommandError) Error() string {
 	return failure.message
@@ -84,14 +96,25 @@ func classifySSHCommandFailure(cause error, diagnostic []byte, diagnosticsTrunca
 	if errors.As(cause, &exitError) {
 		status := exitError.ExitCode()
 		if status >= 0 && status != 255 {
+			message := fmt.Sprintf("remote command failed with exit status %d", status)
+			summary := safeSSHDiagnosticSummary(diagnostic)
+			if summary != "" {
+				message += "; remote diagnostic (sanitized): " + summary
+			} else if diagnosticsTruncated {
+				message += "; remote diagnostics were truncated"
+			} else {
+				message += "; no safe remote diagnostic was available"
+			}
 			return &safeSSHCommandError{
-				message: fmt.Sprintf("remote command failed with exit status %d", status),
-				cause:   cause,
+				message:                 message,
+				kind:                    sshFailureRemoteCommand,
+				remoteDiagnosticSummary: summary,
+				cause:                   cause,
 			}
 		}
 		if status == 255 {
-			if message := classifyOpenSSHDiagnostic(strings.ToLower(string(diagnostic)), diagnosticsTruncated, identityFileState); message != "" {
-				return &safeSSHCommandError{message: message, cause: cause}
+			if message, kind := classifyOpenSSHDiagnostic(strings.ToLower(string(diagnostic)), diagnosticsTruncated, identityFileState); message != "" {
+				return &safeSSHCommandError{message: message, kind: kind, cause: cause}
 			}
 			if diagnosticsTruncated {
 				return &safeSSHCommandError{
@@ -112,18 +135,81 @@ func classifySSHCommandFailure(cause error, diagnostic []byte, diagnosticsTrunca
 	}
 }
 
-func classifyOpenSSHDiagnostic(text string, diagnosticsTruncated bool, identityFileState sshIdentityFileState) string {
+func classifyOpenSSHDiagnostic(text string, diagnosticsTruncated bool, identityFileState sshIdentityFileState) (string, sshFailureKind) {
 	switch {
 	case strings.Contains(text, "remote host identification has changed") || strings.Contains(text, "host key has changed"):
-		return "SSH host key differs from the configured known_hosts entry; independently verify the server fingerprint before changing trust"
+		return "SSH host key differs from the configured known_hosts entry; independently verify the server fingerprint before changing trust", sshFailureChangedHostKey
 	case strings.Contains(text, "no ") && strings.Contains(text, " host key is known") && strings.Contains(text, "strict checking"):
-		return "SSH host key is missing from configured known_hosts; independently verify the server fingerprint before changing trust"
+		return "SSH host key is missing from configured known_hosts; independently verify the server fingerprint before changing trust", sshFailureUnknownHostKey
 	case strings.Contains(text, "host key verification failed") || strings.Contains(text, "host key mismatch"):
-		return "SSH host-key verification failed; the configured known_hosts entry may be missing or changed. Independently verify the server fingerprint before changing trust"
+		return "SSH host-key verification failed; the configured known_hosts entry may be missing or changed. Independently verify the server fingerprint before changing trust", sshFailureHostKeyVerification
 	case strings.Contains(text, "permission denied (") || strings.Contains(text, "no more authentication methods to try") || strings.Contains(text, "too many authentication failures"):
-		return classifySSHAuthenticationFailure(text, diagnosticsTruncated, identityFileState)
+		return classifySSHAuthenticationFailure(text, diagnosticsTruncated, identityFileState), sshFailureOther
 	case strings.Contains(text, "could not resolve hostname") || strings.Contains(text, "ssh: connect to host ") || strings.Contains(text, "kex_exchange_identification:") || strings.Contains(text, "ssh_exchange_identification:") || strings.Contains(text, "connection timed out during banner exchange") || strings.Contains(text, "connection closed by") || strings.Contains(text, "client_loop: send disconnect:"):
-		return "SSH network or transport connection failed; check DNS, reachability, and port access"
+		return "SSH network or transport connection failed; check DNS, reachability, and port access", sshFailureOther
+	default:
+		return "", sshFailureOther
+	}
+}
+
+func sshFailureKindOf(err error) sshFailureKind {
+	var failure *safeSSHCommandError
+	if errors.As(err, &failure) {
+		return failure.kind
+	}
+	return sshFailureOther
+}
+
+func sshRemoteCommandNextStep(err error) string {
+	var failure *safeSSHCommandError
+	if !errors.As(err, &failure) || failure.kind != sshFailureRemoteCommand {
+		return ""
+	}
+	switch failure.remoteDiagnosticSummary {
+	case "permission denied":
+		return "Check the remote account's access to its home directory and configured paths."
+	case "no such file or directory":
+		return "Check the remote home directory and configured paths."
+	case "command not found":
+		return "Check that the remote shell provides the required inspection utilities, then retry."
+	case "not a directory":
+		return "Check the configured remote paths."
+	case "operation not permitted":
+		return "Check the remote account's permissions on the affected path."
+	case "read-only file system":
+		return "Check the remote filesystem before creating any missing folders."
+	case "no space left on device":
+		return "Free space on the remote filesystem, then retry."
+	case "disk quota exceeded":
+		return "Check the remote account's disk quota, then retry."
+	default:
+		return "Check that the remote account allows non-interactive shell commands, then retry."
+	}
+}
+
+func safeSSHDiagnosticSummary(diagnostic []byte) string {
+	text := strings.ToLower(string(diagnostic))
+	switch {
+	case strings.Contains(text, "permission denied"):
+		return "permission denied"
+	case strings.Contains(text, "no such file or directory"):
+		return "no such file or directory"
+	case strings.Contains(text, "command not found"):
+		return "command not found"
+	case strings.Contains(text, "not a directory"):
+		return "not a directory"
+	case strings.Contains(text, "operation not permitted"):
+		return "operation not permitted"
+	case strings.Contains(text, "read-only file system"):
+		return "read-only file system"
+	case strings.Contains(text, "no space left on device"):
+		return "no space left on device"
+	case strings.Contains(text, "disk quota exceeded"):
+		return "disk quota exceeded"
+	case strings.Contains(text, "connection refused"):
+		return "connection refused"
+	case strings.Contains(text, "timed out"):
+		return "timed out"
 	default:
 		return ""
 	}

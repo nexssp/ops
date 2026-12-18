@@ -1,7 +1,9 @@
 package project
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestPathsOnDifferentVolumes(t *testing.T) {
@@ -26,7 +30,7 @@ func TestPathsOnDifferentVolumes(t *testing.T) {
 func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 	manifest := deploymentTestManifest()
 	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
-	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	manifest.OPS.Deployment.Health.BaseURL = "https://service.example.test"
 	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static"}
 	manifest.OPS.Deployment.Environment = nil
 	manifest.OPS.Deployment.RedisACL = nil
@@ -38,10 +42,10 @@ func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 	ui := &fakeSetupUI{
 		interactive: true,
 		selects:     []int{1},
-		prompts:     []string{"vps.example.test", "nexss-boost", "", "", "", ""},
+		prompts:     []string{"vps.example.test", "deploy", "", "", "", ""},
 	}
 
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
 	profiles, err := LoadTargetProfiles(profilesPath)
@@ -49,7 +53,7 @@ func TestRunTargetSetupUsesManifestRootTemplateAsDefault(t *testing.T) {
 		t.Fatalf("LoadTargetProfiles() error = %v", err)
 	}
 	got := profiles.Profiles["production"].Projects[project.Manifest.Project.Name].Root
-	if want := "/home/nexss-boost/apps/project-example"; got != want {
+	if want := "/home/deploy/apps/project-example"; got != want {
 		t.Fatalf("saved release root = %q, want %q", got, want)
 	}
 }
@@ -61,7 +65,7 @@ func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
 	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
 	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static", PublicDirectory: "public"}
 	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}}
-	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	manifest.OPS.Deployment.Health.BaseURL = "https://service.example.test"
 	manifest.OPS.Deployment.RedisACL = nil
 	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
 	manifest.OPS.Deployment.Hooks.Backup = nil
@@ -71,10 +75,10 @@ func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
 	ui := &fakeSetupUI{
 		interactive: true,
 		selects:     []int{1},
-		prompts:     []string{"vps.example.test", "deploy", "", "", "", "", ""},
+		prompts:     []string{"vps.example.test", "deploy", "", "", "", "", "", ""},
 	}
 
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
 	profiles, err := LoadTargetProfiles(profilesPath)
@@ -86,7 +90,7 @@ func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
 		"release root":     {binding.Root, "/home/deploy/apps/project-example"},
 		"public root":      {binding.PublicRoot, "/home/deploy/htdocs/project-example/public"},
 		"environment file": {binding.EnvironmentFile, "/home/deploy/apps/project-example/shared/.env"},
-		"health URL":       {binding.HealthBaseURL, "https://boost.example.test"},
+		"health URL":       {binding.HealthBaseURL, "https://service.example.test"},
 	} {
 		if values[0] != values[1] {
 			t.Errorf("%s = %q, want %q", label, values[0], values[1])
@@ -95,9 +99,9 @@ func TestRunTargetSetupUsesManifestTargetPathAndHealthDefaults(t *testing.T) {
 	if binding.EnvironmentFileMode != "0600" {
 		t.Fatalf("environment file mode = %q, want default 0600", binding.EnvironmentFileMode)
 	}
-	checklist := strings.Join(ui.messages, "\n")
-	if !strings.Contains(checklist, "[DEFAULT] Remote release root") || !strings.Contains(checklist, "suggested: /home/deploy/apps/project-example") {
-		t.Fatalf("checklist did not show the derived release-root default: %s", checklist)
+	summary := strings.Join(ui.messages, "\n")
+	if !strings.Contains(summary, "host vps.example.test, user deploy, port 22") || !strings.Contains(summary, "display only") || !strings.Contains(summary, "/home/deploy/apps/project-example") {
+		t.Fatalf("summary did not show the resolved SSH destination and release root: %s", summary)
 	}
 }
 
@@ -110,7 +114,7 @@ func TestRunTargetSetupEditsSelectedProfileAndDefaultsPostgresBackupRoot(t *test
 	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
 	profileName := project.Manifest.OPS.Deployment.Profile
 	ssh := VPSSSHConfig{
-		Host: "vps1.nexss", User: "nexss-boost", Port: 22,
+		Host: "vps1.nexss", User: "deploy", Port: 22,
 		HostAlias: "vps1.nexss", ConfigSHA256: strings.Repeat("a", 64),
 	}
 	config := TargetProfilesFile{
@@ -119,15 +123,15 @@ func TestRunTargetSetupEditsSelectedProfileAndDefaultsPostgresBackupRoot(t *test
 		Profiles: map[string]VPSProfile{
 			profileName: {
 				SSH:      ssh,
-				Projects: map[string]VPSProjectTarget{project.Manifest.Project.Name: {Root: "/home/nexss-boost/apps/project-example", HealthBaseURL: "https://project-example.example.test"}},
+				Projects: map[string]VPSProjectTarget{project.Manifest.Project.Name: {Root: "/home/deploy/apps/project-example", HealthBaseURL: "https://project-example.example.test"}},
 			},
 		},
 	}
 	if err := SaveTargetProfiles(profilesPath, config); err != nil {
 		t.Fatalf("SaveTargetProfiles() error = %v", err)
 	}
-	ui := &fakeSetupUI{interactive: true, selects: []int{1}, prompts: []string{"/srv/custom/project-example", "", "", "", "", "", ""}}
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+	ui := &fakeSetupUI{interactive: true, selects: []int{1, 1, 1}, prompts: []string{"/srv/custom/project-example", "", "", "", "", "", ""}}
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)
@@ -139,19 +143,19 @@ func TestRunTargetSetupEditsSelectedProfileAndDefaultsPostgresBackupRoot(t *test
 		t.Fatalf("saved SSH target changed without --edit-ssh: %+v", updatedProfile.SSH)
 	}
 	binding := updatedProfile.Projects[project.Manifest.Project.Name]
-	if got, want := binding.BackupRoot, "/srv/custom/project-example/backups/postgres"; got != want {
+	if got, want := binding.BackupRoot, "/home/deploy/backups/postgres"; got != want {
 		t.Fatalf("backup root = %q, want %q", got, want)
 	}
 	if updated.ActiveProfiles[project.Manifest.Project.Name] != profileName {
 		t.Fatalf("active profile = %q, want %q", updated.ActiveProfiles[project.Manifest.Project.Name], profileName)
 	}
 	menus := strings.Join(ui.menus, "\n")
-	if strings.Contains(menus, "Choose a private target profile") || strings.Contains(menus, "Choose an SSH profile") {
-		t.Fatalf("ordinary target edit unexpectedly asked to reselect a profile or SSH target: %s", menus)
+	if !strings.Contains(menus, "Choose a private target profile") || !strings.Contains(menus, "Keep current SSH target: SSH alias vps1.nexss") || !strings.Contains(menus, "display only") {
+		t.Fatalf("target setup did not offer profile selection and current SSH confirmation: %s", menus)
 	}
 	for _, setting := range ui.promptSettings {
 		if strings.HasPrefix(setting.Label, "SSH ") {
-			t.Fatalf("ordinary target edit prompted for saved SSH setting %q", setting.Label)
+			t.Fatalf("keeping the current SSH target unexpectedly prompted for %q", setting.Label)
 		}
 	}
 }
@@ -163,7 +167,7 @@ func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T)
 	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
 	manifest.OPS.Deployment.Runtime = RuntimeSpec{Kind: "static", PublicDirectory: "public"}
 	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "APP_ENV", Setting: "APP_ENV"}}
-	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	manifest.OPS.Deployment.Health.BaseURL = "https://service.example.test"
 	manifest.OPS.Deployment.RedisACL = nil
 	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
 	manifest.OPS.Deployment.Hooks.Backup = nil
@@ -178,7 +182,7 @@ func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T)
 			profileName: {
 				SSH: VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
 				Projects: map[string]VPSProjectTarget{
-					project.Manifest.Project.Name: {Root: "/home/deploy/apps/project-example", HealthBaseURL: "https://boost.example.test"},
+					project.Manifest.Project.Name: {Root: "/home/deploy/apps/project-example", HealthBaseURL: "https://service.example.test"},
 				},
 			},
 		},
@@ -187,8 +191,8 @@ func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T)
 		t.Fatalf("SaveTargetProfiles() error = %v", err)
 	}
 	prompts := make([]string, 10)
-	ui := &fakeSetupUI{interactive: true, selects: []int{1, 1}, prompts: prompts}
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+	ui := &fakeSetupUI{interactive: true, selects: []int{1, 1, 1}, prompts: prompts}
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
 		t.Fatalf("RunTargetSetup() error = %v", err)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)
@@ -213,7 +217,7 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 		serviceName string
 		wantService string
 	}{
-		{name: "project default", wantService: "project-example.service"},
+		{name: "default service", wantService: "project-example.service"},
 		{name: "manifest service name", serviceName: "worker.service", wantService: "worker.service"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -231,15 +235,15 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 				Profiles: map[string]VPSProfile{
 					"production": {
 						SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
-						Projects: map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+						Projects: map[string]VPSProjectTarget{project.Manifest.Project.Name: {Root: "/srv/shared-target", HealthBaseURL: "https://project-example.example.test"}},
 					},
 				},
 			}
 			if err := SaveTargetProfiles(profilesPath, config); err != nil {
 				t.Fatalf("SaveTargetProfiles() error = %v", err)
 			}
-			ui := &fakeSetupUI{interactive: true, selects: []int{1, 1}, prompts: []string{"", "", "", "", ""}}
-			if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
+			ui := &fakeSetupUI{interactive: true, selects: []int{1, 1, 1}, prompts: []string{"", "", "", "", ""}}
+			if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
 				t.Fatalf("RunTargetSetup() error = %v", err)
 			}
 			updated, err := LoadTargetProfiles(profilesPath)
@@ -248,13 +252,13 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 			}
 			profile := updated.Profiles["production"]
 			if profile.SSH.Host != "vps.example.test" || profile.SSH.User != "deploy" {
-				t.Fatalf("shared SSH profile changed: %+v", profile.SSH)
+				t.Fatalf("SSH target changed without an edit: %+v", profile.SSH)
 			}
 			if got := profile.Projects[project.Manifest.Project.Name].Service; got != test.wantService {
 				t.Fatalf("saved service = %q, want %q", got, test.wantService)
 			}
-			if got := profile.Projects[project.Manifest.Project.Name].Root; got != "/home/deploy/apps/project-example" {
-				t.Fatalf("saved project root = %q, want the derived project binding", got)
+			if got := profile.Projects[project.Manifest.Project.Name].Root; got != "/srv/shared-target" {
+				t.Fatalf("saved release root = %q, want the configured default", got)
 			}
 			if updated.ActiveProfiles[project.Manifest.Project.Name] != "production" {
 				t.Fatalf("active profile = %q, want production", updated.ActiveProfiles[project.Manifest.Project.Name])
@@ -263,8 +267,9 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 	}
 }
 
-func TestRunTargetSetupPromptsForNewProjectBindingOnSharedProfile(t *testing.T) {
+func TestRunTargetSetupEditsSelectedProfileWithGenericChoices(t *testing.T) {
 	manifest := deploymentTestManifest()
+	manifest.Project.Name = "sample-app"
 	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
 	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/{project}/public"
 	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
@@ -274,56 +279,64 @@ func TestRunTargetSetupPromptsForNewProjectBindingOnSharedProfile(t *testing.T) 
 	manifest.OPS.Deployment.RedisACL = nil
 	manifest.OPS.Deployment.Observability = OpenObserveSpec{Provider: "openobserve", AuthSecretSetting: "OTEL_AUTH", BestEffort: true}
 	manifest.OPS.Deployment.Hooks.Backup = nil
-	manifest.OPS.Deployment.Health.BaseURL = "https://project-example.example.test"
+	manifest.OPS.Deployment.Health.BaseURL = "https://service.example.test"
 	manifest.OPS.Setup.Settings = []Setting{
 		{ID: "APP_ENV", Label: "App environment", Type: SettingString},
 		{ID: "OTEL_AUTH", Label: "OpenObserve auth header", Type: SettingString, Secret: true},
 	}
-	project := testProjectContext(t, manifest)
+	target := testProjectContext(t, manifest)
 	profile := VPSProfile{
-		SSH:         VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
-		Projects:    map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+		SSH: VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+		Projects: map[string]VPSProjectTarget{
+			manifest.Project.Name: {
+				Root: "/srv/apps/old-app", PublicRoot: "/srv/www/old-app",
+				Service: "old-app.service", EnvironmentFile: "/etc/old-app.env",
+				EnvironmentFileMode: "0600", HealthBaseURL: "https://old.example.test",
+			},
+		},
 		OpenObserve: &OpenObserveTarget{Endpoint: "https://observe.example.test/api/default", AuthSecretRef: "OTEL_AUTH"},
 	}
-	profilesPath, profileName := saveTargetSetupSharedProfile(t, project, profile)
+	profilesPath, profileName := saveTargetSetupProfile(t, target, profile)
+	inspector := &fakeTargetRemoteInspector{}
 	ui := &fakeSetupUI{
 		interactive: true,
-		selects:     []int{1, 1},
-		prompts:     []string{"/srv/apps/project-example", "/srv/www/project-example", "worker.service", "/etc/project-example.env", "0640", "www-data", "https://project-example.example.test"},
+		selects:     []int{1, 1, 1},
+		prompts:     []string{"/srv/apps/sample-app", "/srv/www/sample-app", "worker.service", "/etc/sample-app.env", "0640", "www-data", "https://service.example.test", ""},
 	}
 
-	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{ChooseProfile: true}, ui); err != nil {
-		t.Fatalf("RunTargetSetup() error = %v", err)
+	if err := RunTargetSetupWithOptions(context.Background(), target, profilesPath, TargetSetupOptions{ChooseProfile: true, remoteInspector: inspector}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)
 	if err != nil {
 		t.Fatalf("LoadTargetProfiles() error = %v", err)
 	}
-	gotProfile := updated.Profiles[profileName]
-	binding := gotProfile.Projects[project.Manifest.Project.Name]
+	updatedProfile := updated.Profiles[profileName]
+	binding := updatedProfile.Projects[manifest.Project.Name]
 	for label, values := range map[string][2]string{
-		"release root":      {binding.Root, "/srv/apps/project-example"},
-		"public root":       {binding.PublicRoot, "/srv/www/project-example"},
+		"release root":      {binding.Root, "/srv/apps/sample-app"},
+		"public root":       {binding.PublicRoot, "/srv/www/sample-app"},
 		"systemd service":   {binding.Service, "worker.service"},
-		"environment file":  {binding.EnvironmentFile, "/etc/project-example.env"},
+		"environment file":  {binding.EnvironmentFile, "/etc/sample-app.env"},
 		"environment mode":  {binding.EnvironmentFileMode, "0640"},
 		"environment group": {binding.EnvironmentFileGroup, "www-data"},
-		"health URL":        {binding.HealthBaseURL, "https://project-example.example.test"},
+		"health URL":        {binding.HealthBaseURL, "https://service.example.test"},
 	} {
 		if values[0] != values[1] {
 			t.Errorf("%s = %q, want %q", label, values[0], values[1])
 		}
 	}
-	if gotProfile.SSH.Host != "vps.example.test" || gotProfile.Projects["shared-project"].Root != "/srv/shared-project" {
-		t.Fatalf("adding a project binding changed shared profile data: %+v", gotProfile)
+	if updatedProfile.OpenObserve == nil || *updatedProfile.OpenObserve != *profile.OpenObserve {
+		t.Fatalf("target-level OpenObserve settings changed: %+v", updatedProfile.OpenObserve)
 	}
-	if gotProfile.OpenObserve == nil || *gotProfile.OpenObserve != *profile.OpenObserve {
-		t.Fatalf("adding a project binding changed shared OpenObserve settings: %+v", gotProfile.OpenObserve)
+	chooserMenus := strings.Join(ui.menus, "\n")
+	if !strings.Contains(chooserMenus, "production — host vps.example.test, user deploy, port 22") {
+		t.Fatalf("profile chooser omitted the generic resolved target label: %s", chooserMenus)
 	}
-	if !strings.Contains(strings.Join(ui.menus, "\n"), "project binding not configured") {
-		t.Fatalf("profile chooser did not identify the missing project binding: %s", strings.Join(ui.menus, "\n"))
+	if strings.Contains(chooserMenus, manifest.Project.Name) {
+		t.Fatalf("profile chooser included application-specific detail: %s", chooserMenus)
 	}
-	wantPromptLabels := []string{"Remote release root", "External public root", "Systemd service", "Environment file", "Environment file mode", "Environment file group", "Health-check base URL"}
+	wantPromptLabels := []string{"Remote release root", "External public root", "Systemd service", "Environment file", "Environment file mode", "Environment file group", "Health-check base URL", "OpenObserve OTLP endpoint"}
 	if len(ui.promptSettings) != len(wantPromptLabels) {
 		t.Fatalf("target prompt count = %d, want %d (%+v)", len(ui.promptSettings), len(wantPromptLabels), ui.promptSettings)
 	}
@@ -334,28 +347,28 @@ func TestRunTargetSetupPromptsForNewProjectBindingOnSharedProfile(t *testing.T) 
 	}
 }
 
-func TestRunTargetSetupReturnToEditingReopensProjectBindingEditor(t *testing.T) {
-	project := testProjectContext(t, minimalTargetSetupManifest())
+func TestRunTargetSetupReturnToEditingReopensPathEditor(t *testing.T) {
+	target := testProjectContext(t, minimalTargetSetupManifest())
 	profile := VPSProfile{
 		SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
-		Projects: map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+		Projects: map[string]VPSProjectTarget{target.Manifest.Project.Name: {Root: "/srv/old-target", HealthBaseURL: "https://project-example.example.test"}},
 	}
-	profilesPath, profileName := saveTargetSetupSharedProfile(t, project, profile)
+	profilesPath, profileName := saveTargetSetupProfile(t, target, profile)
 	ui := &fakeSetupUI{
 		interactive: true,
-		selects:     []int{1, 2, 1},
+		selects:     []int{1, 1, 2, 1, 1},
 		prompts:     []string{"/srv/apps/project-example", "", "", "", "", "", "", ""},
 	}
 
-	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{ChooseProfile: true}, ui); err != nil {
-		t.Fatalf("RunTargetSetup() error = %v", err)
+	if err := RunTargetSetupWithOptions(context.Background(), target, profilesPath, TargetSetupOptions{ChooseProfile: true, remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)
 	if err != nil {
 		t.Fatalf("LoadTargetProfiles() error = %v", err)
 	}
-	if got := updated.Profiles[profileName].Projects[project.Manifest.Project.Name].Root; got != "/srv/apps/project-example" {
-		t.Fatalf("saved project root = %q, want edited root", got)
+	if got := updated.Profiles[profileName].Projects[target.Manifest.Project.Name].Root; got != "/srv/apps/project-example" {
+		t.Fatalf("saved release root = %q, want edited root", got)
 	}
 	rootPrompts := 0
 	for _, setting := range ui.promptSettings {
@@ -371,21 +384,21 @@ func TestRunTargetSetupReturnToEditingReopensProjectBindingEditor(t *testing.T) 
 	}
 }
 
-func TestRunTargetSetupBackFromSaveDoesNotWriteNewBinding(t *testing.T) {
-	project := testProjectContext(t, minimalTargetSetupManifest())
+func TestRunTargetSetupBackFromSaveDoesNotWriteProfileChanges(t *testing.T) {
+	target := testProjectContext(t, minimalTargetSetupManifest())
 	profile := VPSProfile{
 		SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
-		Projects: map[string]VPSProjectTarget{"shared-project": {Root: "/srv/shared-project"}},
+		Projects: map[string]VPSProjectTarget{target.Manifest.Project.Name: {Root: "/srv/old-target", HealthBaseURL: "https://project-example.example.test"}},
 	}
-	profilesPath, profileName := saveTargetSetupSharedProfile(t, project, profile)
+	profilesPath, profileName := saveTargetSetupProfile(t, target, profile)
 	before, err := os.ReadFile(profilesPath)
 	if err != nil {
 		t.Fatalf("ReadFile(before) error = %v", err)
 	}
-	ui := &fakeSetupUI{interactive: true, selects: []int{0}, prompts: []string{"", "", "", ""}}
+	ui := &fakeSetupUI{interactive: true, selects: []int{1, 1, 0}, prompts: []string{"", "", "", ""}}
 
-	if err := RunTargetSetup(context.Background(), project, profilesPath, ui); err != nil {
-		t.Fatalf("RunTargetSetup() error = %v", err)
+	if err := RunTargetSetupWithOptions(context.Background(), target, profilesPath, TargetSetupOptions{remoteInspector: &fakeTargetRemoteInspector{}}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
 	}
 	after, err := os.ReadFile(profilesPath)
 	if err != nil {
@@ -398,8 +411,8 @@ func TestRunTargetSetupBackFromSaveDoesNotWriteNewBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadTargetProfiles() error = %v", err)
 	}
-	if _, exists := loaded.Profiles[profileName].Projects[project.Manifest.Project.Name]; exists {
-		t.Fatalf("backing out of save confirmation persisted the new project binding")
+	if got := loaded.Profiles[profileName].Projects[target.Manifest.Project.Name].Root; got != "/srv/old-target" {
+		t.Fatalf("backing out changed the saved release root to %q", got)
 	}
 }
 
@@ -417,7 +430,7 @@ func minimalTargetSetupManifest() Manifest {
 	return manifest
 }
 
-func saveTargetSetupSharedProfile(t *testing.T, project ProjectContext, profile VPSProfile) (string, string) {
+func saveTargetSetupProfile(t *testing.T, project ProjectContext, profile VPSProfile) (string, string) {
 	t.Helper()
 	profileName := project.Manifest.OPS.Deployment.Profile
 	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
@@ -508,7 +521,7 @@ func TestDefaultRemotePostgresBackupRootRequiresNormalizedAbsoluteRoot(t *testin
 		root string
 		want string
 	}{
-		{root: "/srv/apps/project-example", want: "/srv/apps/project-example/backups/postgres"},
+		{root: "/home/deploy/apps/sample-app", want: "/home/deploy/backups/postgres"},
 		{root: "relative/project"},
 		{root: "/srv/apps/../project-example"},
 		{root: "/srv/apps/project-example\n"},
@@ -564,9 +577,9 @@ func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *t
 	ui := &fakeSetupUI{}
 	showTargetSetupChecklist(ui, fields)
 	messages := strings.Join(ui.messages, "\n")
-	for _, privateValue := range []string{"ssh.example", "deploy", "/home/user/.ssh/id_ed25519", "/srv/demo", "/etc/demo.env", "www-data"} {
-		if strings.Contains(messages, privateValue) {
-			t.Errorf("checklist exposed configured value %q", privateValue)
+	for _, visibleValue := range []string{"ssh.example", "deploy", "/srv/demo", "/etc/demo.env", "www-data"} {
+		if !strings.Contains(messages, visibleValue) {
+			t.Errorf("checklist hid configured value %q from operator review: %s", visibleValue, messages)
 		}
 	}
 	if !strings.Contains(messages, "[REQUIRED MISSING] SSH host") && !strings.Contains(messages, "[SET] SSH host") {
@@ -575,8 +588,8 @@ func TestTargetSetupChecklistCoversDeclaredTargetFieldsWithoutShowingValues(t *t
 	if !strings.Contains(messages, "example: https://your-site.example") {
 		t.Fatalf("checklist omitted the health URL example: %s", messages)
 	}
-	if !strings.Contains(messages, "[DEFAULT] Remote backup root") || strings.Contains(messages, "/srv/demo/backups/postgres") {
-		t.Fatalf("checklist did not show a private, redacted backup-root default: %s", messages)
+	if !strings.Contains(messages, "[DEFAULT] Remote backup root") || !strings.Contains(messages, "/home/deploy/backups/postgres") {
+		t.Fatalf("checklist did not show the safe user-aware backup-root suggestion: %s", messages)
 	}
 }
 
@@ -606,5 +619,406 @@ func TestTerminalUIFieldStatusUsesDistinctColors(t *testing.T) {
 		if !strings.Contains(string(contents), expected) {
 			t.Errorf("colored status output missing %q: %q", expected, contents)
 		}
+	}
+}
+
+func TestTerminalUISelectColorsProfileReadinessStatuses(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "selector-output-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	ui := &TerminalUI{
+		reader:      bufio.NewReader(strings.NewReader("1\n")),
+		output:      output,
+		interactive: true,
+		color:       true,
+	}
+	choice, err := ui.Select("Choose a target profile", []string{
+		"[READY] production — host vps.example.test, user deploy, port 22",
+		"[REQUIRED MISSING] staging — Remote release root. Select to configure.",
+		"[INVALID] backup root is unsafe. Select to repair.",
+		"[DEFAULT] SSH port 22 (editable)",
+	})
+	if err != nil || choice != 1 {
+		t.Fatalf("Select() = %d, error %v; want first profile", choice, err)
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := io.ReadAll(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"\x1b[32m  1) [READY] production",
+		"\x1b[91m  2) [REQUIRED MISSING] staging",
+		"\x1b[91m  3) [INVALID] backup root",
+		"\x1b[33m  4) [DEFAULT] SSH port 22",
+	} {
+		if !strings.Contains(string(contents), expected) {
+			t.Errorf("colored selector output missing %q: %q", expected, contents)
+		}
+	}
+}
+
+func postgresTargetSetupManifest() Manifest {
+	manifest := deploymentTestManifest()
+	manifest.Project = ProjectMetadata{Name: "sample-app"}
+	manifest.OPS.Deployment.Profile = "production"
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/sample-app"
+	manifest.OPS.Deployment.PublicRootTemplate = ""
+	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/sample-app/shared/sample-app.env"
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{
+		Kind:                "systemd",
+		ServiceName:         "sample-app.service",
+		SystemdScope:        "user",
+		EnvironmentFileLink: ".env",
+	}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "DATABASE_URL", Setting: "DATABASE_URL"}}
+	manifest.OPS.Deployment.PostgresBackup = &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL", ServerMajor: 18}
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Deployment.Health = HealthCheckSpec{
+		Kind:           "readiness",
+		Path:           "/readyz",
+		BaseURL:        "http://127.0.0.1:9090",
+		RunFrom:        "target",
+		TimeoutSeconds: 10,
+	}
+	manifest.OPS.Setup.Settings = []Setting{
+		{ID: "DATABASE_URL", Label: "Database URL", Type: SettingString, Required: true, Secret: true},
+	}
+	return manifest
+}
+
+func publicBackupTargetSetupManifest() Manifest {
+	manifest := deploymentTestManifest()
+	manifest.Project = ProjectMetadata{Name: "sample-app"}
+	manifest.OPS.Deployment.Profile = "production"
+	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
+	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/public"
+	manifest.OPS.Deployment.EnvironmentFileTemplate = ""
+	manifest.OPS.Deployment.Runtime = RuntimeSpec{
+		Kind:            "static",
+		PublicDirectory: "public",
+	}
+	manifest.OPS.Deployment.Environment = []EnvironmentBinding{{Name: "DATABASE_URL", Setting: "DATABASE_URL"}}
+	manifest.OPS.Deployment.PostgresBackup = &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL"}
+	manifest.OPS.Deployment.RedisACL = nil
+	manifest.OPS.Deployment.Observability = OpenObserveSpec{}
+	manifest.OPS.Deployment.Hooks.Backup = nil
+	manifest.OPS.Deployment.Health = HealthCheckSpec{
+		Kind:           "readiness",
+		Path:           "/",
+		BaseURL:        "https://service.example.test",
+		TimeoutSeconds: 10,
+	}
+	manifest.OPS.Setup.Settings = []Setting{
+		{ID: "DATABASE_URL", Label: "Database URL", Type: SettingString, Required: true, Secret: true},
+	}
+	return manifest
+}
+
+func TestRunTargetSetupCreatesProfileRejectsPublicBackupAndApprovesFolders(t *testing.T) {
+	target := testProjectContext(t, postgresTargetSetupManifest())
+	targetKey := target.Manifest.Project.Name
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	existing := TargetProfilesFile{
+		Version:        TargetProfilesVersion,
+		ActiveProfiles: map[string]string{targetKey: "production"},
+		Profiles: map[string]VPSProfile{
+			"production": {
+				SSH: VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+				Projects: map[string]VPSProjectTarget{
+					targetKey: {Root: "/home/deploy/apps/sample-app", BackupRoot: "/home/deploy/backups/postgres", EnvironmentFile: "/home/deploy/apps/sample-app/shared/sample-app.env", EnvironmentFileMode: "0600", Service: "sample-app.service", HealthBaseURL: "http://127.0.0.1:9090"},
+				},
+			},
+		},
+	}
+	if err := SaveTargetProfiles(profilesPath, existing); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+
+	inspector := &fakeTargetRemoteInspector{
+		accountSnapshot: targetRemoteAccountSnapshot{Reachable: true, RemoteUser: "deploy", HomeDir: "/home/deploy", HomeFolders: []string{"htdocs"}},
+		checkReport: targetRemoteCheckReport{
+			Reachable: true, RemoteUser: "deploy", HomeDir: "/home/deploy", ServiceChecked: true, ServiceFound: true, ServiceName: "sample-app.service",
+			PathChecks: []remotePathCheck{
+				{Label: "Remote release root", Path: "/home/deploy/apps/sample-app", Kind: remotePathMissing, Writable: true, Creatable: true, CreateMode: "0750"},
+				{Label: "Remote backup root", Path: "/home/deploy/backups/postgres", Kind: remotePathMissing, Writable: true, Creatable: true, CreateMode: "0700"},
+				{Label: "Environment file folder", Path: "/home/deploy/apps/sample-app/shared", Kind: remotePathMissing, Writable: true, Creatable: true, CreateMode: "0700"},
+				{Label: "Environment file", Path: "/home/deploy/apps/sample-app/shared/sample-app.env", Kind: remotePathMissing, ExpectFile: true},
+			},
+		},
+	}
+	ui := &fakeSetupUI{
+		interactive: true,
+		selects:     []int{2, 2},
+		prompts: []string{
+			"staging", "vps.example.test", "deploy", "2222", "",
+			"/home/deploy/htdocs/site.example.test", "", "", "", "", "", "",
+		},
+	}
+	if err := RunTargetSetupWithOptions(context.Background(), target, profilesPath, TargetSetupOptions{remoteInspector: inspector}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
+	}
+
+	loaded, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	if loaded.ActiveProfiles[targetKey] != "staging" {
+		t.Fatalf("active profile = %q, want staging", loaded.ActiveProfiles[targetKey])
+	}
+	profile := loaded.Profiles["staging"]
+	if profile.SSH.User != "deploy" || profile.SSH.Host != "vps.example.test" || profile.SSH.Port != 2222 {
+		t.Fatalf("saved SSH config = %+v", profile.SSH)
+	}
+	binding := profile.Projects[targetKey]
+	if binding.Root != "/home/deploy/apps/sample-app" {
+		t.Fatalf("saved release root = %q", binding.Root)
+	}
+	if binding.BackupRoot != "/home/deploy/backups/postgres" {
+		t.Fatalf("saved backup root = %q, want generic per-user backup path", binding.BackupRoot)
+	}
+	menus := strings.Join(ui.menus, "\n")
+	if strings.Contains(menus, target.Manifest.Project.Name) {
+		t.Fatalf("profile chooser included app-specific information: %s", menus)
+	}
+	messages := strings.Join(ui.messages, "\n")
+	for _, want := range []string{
+		"host vps.example.test, user deploy, port 2222", "public web directory", "same VPS, uses DATABASE_URL; no second database",
+		"[OK] SSH connection (remote user deploy)", "[MISSING] Remote backup root: /home/deploy/backups/postgres",
+		"Created remote folder /home/deploy/backups/postgres",
+	} {
+		if !strings.Contains(messages, want) {
+			t.Errorf("wizard messages missing %q:\n%s", want, messages)
+		}
+	}
+	if len(inspector.createdDirs) != 1 || len(inspector.createdDirs[0]) != 3 {
+		t.Fatalf("expected one explicitly approved directory creation with 3 folders, got %+v", inspector.createdDirs)
+	}
+	for _, created := range inspector.createdDirs[0] {
+		if strings.Contains(created.Path, "htdocs") {
+			t.Fatalf("directory creation included a public web path: %+v", created)
+		}
+	}
+}
+
+func TestRunTargetSetupReconcilesDifferentUserAndUnsafePublicBackup(t *testing.T) {
+	target := testProjectContext(t, postgresTargetSetupManifest())
+	ui := &fakeSetupUI{interactive: true}
+	suggestions, err := deriveTargetPathSuggestions(target, "deploy", "/home/deploy", filepath.Join(t.TempDir(), "targets.yml"))
+	if err != nil {
+		t.Fatalf("deriveTargetPathSuggestions() error = %v", err)
+	}
+	stale := VPSProjectTarget{
+		Root:            "/home/other-user/apps/sample-app",
+		BackupRoot:      "/home/deploy/htdocs/site.example.test",
+		EnvironmentFile: "/home/other-user/apps/sample-app/shared/sample-app.env",
+		PublicRoot:      "/home/deploy/htdocs/site.example.test",
+	}
+	reconciled := reconcileTargetBindingForSSHUser(ui, target, "deploy", "/home/deploy", stale, suggestions)
+	if reconciled.Root != "/home/deploy/apps/sample-app" {
+		t.Fatalf("reconciled root = %q", reconciled.Root)
+	}
+	if reconciled.BackupRoot != "/home/deploy/backups/postgres" {
+		t.Fatalf("reconciled backup root = %q, want generic per-user backup path", reconciled.BackupRoot)
+	}
+	if reconciled.EnvironmentFile != "/home/deploy/apps/sample-app/shared/sample-app.env" {
+		t.Fatalf("reconciled environment file = %q", reconciled.EnvironmentFile)
+	}
+	if reconciled.PublicRoot != "" {
+		t.Fatalf("reconciled public root = %q, want empty", reconciled.PublicRoot)
+	}
+	warnings := strings.Join(ui.messages, "\n")
+	if !strings.Contains(warnings, "/home/other-user") || !strings.Contains(warnings, "unsafe") {
+		t.Fatalf("expected clear account mismatch and unsafe-backup warnings, got: %s", warnings)
+	}
+}
+
+func TestRunTargetSetupSavesWithoutCreatingFolders(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	project := testProjectContext(t, publicBackupTargetSetupManifest())
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+
+	inspector := &fakeTargetRemoteInspector{
+		accountSnapshot: targetRemoteAccountSnapshot{
+			Reachable:   true,
+			RemoteUser:  "deploy",
+			HomeDir:     "/home/deploy",
+			HomeFolders: []string{"apps", "htdocs"},
+			AppFolders:  []string{"sample-app"},
+		},
+		checkReport: targetRemoteCheckReport{
+			Reachable:  true,
+			RemoteUser: "deploy",
+			HomeDir:    "/home/deploy",
+			PathChecks: []remotePathCheck{
+				{Label: "Remote release root", Path: "/home/deploy/apps/sample-app", Kind: remotePathExistsDir, Writable: true, Creatable: true, CreateMode: "0750"},
+				{Label: "Remote backup root", Path: "/home/deploy/backups/postgres", Kind: remotePathMissing, Writable: true, Creatable: true, CreateMode: "0700"},
+				{Label: "External public root", Path: "/home/deploy/htdocs/public", Kind: remotePathExistsDir, Writable: true},
+				{Label: "Environment file folder", Path: "/home/deploy/apps/sample-app/shared", Kind: remotePathMissing, Writable: true, Creatable: true, CreateMode: "0700"},
+				{Label: "Environment file", Path: "/home/deploy/apps/sample-app/shared/.env", Kind: remotePathMissing, ExpectFile: true},
+			},
+		},
+	}
+
+	ui := &fakeSetupUI{
+		interactive: true,
+		// 1 = Save target profile (without creating remote folders).
+		selects: []int{1},
+		prompts: []string{
+			"vps.example.test",                     // SSH host
+			"deploy",                               // SSH user
+			"",                                     // SSH port (default 22)
+			"",                                     // Remote release root
+			"",                                     // External public root (/home/deploy/htdocs/public)
+			"/home/deploy/apps/sample-app/current", // Rejected overlapping current backup root
+			"/home/deploy/htdocs/public/backups",   // Rejected public_root/htdocs overlap
+			"",                                     // Accept safe suggestion /home/deploy/backups/postgres
+			"",                                     // Local backup directory
+			"",                                     // Environment file
+			"",                                     // Environment file mode
+			"",                                     // Health-check base URL
+		},
+	}
+
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: inspector}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
+	}
+	if len(inspector.createdDirs) != 0 {
+		t.Fatalf("save-without-creating unexpectedly created remote folders: %+v", inspector.createdDirs)
+	}
+	loaded, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles() error = %v", err)
+	}
+	binding := loaded.Profiles["production"].Projects["sample-app"]
+	if binding.Root != "/home/deploy/apps/sample-app" {
+		t.Fatalf("release root = %q, want /home/deploy/apps/sample-app", binding.Root)
+	}
+	if binding.PublicRoot != "/home/deploy/htdocs/public" {
+		t.Fatalf("public root = %q, want /home/deploy/htdocs/public", binding.PublicRoot)
+	}
+	if binding.BackupRoot != "/home/deploy/backups/postgres" {
+		t.Fatalf("backup root = %q, want /home/deploy/backups/postgres", binding.BackupRoot)
+	}
+}
+
+func TestRunTargetSetupShowsMismatchesAndUnreachableHostKeyGuidance(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	project := testProjectContext(t, minimalTargetSetupManifest())
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+
+	inspector := &fakeTargetRemoteInspector{
+		accountSnapshot: targetRemoteAccountSnapshot{
+			Reachable: false,
+			Err:       &safeSSHCommandError{message: "SSH host key is missing from configured known_hosts", kind: sshFailureUnknownHostKey},
+		},
+		checkReport: targetRemoteCheckReport{
+			Reachable: false,
+			Err:       &safeSSHCommandError{message: "SSH host key is missing from configured known_hosts", kind: sshFailureUnknownHostKey},
+		},
+	}
+
+	ui := &fakeSetupUI{
+		interactive: true,
+		selects:     []int{1},
+		prompts: []string{
+			"vps.example.test",
+			"other-user",
+			"abc",  // Invalid port triggers inline re-prompt
+			"2222", // Valid port
+			"/home/deploy/apps/project-example",
+			"",
+		},
+	}
+
+	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{remoteInspector: inspector}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
+	}
+	messages := strings.Join(ui.messages, "\n")
+	for _, want := range []string{
+		"SSH port must be an integer between 1 and 65535",
+		"host vps.example.test, user other-user, port 2222",
+		"nexssops target trust-host-key",
+		"Save the target profile first",
+		"Read-only SSH account inspection did not complete.",
+		"[MISMATCH] Remote release root (/home/deploy/apps/project-example): path is under /home/deploy, but selected SSH user is other-user",
+	} {
+		if !strings.Contains(messages, want) {
+			t.Errorf("messages missing %q:\n%s", want, messages)
+		}
+	}
+}
+
+func TestRunTargetSetupRepairsUnsafeSavedBackupFolder(t *testing.T) {
+	target := testProjectContext(t, postgresTargetSetupManifest())
+	targetKey := target.Manifest.Project.Name
+	profileName := "production"
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	unsafeRoot := "/home/deploy/htdocs/site.example.test"
+	repairedRoot := "/home/deploy/backups/postgres"
+	config := TargetProfilesFile{
+		Version:        TargetProfilesVersion,
+		ActiveProfiles: map[string]string{targetKey: profileName},
+		Profiles: map[string]VPSProfile{
+			profileName: {
+				SSH: VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+				Projects: map[string]VPSProjectTarget{
+					targetKey: {
+						Root: "/home/deploy/apps/sample-app", BackupRoot: unsafeRoot,
+						EnvironmentFile: "/home/deploy/apps/sample-app/shared/sample-app.env", EnvironmentFileMode: "0600",
+						Service: "sample-app.service", HealthBaseURL: "http://127.0.0.1:9090",
+					},
+				},
+			},
+		},
+	}
+	if err := ValidateTargetProfiles(config); err == nil || !strings.Contains(err.Error(), "backup_root must not be inside a public web directory") {
+		t.Fatalf("ValidateTargetProfiles(unsafe backup root) error = %v", err)
+	}
+	if err := SaveTargetProfiles(profilesPath, config); err == nil || !strings.Contains(err.Error(), "backup_root must not be inside a public web directory") {
+		t.Fatalf("SaveTargetProfiles(unsafe backup root) error = %v, want strict rejection", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profilesPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := yaml.Marshal(config)
+	if err != nil {
+		t.Fatalf("yaml.Marshal() error = %v", err)
+	}
+	if err := os.WriteFile(profilesPath, payload, 0o600); err != nil {
+		t.Fatalf("write unsafe target profile: %v", err)
+	}
+	if _, err := LoadTargetProfiles(profilesPath); err == nil || !strings.Contains(err.Error(), "backup_root must not be inside a public web directory") {
+		t.Fatalf("LoadTargetProfiles(unsafe backup root) error = %v, want strict rejection", err)
+	}
+
+	inspector := &fakeTargetRemoteInspector{
+		accountSnapshot: targetRemoteAccountSnapshot{Reachable: true, RemoteUser: "deploy", HomeDir: "/home/deploy"},
+		checkReport:     targetRemoteCheckReport{Reachable: false, Err: errors.New("remote path check unavailable in test")},
+	}
+	ui := &fakeSetupUI{
+		interactive: true,
+		selects:     []int{1, 1, 1},
+		prompts:     []string{"", repairedRoot, "", "", "", "", ""},
+	}
+	if err := RunTargetSetupWithOptions(context.Background(), target, profilesPath, TargetSetupOptions{remoteInspector: inspector}, ui); err != nil {
+		t.Fatalf("RunTargetSetupWithOptions() error = %v", err)
+	}
+	updated, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		t.Fatalf("LoadTargetProfiles(repaired profile) error = %v", err)
+	}
+	if got := updated.Profiles[profileName].Projects[targetKey].BackupRoot; got != repairedRoot {
+		t.Fatalf("saved backup_root = %q, want %q", got, repairedRoot)
+	}
+	messages := strings.Join(ui.messages, "\n")
+	if !strings.Contains(messages, unsafeRoot) || !strings.Contains(messages, "public web directory") || !strings.Contains(messages, "unsafe") {
+		t.Fatalf("target editor did not clearly explain the saved backup folder problem: %s", messages)
 	}
 }

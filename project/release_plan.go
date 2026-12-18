@@ -120,18 +120,7 @@ func releaseTargetDisplay(project ProjectContext, profile VPSProfile, binding VP
 		profileName = "configured VPS profile"
 	}
 
-	host := profile.SSH.Host
-	if profile.SSH.User != "" {
-		host = profile.SSH.User + "@" + host
-	}
-	port := profile.SSH.Port
-	if port == 0 {
-		port = 22
-	}
-	endpoint := fmt.Sprintf("%s:%d", host, port)
-	if profile.SSH.HostAlias != "" {
-		endpoint += " (SSH alias " + profile.SSH.HostAlias + ")"
-	}
+	endpoint := formatSSHTargetSummary(profile.SSH)
 	return fmt.Sprintf("%s — %s — %s", profileName, endpoint, binding.Root)
 }
 

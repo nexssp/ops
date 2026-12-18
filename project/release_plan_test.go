@@ -74,7 +74,7 @@ func TestReleaseTargetDisplayIncludesProfileEndpointAndProjectRoot(t *testing.T)
 	binding := VPSProjectTarget{Root: "/srv/apps/sample"}
 
 	display := releaseTargetDisplay(project, profile, binding)
-	for _, expected := range []string{"production", "deploy@ops.example.test:2222", "SSH alias prod-ops", "/srv/apps/sample"} {
+	for _, expected := range []string{"production", "SSH alias prod-ops", "host ops.example.test, user deploy, port 2222", "display only", "/srv/apps/sample"} {
 		if !strings.Contains(display, expected) {
 			t.Errorf("target display %q omits %q", display, expected)
 		}

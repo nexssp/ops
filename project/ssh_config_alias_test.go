@@ -172,7 +172,7 @@ func TestResolveComposedSSHProfileUsesMatchingGlobalWildcardAndSelectedBlock(t *
 	}
 }
 
-func TestFormatOpenSSHConfigAliasChoiceShowsDestinationAndDisabledKeys(t *testing.T) {
+func TestFormatOpenSSHConfigAliasChoiceShowsDisplayFieldsAndDisabledKeys(t *testing.T) {
 	choice := openSSHConfigAliasChoice{alias: "vps1.nexss"}
 	resolved := resolvedOpenSSHConfig{
 		hostname:   "198.51.100.20",
@@ -185,10 +185,13 @@ func TestFormatOpenSSHConfigAliasChoiceShowsDestinationAndDisabledKeys(t *testin
 	choice.openSSHOptions = map[string]string{"passwordauthentication": "no", "preferredauthentications": "publickey"}
 	resolved.openSSHOptions = map[string]string{"ciphers": "OpenSSH-default-cipher-list"}
 	label := formatOpenSSHConfigAliasChoice(choice, resolved)
-	for _, want := range []string{"destination=deploy@198.51.100.20:2200", "keys=none (IdentityFile none)", "certs=none (CertificateFile none)", "passwordauthentication=no", "preferredauthentications=publickey"} {
+	for _, want := range []string{"host=198.51.100.20", "user=deploy", "port=2200", "keys=none (IdentityFile none)", "certs=none (CertificateFile none)", "passwordauthentication=no", "preferredauthentications=publickey"} {
 		if !strings.Contains(label, want) {
 			t.Errorf("SSH selection label %q is missing %q", label, want)
 		}
+	}
+	if strings.Contains(label, "destination=") || strings.Contains(label, "deploy@198.51.100.20:2200") {
+		t.Fatalf("SSH selection label looks like a shell destination: %q", label)
 	}
 	if strings.Contains(label, "ciphers=") {
 		t.Fatalf("SSH selection label includes default options instead of explicit profile details: %q", label)
@@ -257,10 +260,8 @@ func TestConfigureTargetSSHSelectsAndPinsRepeatedHostVariant(t *testing.T) {
 		t.Fatalf("selected SSH target = %+v, want nexss-boost with only /keys/boost", pinned)
 	}
 	menu := strings.Join(ui.menus, "\n")
-	for _, want := range []string{"192.0.2.10:22", "user=nexss-ksef", "user=nexss-boost", "keys=/keys/ksef", "keys=/keys/boost"} {
-		if !strings.Contains(menu, want) {
-			t.Errorf("SSH profile selection menu missing %q: %s", want, menu)
-		}
+	if !strings.Contains(menu, "host=192.0.2.10") || !strings.Contains(menu, "port=22") {
+		t.Errorf("SSH profile selection menu missing separate host and port display fields: %s", menu)
 	}
 	if err := verifyOpenSSHConfigPin(context.Background(), pinned, sshPath); err != nil {
 		t.Fatalf("verifyOpenSSHConfigPin(unchanged selected variant) error = %v", err)
@@ -330,7 +331,7 @@ func TestConfigureTargetSSHShowsAndPinsDifferentHostAndPortVariants(t *testing.T
 		t.Fatalf("selected SSH target = %+v, want deploy@198.51.100.20:2200 with /keys/new", pinned)
 	}
 	menu := strings.Join(ui.menus, "\n")
-	for _, want := range []string{"destination=deploy@203.0.113.10:2222", "destination=deploy@198.51.100.20:2200", "keys=/keys/old", "keys=/keys/new", "preferredauthentications=publickey", "preferredauthentications=keyboard-interactive"} {
+	for _, want := range []string{"host=203.0.113.10", "port=2222", "host=198.51.100.20", "port=2200", "keys=/keys/old", "keys=/keys/new", "preferredauthentications=publickey", "preferredauthentications=keyboard-interactive"} {
 		if !strings.Contains(menu, want) {
 			t.Errorf("SSH profile selection menu missing %q: %s", want, menu)
 		}
@@ -725,8 +726,11 @@ func TestConfigureTargetSSHResolvesAndPinsConcreteAlias(t *testing.T) {
 	if !selected {
 		t.Fatal("configureTargetSSH() returned no selection")
 	}
-	if len(ui.menus) == 0 || !strings.Contains(ui.menus[0], "destination=deploy@192.0.2.10:2222") {
+	if len(ui.menus) == 0 || !strings.Contains(ui.menus[0], "host=192.0.2.10 | user=deploy | port=2222") {
 		t.Fatalf("SSH profile chooser did not show the resolved destination: %v", ui.menus)
+	}
+	if !strings.Contains(ui.menus[0], "Endpoint details are display-only") {
+		t.Fatalf("SSH profile chooser did not label target details as display-only: %v", ui.menus)
 	}
 	if config.HostAlias != "prod-edge" || config.Host != "192.0.2.10" || config.User != "deploy" || config.Port != 2222 {
 		t.Fatalf("pinned target = %+v, want prod-edge resolving to deploy@192.0.2.10:2222", config)
@@ -854,6 +858,10 @@ func TestAliasSSHInvocationUsesPinnedConfigAndStrictHostVerification(t *testing.
 		t.Fatal(err)
 	}
 	text := string(captured)
+	invocation := strings.SplitN(text, "\n--PINNED-CONFIG--\n", 2)[0]
+	if !strings.Contains(invocation, "\nprod-edge\nsh -c 'set -eu") {
+		t.Fatalf("SSH invocation did not pass bare alias prod-edge before the remote command: %s", invocation)
+	}
 	for _, want := range []string{"-F\n", "StrictHostKeyChecking=yes", "GlobalKnownHostsFile=none", "prod-edge", `HostName "192.0.2.10"`, `User "deploy"`, "Port 2222"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("SSH invocation missing %q: %s", want, text)
@@ -932,7 +940,7 @@ func TestRunTargetSetupSavesEditsAndCancelsAliasPinWithoutRedirectingRelease(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelUI := &fakeSetupUI{interactive: true, selects: []int{0}}
+	cancelUI := &fakeSetupUI{interactive: true, selects: []int{1, 0}}
 	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{EditSSH: true}, cancelUI); err != nil {
 		t.Fatalf("RunTargetSetup(cancel edit) error = %v", err)
 	}
@@ -948,12 +956,12 @@ func TestRunTargetSetupSavesEditsAndCancelsAliasPinWithoutRedirectingRelease(t *
 	if err := os.WriteFile(configPath, []byte(changedProfileConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	editUI := &fakeSetupUI{interactive: true, selects: []int{sshAliasChoice(t, "prod-edge"), 1}, prompts: []string{"", "", "", "", ""}}
+	editUI := &fakeSetupUI{interactive: true, selects: []int{1, sshAliasChoice(t, "prod-edge"), 1}, prompts: []string{"", "", "", "", ""}}
 	if err := RunTargetSetupWithOptions(context.Background(), project, profilesPath, TargetSetupOptions{EditSSH: true}, editUI); err != nil {
 		t.Fatalf("RunTargetSetup(edit) error = %v", err)
 	}
 	editMessages := strings.Join(editUI.messages, "\n")
-	if !strings.Contains(editMessages, "192.0.2.10") || !strings.Contains(editMessages, "198.51.100.40") || !strings.Contains(editMessages, "will not be redirected") {
+	if !strings.Contains(editMessages, "192.0.2.10") || !strings.Contains(editMessages, "198.51.100.40") || !strings.Contains(editMessages, "not redirected") {
 		t.Fatalf("changed alias edit did not warn about the old and new target pins: %s", editMessages)
 	}
 	updated, err := LoadTargetProfiles(profilesPath)

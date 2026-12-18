@@ -5,17 +5,75 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 )
 
+var errTargetSetupCancelled = errors.New("target setup cancelled")
+
+func formatSSHTargetDetails(config VPSSSHConfig) string {
+	host := strings.TrimSpace(config.Host)
+	if host == "" {
+		return "(unset)"
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	port := config.Port
+	if port == 0 {
+		port = 22
+	}
+	if strings.TrimSpace(config.User) != "" {
+		return fmt.Sprintf("host %s, user %s, port %d", host, strings.TrimSpace(config.User), port)
+	}
+	return fmt.Sprintf("host %s, port %d", host, port)
+}
+
+func formatSSHTargetSummary(config VPSSSHConfig) string {
+	details := formatSSHTargetDetails(config)
+	if config.HostAlias != "" {
+		return fmt.Sprintf("SSH alias %s — %s (display only; strict host-key checking)", config.HostAlias, details)
+	}
+	return fmt.Sprintf("manual SSH — %s (display only; strict host-key checking)", details)
+}
+
+func sshTargetConfigChanged(saved, candidate VPSSSHConfig) bool {
+	return !reflect.DeepEqual(saved, candidate)
+}
+
+func reportPendingSSHTargetChange(ui SetupUI, saved, candidate VPSSSHConfig) {
+	if !sshTargetConfigChanged(saved, candidate) {
+		return
+	}
+	ui.Warn("SSH target change pending (not saved).")
+	ui.Info("Saved: " + formatSSHTargetSummary(saved))
+	ui.Info("Selected: " + formatSSHTargetSummary(candidate))
+	ui.Warn("Shared profile: affects all deployments; existing plans are not redirected. Use a new profile for another target; Back discards.")
+}
+
 func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, editSSH bool) (VPSProfile, VPSProjectTarget, error) {
+	return editTargetProfileDetails(ctx, ui, project, profile, binding, "", targetPathSuggestions{Previous: binding}, editSSH, false)
+}
+
+func editTargetProfileDetails(
+	ctx context.Context,
+	ui SetupUI,
+	project ProjectContext,
+	profile VPSProfile,
+	binding VPSProjectTarget,
+	homeDir string,
+	suggestions targetPathSuggestions,
+	editSSH bool,
+	skipSSH bool,
+) (VPSProfile, VPSProjectTarget, error) {
 	var err error
-	if editSSH {
-		sshConfig, selected, err := configureTargetSSH(ctx, ui, profile.SSH, false)
-		if err != nil {
-			return profile, binding, err
+	if !skipSSH && editSSH {
+		sshConfig, selected, sshErr := configureTargetSSHWithOptions(ctx, ui, profile.SSH, false, false)
+		if sshErr != nil {
+			return profile, binding, sshErr
 		}
 		if !selected {
 			return profile, binding, errTargetSetupCancelled
@@ -23,7 +81,7 @@ func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectCont
 		profile.SSH = sshConfig
 	}
 
-	binding, err = editTargetProjectBinding(ui, project, binding)
+	binding, err = editTargetProjectBindingWithContext(ui, project, profile.SSH.User, homeDir, binding, suggestions)
 	if err != nil {
 		return profile, binding, err
 	}
@@ -53,7 +111,7 @@ func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectCont
 			if err != nil {
 				return profile, binding, fmt.Errorf("Redis port must be an integer")
 			}
-			redis.AdminUser, err = promptEditableTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision this project's ACL user.", redis.AdminUser, deployment.RedisACL != nil)
+			redis.AdminUser, err = promptEditableTargetValue(ui, "Redis provisioning admin user", "Administrative Redis identity used only to provision the configured ACL user.", redis.AdminUser, deployment.RedisACL != nil)
 			if err != nil {
 				return profile, binding, err
 			}
@@ -109,43 +167,176 @@ func editSavedTargetProfile(ctx context.Context, ui SetupUI, project ProjectCont
 }
 
 func editTargetProjectBinding(ui SetupUI, project ProjectContext, binding VPSProjectTarget) (VPSProjectTarget, error) {
+	return editTargetProjectBindingWithContext(ui, project, "", "", binding, targetPathSuggestions{Previous: binding})
+}
+
+func editTargetProjectBindingWithContext(
+	ui SetupUI,
+	project ProjectContext,
+	sshUser string,
+	homeDir string,
+	binding VPSProjectTarget,
+	suggestions targetPathSuggestions,
+) (VPSProjectTarget, error) {
 	var err error
-	binding.Root, err = promptEditableTargetValue(ui, "Remote release root", "Absolute path for immutable releases and current/previous code pointers.", binding.Root, true)
-	if err != nil {
-		return binding, err
-	}
-	if project.Manifest.OPS.Deployment.PostgresBackup != nil {
-		if binding.BackupRoot == "" {
-			binding.BackupRoot = defaultRemotePostgresBackupRoot(binding.Root)
-		}
-		binding.BackupRoot, err = promptEditableTargetValue(ui, "Remote backup root", "Absolute private path for verified PostgreSQL dumps, outside live release paths.", binding.BackupRoot, true)
-		if err != nil {
-			return binding, err
-		}
-		binding.LocalBackupDirectory, err = promptEditableTargetValue(ui, "Local PostgreSQL backup download directory", "Private local folder for verified snapshot bundles; stored only in the private target profile.", binding.LocalBackupDirectory, true)
-		if err != nil {
-			return binding, err
-		}
-	}
-	publicRootRequired := project.Manifest.OPS.Deployment.Runtime.PublicDirectory != ""
-	binding.PublicRoot, err = promptEditableTargetValue(ui, "External public root", "Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.", binding.PublicRoot, publicRootRequired)
-	if err != nil {
-		return binding, err
-	}
-	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" {
-		binding.Service, err = promptEditableTargetValue(ui, "Systemd service", "Existing systemd unit to restart after code activation.", binding.Service, true)
-		if err != nil {
-			return binding, err
-		}
-	}
 	deployment := project.Manifest.OPS.Deployment
-	needsEnvironmentFile := len(deployment.Environment) > 0 || deployment.RedisACL != nil || deployment.Observability.Provider == "openobserve" || deployment.Runtime.EnvironmentFileLink != ""
-	binding.EnvironmentFile, err = promptEditableTargetValue(ui, "Environment file", "Absolute external path outside the repository; default mode is 0600.", binding.EnvironmentFile, needsEnvironmentFile)
+
+	previousRoot := binding.Root
+	previousAutoBackup := defaultRemotePostgresBackupRootForTarget(sshUser, homeDir, previousRoot)
+
+	binding.Root, err = promptValidatedEditableTargetValueWithPrevious(
+		ui,
+		"Remote release root",
+		"Absolute private path for immutable releases and current/previous code pointers.",
+		binding.Root,
+		suggestions.Previous.Root,
+		true,
+		func(value string) error {
+			if err := validateRemoteAbsolutePath(value); err != nil {
+				return fmt.Errorf("release root must be an absolute remote path")
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return binding, err
+	}
+
+	if deployment.Runtime.PublicDirectory != "" {
+		binding.PublicRoot, err = promptValidatedEditableTargetValueWithPrevious(
+			ui,
+			"External public root",
+			"Absolute existing web-server document-root path; OPS preserves a real directory before linking it to the active release.",
+			binding.PublicRoot,
+			suggestions.Previous.PublicRoot,
+			true,
+			func(value string) error {
+				if err := validateRemoteAbsolutePath(value); err != nil {
+					return fmt.Errorf("public_root must be an absolute remote path")
+				}
+				if remotePathTreesOverlap(value, binding.Root) || remotePathTreesOverlap(value+".nexss-ops-backup", binding.Root) {
+					return fmt.Errorf("public_root must not overlap the private release root")
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			return binding, err
+		}
+	} else if binding.PublicRoot != "" {
+		ui.Warn(fmt.Sprintf("Cleared saved External public root (%s) because the deployment does not declare runtime.public_directory.", binding.PublicRoot))
+		binding.PublicRoot = ""
+	}
+
+	if deployment.PostgresBackup != nil {
+		updatedBackupSuggestion := defaultRemotePostgresBackupRootForTarget(sshUser, homeDir, binding.Root)
+		if updatedBackupSuggestion == "" {
+			updatedBackupSuggestion = suggestions.BackupRoot
+		}
+		if binding.BackupRoot == "" || (binding.Root != previousRoot && binding.BackupRoot == previousAutoBackup) {
+			binding.BackupRoot = updatedBackupSuggestion
+		}
+		if binding.BackupRoot != "" && validateBackupRootPath(binding.BackupRoot, binding.Root, binding.PublicRoot, "") != nil {
+			ui.Warn(fmt.Sprintf("Replaced unsafe Remote backup root (%s) with safe suggestion %s.", binding.BackupRoot, updatedBackupSuggestion))
+			binding.BackupRoot = updatedBackupSuggestion
+		}
+		databaseEnv := deployment.PostgresBackup.DatabaseEnv
+		if databaseEnv == "" {
+			databaseEnv = "DATABASE_URL"
+		}
+		backupDescription := fmt.Sprintf("Absolute private path for verified PostgreSQL dumps on this same VPS using the app's existing database (%s; no second database). Must stay outside htdocs, public root, releases, and current/previous.", databaseEnv)
+		binding.BackupRoot, err = promptValidatedEditableTargetValueWithPrevious(
+			ui,
+			"Remote backup root",
+			backupDescription,
+			binding.BackupRoot,
+			suggestions.Previous.BackupRoot,
+			true,
+			func(value string) error {
+				return validateBackupRootPath(value, binding.Root, binding.PublicRoot, binding.EnvironmentFile)
+			},
+		)
+		if err != nil {
+			return binding, err
+		}
+		binding.LocalBackupDirectory, err = promptEditableTargetValueWithPrevious(ui, "Local PostgreSQL backup download directory", "Private local folder for verified snapshot bundles; stored only in the private target profile.", binding.LocalBackupDirectory, suggestions.Previous.LocalBackupDirectory, true)
+		if err != nil {
+			return binding, err
+		}
+	}
+
+	if deployment.Runtime.Kind == "systemd" {
+		binding.Service, err = promptValidatedEditableTargetValue(
+			ui,
+			"Systemd service",
+			"Existing systemd unit to restart after code activation.",
+			binding.Service,
+			true,
+			func(value string) error {
+				if !systemdServicePattern.MatchString(value) {
+					return fmt.Errorf("service must be a valid systemd unit name")
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			return binding, err
+		}
+	}
+
+	needsEnvironmentFile := hasRuntimeEnvironment(deployment)
+	if needsEnvironmentFile || binding.EnvironmentFile != "" {
+		binding.EnvironmentFile, err = promptValidatedEditableTargetValueWithPrevious(
+			ui,
+			"Environment file",
+			"Absolute external path outside the repository; default mode is 0600.",
+			binding.EnvironmentFile,
+			suggestions.Previous.EnvironmentFile,
+			needsEnvironmentFile,
+			func(value string) error {
+				if value == "" {
+					return nil
+				}
+				if err := validateRemoteAbsolutePath(value); err != nil {
+					return fmt.Errorf("environment_file must be an absolute remote path")
+				}
+				for _, opsPath := range []string{
+					path.Join(binding.Root, "releases"),
+					path.Join(binding.Root, "incoming"),
+					path.Join(binding.Root, "current"),
+					path.Join(binding.Root, "previous"),
+				} {
+					if remotePathTreesOverlap(value, opsPath) {
+						return fmt.Errorf("environment_file must not overlap OPS-managed release, upload, or pointer paths")
+					}
+				}
+				if binding.BackupRoot != "" && remotePathTreesOverlap(value, binding.BackupRoot) {
+					return fmt.Errorf("environment_file must not overlap backup_root")
+				}
+				if binding.PublicRoot != "" && (remotePathTreesOverlap(value, binding.PublicRoot) || remotePathTreesOverlap(value, binding.PublicRoot+".nexss-ops-backup")) {
+					return fmt.Errorf("environment_file must not overlap public_root")
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			return binding, err
+		}
 	}
 	if binding.EnvironmentFile != "" {
-		mode, modeErr := promptEditableTargetValue(ui, "Environment file mode", "Use 0640 only when the application needs direct file access and a specific Unix group is configured.", binding.EnvironmentFileMode, false)
+		mode, modeErr := promptValidatedEditableTargetValue(
+			ui,
+			"Environment file mode",
+			"Use 0640 only when the application needs direct file access and a specific Unix group is configured.",
+			binding.EnvironmentFileMode,
+			false,
+			func(value string) error {
+				if value != "" && value != "0600" && value != "0640" {
+					return fmt.Errorf("environment_file_mode must be 0600 or 0640")
+				}
+				return nil
+			},
+		)
 		if modeErr != nil {
 			return binding, modeErr
 		}
@@ -154,7 +345,19 @@ func editTargetProjectBinding(ui SetupUI, project ProjectContext, binding VPSPro
 		}
 		binding.EnvironmentFileMode = mode
 		if mode == "0640" {
-			binding.EnvironmentFileGroup, err = promptEditableTargetValue(ui, "Environment file group", "Existing Unix group allowed to read this project's environment file.", binding.EnvironmentFileGroup, true)
+			binding.EnvironmentFileGroup, err = promptValidatedEditableTargetValue(
+				ui,
+				"Environment file group",
+				"Existing Unix group allowed to read the environment file.",
+				binding.EnvironmentFileGroup,
+				true,
+				func(value string) error {
+					if !unixGroupPattern.MatchString(value) {
+						return fmt.Errorf("environment_file_group must be a safe Unix group name")
+					}
+					return nil
+				},
+			)
 			if err != nil {
 				return binding, err
 			}
@@ -165,17 +368,73 @@ func editTargetProjectBinding(ui SetupUI, project ProjectContext, binding VPSPro
 		binding.EnvironmentFileMode = ""
 		binding.EnvironmentFileGroup = ""
 	}
-	binding.HealthBaseURL, err = promptEditableTargetValue(ui, "Health-check base URL", "Absolute HTTP(S) origin reachable from the OPS controller or target as declared.", binding.HealthBaseURL, true)
+
+	binding.HealthBaseURL, err = promptValidatedEditableTargetValue(
+		ui,
+		"Health-check base URL",
+		"Absolute HTTP(S) origin reachable from the OPS controller or target as declared.",
+		binding.HealthBaseURL,
+		true,
+		func(value string) error {
+			return validateHealthBaseURL(value)
+		},
+	)
 	if err != nil {
 		return binding, err
 	}
 	return binding, nil
 }
 
+func promptValidatedEditableTargetValue(
+	ui SetupUI,
+	label string,
+	description string,
+	current string,
+	required bool,
+	validate func(string) error,
+) (string, error) {
+	return promptValidatedEditableTargetValueWithPrevious(ui, label, description, current, current, required, validate)
+}
+
+func promptValidatedEditableTargetValueWithPrevious(
+	ui SetupUI,
+	label string,
+	description string,
+	current string,
+	previous string,
+	required bool,
+	validate func(string) error,
+) (string, error) {
+	for {
+		value, err := promptEditableTargetValueWithPrevious(ui, label, description, current, previous, required)
+		if err != nil {
+			return "", err
+		}
+		if validate != nil {
+			if validationErr := validate(value); validationErr != nil {
+				ui.Error(fmt.Sprintf("%s: %v", label, validationErr))
+				continue
+			}
+		}
+		return value, nil
+	}
+}
+
 func promptEditableTargetValue(ui SetupUI, label, description, current string, required bool) (string, error) {
-	if current != "" {
+	return promptEditableTargetValueWithPrevious(ui, label, description, current, current, required)
+}
+
+func promptEditableTargetValueWithPrevious(ui SetupUI, label, description, current, previous string, required bool) (string, error) {
+	switch {
+	case previous != "" && previous != current:
+		description += " Previously saved value: " + previous + ". Selected value: " + current + ". Leave blank to keep the selected value."
+	case previous == "" && current != "":
+		description += " Suggested value: " + current + ". Leave blank to use it."
+	case previous != "" && current == "":
+		description += " Previously saved value: " + previous + ". The selected value is empty. Leave blank to keep it empty."
+	case current != "":
 		description += " Current value: " + current + ". Leave blank to keep it."
-	} else {
+	default:
 		description += " Leave blank to keep it empty."
 	}
 	if !required {
@@ -211,8 +470,6 @@ func promptEditableTargetValue(ui SetupUI, label, description, current string, r
 	return value, nil
 }
 
-var errTargetSetupCancelled = errors.New("target setup cancelled")
-
 func findFreshOpenSSHConfigAliasChoice(choices []openSSHConfigAliasChoice, selected openSSHConfigAliasChoice) (openSSHConfigAliasChoice, error) {
 	for _, choice := range choices {
 		if choice.alias == selected.alias && choice.selectorSHA256 == selected.selectorSHA256 {
@@ -224,25 +481,33 @@ func findFreshOpenSSHConfigAliasChoice(choices []openSSHConfigAliasChoice, selec
 }
 
 func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, creating bool) (VPSSSHConfig, bool, error) {
+	return configureTargetSSHWithOptions(ctx, ui, current, creating, false)
+}
+
+func configureTargetSSHWithOptions(ctx context.Context, ui SetupUI, current VPSSSHConfig, creating, allowKeepCurrent bool) (VPSSSHConfig, bool, error) {
 	choices, err := listOpenSSHConfigAliasChoices()
 	if err != nil {
-		if current.HostAlias != "" {
+		if current.HostAlias != "" && !allowKeepCurrent {
 			return current, false, fmt.Errorf("list OpenSSH config aliases before editing this target: %w", err)
 		}
-		ui.Warn(fmt.Sprintf("OpenSSH alias profiles are unavailable: %v. Use the explicit host, user, and port option to run with an isolated SSH config.", err))
+		ui.Warn(fmt.Sprintf("OpenSSH alias profiles are unavailable: %v. You can keep the current target or enter host, user, and port manually.", err))
 		choices = nil
 	}
 
-	if len(choices) > 0 || current.HostAlias != "" {
+	canKeepCurrent := !creating && allowKeepCurrent && current.Host != "" && current.User != ""
+	if canKeepCurrent || len(choices) > 0 || current.HostAlias != "" {
 		previewResolved := make([]resolvedOpenSSHConfig, len(choices))
 		previewAvailable := make([]bool, len(choices))
 		currentlySelected := make([]bool, len(choices))
-		options := make([]string, 0, len(choices)+1)
+		options := make([]string, 0, len(choices)+2)
+		if canKeepCurrent {
+			options = append(options, "Keep current SSH target: "+formatSSHTargetSummary(current))
+		}
 		for index, choice := range choices {
 			var label string
-			resolved, err := resolveOpenSSHConfigAliasChoice(ctx, choice, "")
-			if err != nil {
-				label = choice.alias + " | unsupported SSH settings: " + err.Error()
+			resolved, resolveErr := resolveOpenSSHConfigAliasChoice(ctx, choice, "")
+			if resolveErr != nil {
+				label = choice.alias + " | unsupported SSH settings: " + resolveErr.Error()
 			} else {
 				label = formatOpenSSHConfigAliasChoice(choice, resolved)
 				previewResolved[index] = resolved
@@ -255,17 +520,19 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 			}
 			options = append(options, label)
 		}
-		if current.HostAlias == "" {
+		if current.HostAlias == "" && !canKeepCurrent {
 			options = append(options, "Enter host, user, and port manually")
-		} else {
+		} else if current.HostAlias != "" {
 			options = append(options, "Switch to explicit host, user, and port")
+		} else {
+			options = append(options, "Edit host, user, and port manually")
 		}
-		choice, err := ui.Select("Choose an SSH profile; options show destination, port, user, keys, certificates, agent, and authentication settings", options)
-		if errors.Is(err, io.EOF) {
+		choice, selectErr := ui.Select("Choose an SSH alias or manual host. Endpoint details are display-only; SSH uses the alias or host/port. Strict host-key checking stays enabled.", options)
+		if errors.Is(selectErr, io.EOF) {
 			return current, false, nil
 		}
-		if err != nil {
-			return current, false, err
+		if selectErr != nil {
+			return current, false, selectErr
 		}
 		if choice == 0 {
 			return current, false, nil
@@ -273,37 +540,42 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 		if choice < 1 || choice > len(options) {
 			return current, false, fmt.Errorf("SSH target chooser returned an invalid choice")
 		}
-		if choice <= len(choices) {
-			selectedChoice := choices[choice-1]
-			freshChoices, err := listOpenSSHConfigAliasChoices()
-			if err != nil {
-				return current, false, fmt.Errorf("refresh SSH profile choices before saving: %w", err)
+		aliasOffset := 0
+		if canKeepCurrent {
+			if choice == 1 {
+				return current, true, nil
 			}
-			selectedChoice, err = findFreshOpenSSHConfigAliasChoice(freshChoices, selectedChoice)
-			if err != nil {
-				return current, false, err
+			aliasOffset = 1
+		}
+		aliasIndex := choice - 1 - aliasOffset
+		if aliasIndex >= 0 && aliasIndex < len(choices) {
+			selectedChoice := choices[aliasIndex]
+			freshChoices, freshErr := listOpenSSHConfigAliasChoices()
+			if freshErr != nil {
+				return current, false, fmt.Errorf("refresh SSH profile choices before saving: %w", freshErr)
 			}
-			resolved, err := resolveOpenSSHConfigAliasChoice(ctx, selectedChoice, "")
-			if err != nil {
-				return current, false, err
+			selectedChoice, freshErr = findFreshOpenSSHConfigAliasChoice(freshChoices, selectedChoice)
+			if freshErr != nil {
+				return current, false, freshErr
 			}
-			latestChoices, err := listOpenSSHConfigAliasChoices()
-			if err != nil {
-				return current, false, fmt.Errorf("verify SSH profile choices before saving: %w", err)
+			resolved, resolveErr := resolveOpenSSHConfigAliasChoice(ctx, selectedChoice, "")
+			if resolveErr != nil {
+				return current, false, resolveErr
 			}
-			selectedChoice, err = findFreshOpenSSHConfigAliasChoice(latestChoices, selectedChoice)
-			if err != nil {
-				return current, false, err
+			latestChoices, latestErr := listOpenSSHConfigAliasChoices()
+			if latestErr != nil {
+				return current, false, fmt.Errorf("verify SSH profile choices before saving: %w", latestErr)
 			}
-			if previewAvailable[choice-1] && resolved.fingerprint != previewResolved[choice-1].fingerprint {
+			selectedChoice, latestErr = findFreshOpenSSHConfigAliasChoice(latestChoices, selectedChoice)
+			if latestErr != nil {
+				return current, false, latestErr
+			}
+			if previewAvailable[aliasIndex] && resolved.fingerprint != previewResolved[aliasIndex].fingerprint {
 				return current, false, fmt.Errorf("SSH settings for alias %q changed while its profile choices were displayed; reopen target setup to review the updated details", selectedChoice.alias)
 			}
 			updated := pinOpenSSHConfigAlias(current, selectedChoice.alias, resolved)
-			pinChanged := current.HostAlias != selectedChoice.alias || current.ConfigSHA256 != resolved.fingerprint || current.Host != resolved.hostname || current.User != resolved.user || current.Port != resolved.port
-			if !creating && pinChanged {
-				ui.Warn(fmt.Sprintf("Saved SSH target was %s@%s:%d (alias %q); this selection resolves to %s@%s:%d (%s). Saving changes this target profile; existing release plans remain bound to the previous target and will not be redirected.", current.User, current.Host, current.Port, current.HostAlias, resolved.user, resolved.hostname, resolved.port, selectedChoice.label))
-			} else {
-				ui.Info(fmt.Sprintf("OpenSSH choice %q resolves to %s@%s:%d. Saving pins this effective configuration; a later config change will block SSH use until the profile is re-saved.", selectedChoice.label, resolved.user, resolved.hostname, resolved.port))
+			if creating {
+				ui.Info(fmt.Sprintf("OpenSSH choice %q resolves to host %s, user %s, port %d. Saving pins these settings; later config changes require re-saving the profile.", selectedChoice.alias, resolved.hostname, resolved.user, resolved.port))
 			}
 			if !creating {
 				updated.KnownHostsFile, err = promptEditableTargetValue(ui, "Known hosts file", "Optional absolute known_hosts path; Nexss OPS keeps strict host-key checking enabled for the resolved host.", updated.KnownHostsFile, false)
@@ -311,10 +583,12 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 					return current, false, err
 				}
 			}
+			reportPendingSSHTargetChange(ui, current, updated)
 			return updated, true, nil
 		}
 	}
 
+	savedTarget := current
 	current.HostAlias = ""
 	current.ConfigSHA256 = ""
 	current.IdentityFiles = nil
@@ -331,7 +605,17 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 		if err != nil {
 			return current, false, err
 		}
-		current.Port = 22
+		portText, portErr := promptValidatedEditableTargetValue(ui, "SSH port", "SSH TCP port; default is 22.", "22", true, func(value string) error {
+			_, err := parseSSHPort(value)
+			return err
+		})
+		if portErr != nil {
+			return current, false, portErr
+		}
+		current.Port, err = parseSSHPort(portText)
+		if err != nil {
+			return current, false, err
+		}
 		return current, true, nil
 	}
 	current.Host, err = promptEditableTargetValue(ui, "SSH host", "Host name or IP address for this private target.", current.Host, true)
@@ -342,13 +626,20 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 	if err != nil {
 		return current, false, err
 	}
-	port, err := promptEditableTargetValue(ui, "SSH port", "SSH port.", strconv.Itoa(current.Port), true)
+	currentPort := "22"
+	if current.Port > 0 {
+		currentPort = strconv.Itoa(current.Port)
+	}
+	portText, err := promptValidatedEditableTargetValue(ui, "SSH port", "SSH port.", currentPort, true, func(value string) error {
+		_, err := parseSSHPort(value)
+		return err
+	})
 	if err != nil {
 		return current, false, err
 	}
-	current.Port, err = strconv.Atoi(port)
+	current.Port, err = parseSSHPort(portText)
 	if err != nil {
-		return current, false, fmt.Errorf("SSH port must be an integer")
+		return current, false, err
 	}
 	current.IdentityFile, err = promptEditableTargetValue(ui, "SSH identity file", "Optional absolute path to the private key; key material stays in the SSH agent or key file.", current.IdentityFile, false)
 	if err != nil {
@@ -358,28 +649,37 @@ func configureTargetSSH(ctx context.Context, ui SetupUI, current VPSSSHConfig, c
 	if err != nil {
 		return current, false, err
 	}
+	reportPendingSSHTargetChange(ui, savedTarget, current)
 	return current, true, nil
 }
 
-func chooseTargetProfile(config TargetProfilesFile, projectName, current string, ui SetupUI) (string, bool, error) {
+func parseSSHPort(value string) (int, error) {
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("SSH port must be an integer between 1 and 65535")
+	}
+	return port, nil
+}
+
+func chooseTargetProfile(config TargetProfilesFile, project ProjectContext, profilesPath, current string, ui SetupUI) (string, bool, error) {
 	profileNames := make([]string, 0, len(config.Profiles))
 	for name := range config.Profiles {
 		profileNames = append(profileNames, name)
 	}
 	sort.Strings(profileNames)
 	options := make([]string, 0, len(profileNames)+1)
+	ui.Info("Profile status: [READY] all required settings are valid; [REQUIRED MISSING] or [INVALID] means select the profile to configure or repair it; [DEFAULT] marks editable suggestions.")
 	for _, name := range profileNames {
-		label := name
-		if name == current {
-			label += " (currently selected for this project)"
-		}
-		if _, configured := config.Profiles[name].Projects[projectName]; !configured {
-			label += " (target shared, project binding not configured)"
-		}
+		profile := config.Profiles[name]
+		readiness := targetProfileStatusForProject(project, name, profile, profilesPath)
+		label := formatTargetProfileChoice(name, profile, current, readiness)
 		options = append(options, label)
+		if len(readiness.defaults) > 0 {
+			ui.Warn(fmt.Sprintf("[DEFAULT] %s uses editable suggested values: %s", name, strings.Join(readiness.defaults, "; ")))
+		}
 	}
 	options = append(options, "Create a new target profile")
-	choice, err := ui.Select("Choose a private target profile for this project", options)
+	choice, err := ui.Select("Choose a private target profile", options)
 	if err != nil {
 		return "", false, err
 	}
@@ -392,7 +692,7 @@ func chooseTargetProfile(config TargetProfilesFile, projectName, current string,
 	if choice <= len(profileNames) {
 		return profileNames[choice-1], true, nil
 	}
-	name, err := promptTargetValue(ui, "New target profile name", "Lowercase identifier for a reusable VPS target, such as staging or production.", true, "")
+	name, err := promptTargetValue(ui, "New target profile name", "Lowercase identifier for a reusable VPS target, such as production or staging.", true, "")
 	if err != nil {
 		return "", false, err
 	}
@@ -403,4 +703,19 @@ func chooseTargetProfile(config TargetProfilesFile, projectName, current string,
 		return "", false, fmt.Errorf("target profile %q already exists; choose it from the profile list", name)
 	}
 	return name, true, nil
+}
+
+func formatTargetProfileChoice(name string, profile VPSProfile, current string, readiness targetProfileStatus) string {
+	destination := formatSSHTargetDetails(profile.SSH)
+	if profile.SSH.HostAlias != "" {
+		destination = "alias " + profile.SSH.HostAlias + " | " + destination
+	}
+	label := fmt.Sprintf("[%s] %s — %s", readiness.status, name, destination)
+	if readiness.message != "" {
+		label += " — " + readiness.message
+	}
+	if name == current {
+		label += " (currently selected)"
+	}
+	return label
 }

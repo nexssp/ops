@@ -26,9 +26,11 @@ type TerminalUI struct {
 
 const (
 	setupStatusRequired     = "REQUIRED"
+	setupStatusReady        = "READY"
 	setupStatusSet          = "SET"
 	setupStatusNotApplied   = "SET-NOT-APPLIED"
 	setupStatusAttention    = "NEEDS ATTENTION"
+	setupStatusInvalid      = "INVALID"
 	setupStatusOptional     = "OPTIONAL"
 	maxSelectorChoiceLength = 5
 )
@@ -75,8 +77,10 @@ func setupStatusColor(status string) (string, bool) {
 	switch status {
 	case setupStatusRequired, "REQUIRED MISSING":
 		return "91", true
-	case setupStatusSet:
+	case setupStatusReady, setupStatusSet:
 		return "32", true
+	case setupStatusInvalid:
+		return "91", true
 	case setupStatusNotApplied:
 		return "36", true
 	case setupStatusAttention, "DEFAULT":

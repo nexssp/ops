@@ -485,7 +485,7 @@ func formatOpenSSHConfigAliasChoice(choice openSSHConfigAliasChoice, resolved re
 	if strings.Contains(hostname, ":") && !strings.HasPrefix(hostname, "[") {
 		hostname = "[" + hostname + "]"
 	}
-	details := []string{"destination=" + resolved.user + "@" + hostname + ":" + strconv.Itoa(resolved.port), "user=" + resolved.user}
+	details := []string{"host=" + hostname, "user=" + resolved.user, "port=" + strconv.Itoa(resolved.port)}
 	if len(resolved.identityFiles) == 0 {
 		identityFilesDisabled := slices.ContainsFunc(resolved.allOptions["identityfile"], func(value string) bool {
 			return strings.EqualFold(value, "none")

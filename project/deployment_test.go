@@ -163,11 +163,11 @@ func TestDeploymentRootTemplateIsSafeAndUsesSupportedPlaceholders(t *testing.T) 
 	if err := Validate(manifest); err != nil {
 		t.Fatalf("Validate() with root template error = %v", err)
 	}
-	resolved, err := resolveRemoteRootTemplate(manifest.OPS.Deployment.RootTemplate, "nexss-boost", manifest.Project.Name)
+	resolved, err := resolveRemoteRootTemplate(manifest.OPS.Deployment.RootTemplate, "deploy", manifest.Project.Name)
 	if err != nil {
 		t.Fatalf("resolveRemoteRootTemplate() error = %v", err)
 	}
-	if want := "/home/nexss-boost/apps/project-example"; resolved != want {
+	if want := "/home/deploy/apps/project-example"; resolved != want {
 		t.Fatalf("resolved root = %q, want %q", resolved, want)
 	}
 
@@ -188,7 +188,7 @@ func TestDeploymentTargetPathTemplatesAndHealthBaseURL(t *testing.T) {
 	manifest.OPS.Deployment.RootTemplate = "/home/{username}/apps/{project}"
 	manifest.OPS.Deployment.PublicRootTemplate = "/home/{username}/htdocs/{project}/public"
 	manifest.OPS.Deployment.EnvironmentFileTemplate = "/home/{username}/apps/{project}/shared/.env"
-	manifest.OPS.Deployment.Health.BaseURL = "https://boost.example.test"
+	manifest.OPS.Deployment.Health.BaseURL = "https://service.example.test"
 	if err := Validate(manifest); err != nil {
 		t.Fatalf("Validate() with target setup defaults error = %v", err)
 	}
@@ -204,7 +204,7 @@ func TestDeploymentTargetPathTemplatesAndHealthBaseURL(t *testing.T) {
 		}
 		*invalid = original
 	}
-	for _, baseURL := range []string{"boost.example.test", "ftp://boost.example.test", "https://user:pass@boost.example.test", "https://boost.example.test/base", "https://boost.example.test/?x=1"} {
+	for _, baseURL := range []string{"service.example.test", "ftp://service.example.test", "https://user:pass@service.example.test", "https://service.example.test/base", "https://service.example.test/?x=1"} {
 		manifest.OPS.Deployment.Health.BaseURL = baseURL
 		if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "health.base_url") {
 			t.Errorf("Validate() with health base URL %q error = %v, want origin validation error", baseURL, err)
@@ -335,13 +335,49 @@ func TestTargetProfileBackupRootMayBeInsideAppRootOutsideLiveReleasePaths(t *tes
 		root,
 		root + "/releases",
 		root + "/releases/2026-12-12",
+		root + "/incoming",
 		root + "/current/backups",
 		root + "/previous/backups",
 		"/srv/apps",
+		"/home/deploy/htdocs/site.example.test",
+		"/home/deploy/htdocs",
+		"/home/deploy/public_html/backups",
+		"/srv/wwwroot/db",
 	} {
 		binding.BackupRoot = backupRoot
 		if err := binding.Validate(); err == nil {
 			t.Errorf("Validate(backup_root=%q) error = nil, want overlap with live release paths rejected", backupRoot)
+		}
+	}
+}
+
+func TestTargetProfileBackupRootRejectsPublicWebDirsAndOverlaps(t *testing.T) {
+	base := VPSProjectTarget{
+		Root:            "/home/deploy/apps/sample-app",
+		PublicRoot:      "/home/deploy/sites/example",
+		EnvironmentFile: "/home/deploy/apps/sample-app/shared/sample-app.env",
+		BackupRoot:      "/home/deploy/backups/postgres",
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("Validate(safe backup root) error = %v", err)
+	}
+	for _, unsafe := range []string{
+		"/home/deploy/htdocs/site.example.test",
+		"/home/deploy/HTDOCS/backups",
+		"/var/www/public_html/example",
+		"/srv/wwwroot/postgres",
+		"/home/deploy/sites/example",
+		"/home/deploy/sites/example/backups",
+		"/home/deploy/sites/example.nexss-ops-backup",
+		"/home/deploy/apps/sample-app/current",
+		"/home/deploy/apps/sample-app/releases/2026",
+		"/home/deploy/apps/sample-app/incoming",
+		"/home/deploy/apps/sample-app/shared/sample-app.env",
+	} {
+		candidate := base
+		candidate.BackupRoot = unsafe
+		if err := candidate.Validate(); err == nil {
+			t.Errorf("Validate(backup_root=%q) = nil, want rejection", unsafe)
 		}
 	}
 }
@@ -734,14 +770,14 @@ func TestRuntimeValuesResolveRemoteBasePathDefaultAndPreferStoredValue(t *testin
 		t.Fatalf("DATA_DIR = %q, want target-root default %q", got, want)
 	}
 
-	if err := store.Set(context.Background(), "DATA_DIR", "/mnt/ksef-data"); err != nil {
+	if err := store.Set(context.Background(), "DATA_DIR", "/mnt/staging-data"); err != nil {
 		t.Fatal(err)
 	}
 	values, err = adapter.runtimeValues(context.Background(), project, store, profile, "production")
 	if err != nil {
 		t.Fatalf("runtimeValues() with stored override error = %v", err)
 	}
-	if got := values["DATA_DIR"]; got != "/mnt/ksef-data" {
+	if got := values["DATA_DIR"]; got != "/mnt/staging-data" {
 		t.Fatalf("DATA_DIR = %q, want explicit stored value", got)
 	}
 }

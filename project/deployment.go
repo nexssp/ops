@@ -244,6 +244,58 @@ func DefaultTargetProfilesPath() (string, error) {
 // LoadTargetProfiles reads a private, strict YAML file without following
 // symlinks. On Unix, group/world-readable permissions are rejected.
 func LoadTargetProfiles(filePath string) (TargetProfilesFile, error) {
+	return loadTargetProfiles(filePath, ValidateTargetProfiles)
+}
+
+// loadTargetProfilesForEditing allows the target editor to repair an unsafe saved
+// backup path only when removing that path leaves the selected profile valid.
+func loadTargetProfilesForEditing(filePath, targetKey, defaultProfile string) (TargetProfilesFile, error) {
+	return loadTargetProfiles(filePath, func(config TargetProfilesFile) error {
+		if validationErr := ValidateTargetProfiles(config); validationErr == nil {
+			return nil
+		} else {
+			profileName := config.ActiveProfiles[targetKey]
+			if profileName == "" {
+				profileName = defaultProfile
+			}
+			profile, exists := config.Profiles[profileName]
+			if !exists {
+				return validationErr
+			}
+			binding, exists := profile.Projects[targetKey]
+			if !exists || binding.BackupRoot == "" {
+				return validationErr
+			}
+			backupErr := validateBackupRootPath(binding.BackupRoot, binding.Root, binding.PublicRoot, binding.EnvironmentFile)
+			if backupErr == nil {
+				return validationErr
+			}
+
+			candidate := config
+			candidate.Profiles = make(map[string]VPSProfile, len(config.Profiles))
+			for name, existingProfile := range config.Profiles {
+				if name == profileName {
+					candidateProfile := existingProfile
+					candidateProfile.Projects = make(map[string]VPSProjectTarget, len(existingProfile.Projects))
+					for existingTarget, existingBinding := range existingProfile.Projects {
+						if existingTarget == targetKey {
+							existingBinding.BackupRoot = ""
+						}
+						candidateProfile.Projects[existingTarget] = existingBinding
+					}
+					existingProfile = candidateProfile
+				}
+				candidate.Profiles[name] = existingProfile
+			}
+			if remainingErr := ValidateTargetProfiles(candidate); remainingErr != nil {
+				return fmt.Errorf("target profile %q has invalid backup_root: %v; remaining profile validation failed: %w", profileName, backupErr, remainingErr)
+			}
+			return nil
+		}
+	})
+}
+
+func loadTargetProfiles(filePath string, validate func(TargetProfilesFile) error) (TargetProfilesFile, error) {
 	if strings.TrimSpace(filePath) == "" {
 		var err error
 		filePath, err = DefaultTargetProfilesPath()
@@ -299,7 +351,7 @@ func LoadTargetProfiles(filePath string) (TargetProfilesFile, error) {
 		}
 		return TargetProfilesFile{}, fmt.Errorf("parse trailing target profile data")
 	}
-	if err := ValidateTargetProfiles(profiles); err != nil {
+	if err := validate(profiles); err != nil {
 		return TargetProfilesFile{}, err
 	}
 	return profiles, nil
@@ -816,20 +868,8 @@ func (binding VPSProjectTarget) Validate() error {
 		return fmt.Errorf("local_backup_directory must be an absolute local path without control characters")
 	}
 	if binding.BackupRoot != "" {
-		if err := validateRemoteAbsolutePath(binding.BackupRoot); err != nil {
-			return fmt.Errorf("backup_root must be an absolute remote path")
-		}
-		for _, livePath := range []string{
-			path.Join(binding.Root, "releases"),
-			path.Join(binding.Root, "current"),
-			path.Join(binding.Root, "previous"),
-		} {
-			if remotePathTreesOverlap(binding.BackupRoot, livePath) {
-				return fmt.Errorf("backup_root must not overlap releases or current/previous pointers")
-			}
-		}
-		if binding.EnvironmentFile != "" && remotePathTreesOverlap(binding.BackupRoot, binding.EnvironmentFile) {
-			return fmt.Errorf("backup_root must not overlap the runtime environment file")
+		if err := validateBackupRootPath(binding.BackupRoot, binding.Root, binding.PublicRoot, binding.EnvironmentFile); err != nil {
+			return err
 		}
 	}
 	if binding.Service != "" && !systemdServicePattern.MatchString(binding.Service) {
@@ -868,6 +908,49 @@ func (binding VPSProjectTarget) Validate() error {
 	if binding.HealthBaseURL != "" {
 		if err := validateHealthBaseURL(binding.HealthBaseURL); err != nil {
 			return fmt.Errorf("health_base_url %w", err)
+		}
+	}
+	return nil
+}
+
+func remotePathInsidePublicWebDir(remotePath string) bool {
+	cleaned := path.Clean(remotePath)
+	for _, segment := range strings.Split(strings.TrimPrefix(cleaned, "/"), "/") {
+		switch strings.ToLower(segment) {
+		case "htdocs", "public_html", "wwwroot":
+			return true
+		}
+	}
+	return false
+}
+
+func validateBackupRootPath(backupRoot, releaseRoot, publicRoot, environmentFile string) error {
+	if err := validateRemoteAbsolutePath(backupRoot); err != nil {
+		return fmt.Errorf("backup_root must be an absolute remote path")
+	}
+	if remotePathInsidePublicWebDir(backupRoot) {
+		return fmt.Errorf("backup_root must not be inside a public web directory (htdocs)")
+	}
+	if releaseRoot != "" && validateRemoteAbsolutePath(releaseRoot) == nil {
+		for _, livePath := range []string{
+			path.Join(releaseRoot, "releases"),
+			path.Join(releaseRoot, "incoming"),
+			path.Join(releaseRoot, "current"),
+			path.Join(releaseRoot, "previous"),
+		} {
+			if remotePathTreesOverlap(backupRoot, livePath) {
+				return fmt.Errorf("backup_root must not overlap releases, incoming, or current/previous pointers")
+			}
+		}
+	}
+	if publicRoot != "" && validateRemoteAbsolutePath(publicRoot) == nil {
+		if remotePathTreesOverlap(backupRoot, publicRoot) || remotePathTreesOverlap(backupRoot, publicRoot+".nexss-ops-backup") {
+			return fmt.Errorf("backup_root must not overlap public_root")
+		}
+	}
+	if environmentFile != "" && validateRemoteAbsolutePath(environmentFile) == nil {
+		if remotePathTreesOverlap(backupRoot, environmentFile) {
+			return fmt.Errorf("backup_root must not overlap the runtime environment file")
 		}
 	}
 	return nil

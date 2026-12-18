@@ -84,12 +84,13 @@ var safeReleaseIDPattern = regexp.MustCompile(`^(?:[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8
 // VPSReleaseDriver activates immutable code releases over strict-host-key SSH.
 // Remote paths and service names come only from a validated private profile.
 type VPSReleaseDriver struct {
-	SSHPath           string
-	SSHCommandTimeout time.Duration // <= 0 uses defaultSSHCommandTimeout
-	HTTPClient        *http.Client
-	Now               func() time.Time
-	PollInterval      time.Duration
-	HealthAttempts    int
+	SSHPath                  string
+	SSHCommandTimeout        time.Duration // <= 0 uses defaultSSHCommandTimeout
+	sshConnectTimeoutSeconds int           // <= 0 uses 15
+	HTTPClient               *http.Client
+	Now                      func() time.Time
+	PollInterval             time.Duration
+	HealthAttempts           int
 }
 
 func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values, buildValues map[string]string) error {
@@ -820,7 +821,7 @@ func (driver *VPSReleaseDriver) sshWithOptions(ctx context.Context, sshConfig VP
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "GlobalKnownHostsFile=none",
-		"-o", "ConnectTimeout=15",
+		"-o", fmt.Sprintf("ConnectTimeout=%d", driver.connectTimeoutSeconds()),
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=2",
 	)
@@ -883,6 +884,13 @@ func (driver *VPSReleaseDriver) sshWithOptions(ctx context.Context, sshConfig VP
 		return nil, failure
 	}
 	return stdout.Bytes(), nil
+}
+
+func (driver *VPSReleaseDriver) connectTimeoutSeconds() int {
+	if driver != nil && driver.sshConnectTimeoutSeconds > 0 {
+		return driver.sshConnectTimeoutSeconds
+	}
+	return 15
 }
 
 func encodeRemoteEnvironment(environment map[string]string, trailing []byte) ([]byte, error) {

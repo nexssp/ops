@@ -235,7 +235,7 @@ func deployReleaseTestInputs(t *testing.T, confirms []bool) (ProjectContext, *co
 	client := &combinedDeployTestClient{
 		target: releaseTargetSnapshot{
 			fingerprint: strings.Repeat("a", 64),
-			display:     "production — deploy@ops.example.test:2222 — /srv/apps/sample",
+			display:     "production — manual SSH — host ops.example.test, user deploy, port 2222 (display only; strict host-key checking) — /srv/apps/sample",
 		},
 	}
 	return project, client, ui

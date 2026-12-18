@@ -23,6 +23,7 @@ func TestSSHFailureClassificationAndRedaction(t *testing.T) {
 		exitCode          int
 		identityFileState string
 		wantPhrase        string
+		wantRemoteCommand bool
 	}{
 		{
 			name:              "missing host key",
@@ -102,10 +103,18 @@ func TestSSHFailureClassificationAndRedaction(t *testing.T) {
 			wantPhrase: "SSH network or transport connection failed",
 		},
 		{
-			name:       "remote command",
-			stderr:     "remote failure: Permission denied (publickey) at /private/remote-root; fingerprint-marker\n",
-			exitCode:   17,
-			wantPhrase: "remote command failed with exit status 17",
+			name:              "remote command",
+			stderr:            "remote failure: Permission denied (publickey) at /private/remote-root; fingerprint-marker\n",
+			exitCode:          17,
+			wantPhrase:        "remote command failed with exit status 17",
+			wantRemoteCommand: true,
+		},
+		{
+			name:              "remote inspection failure keeps sanitized stderr",
+			stderr:            "sh: line 2: /private/remote-root: Permission denied; SHA256:fingerprint-marker\n",
+			exitCode:          1,
+			wantPhrase:        "remote diagnostic (sanitized): permission denied",
+			wantRemoteCommand: true,
 		},
 		{
 			name:       "ambiguous status 255",
@@ -167,6 +176,9 @@ func TestSSHFailureClassificationAndRedaction(t *testing.T) {
 			if !strings.Contains(err.Error(), test.wantPhrase) {
 				t.Fatalf("ssh() error = %q, want safe classification containing %q", err, test.wantPhrase)
 			}
+			if test.wantRemoteCommand && sshFailureKindOf(err) != sshFailureRemoteCommand {
+				t.Fatalf("ssh() failure kind = %d, want remote command failure", sshFailureKindOf(err))
+			}
 			for _, privateValue := range []string{
 				config.Host,
 				config.User,
@@ -186,6 +198,66 @@ func TestSSHFailureClassificationAndRedaction(t *testing.T) {
 			var exitError *exec.ExitError
 			if !errors.As(err, &exitError) {
 				t.Fatalf("ssh() error chain = %T, want underlying *exec.ExitError", err)
+			}
+		})
+	}
+}
+
+func TestSSHRemoteCommandNextStepUsesSanitizedReason(t *testing.T) {
+	tests := []struct {
+		summary string
+		want    string
+	}{
+		{summary: "permission denied", want: "Check the remote account's access to its home directory and configured paths."},
+		{summary: "command not found", want: "Check that the remote shell provides the required inspection utilities, then retry."},
+		{summary: "", want: "Check that the remote account allows non-interactive shell commands, then retry."},
+	}
+	for _, test := range tests {
+		err := &safeSSHCommandError{kind: sshFailureRemoteCommand, remoteDiagnosticSummary: test.summary}
+		if got := sshRemoteCommandNextStep(err); got != test.want {
+			t.Errorf("sshRemoteCommandNextStep(%q) = %q, want %q", test.summary, got, test.want)
+		}
+	}
+	if got := sshRemoteCommandNextStep(&safeSSHCommandError{kind: sshFailureOther}); got != "" {
+		t.Fatalf("SSH connection/auth failure produced a remote-command next step: %q", got)
+	}
+}
+
+func TestClassifyOpenSSHDiagnosticHostKeyKinds(t *testing.T) {
+	tests := []struct {
+		name       string
+		diagnostic string
+		wantText   string
+		wantKind   sshFailureKind
+	}{
+		{
+			name:       "unknown key",
+			diagnostic: "no ed25519 host key is known for host and you have requested strict checking.",
+			wantText:   "SSH host key is missing from configured known_hosts",
+			wantKind:   sshFailureUnknownHostKey,
+		},
+		{
+			name:       "changed key",
+			diagnostic: "warning: remote host identification has changed!",
+			wantText:   "SSH host key differs from the configured known_hosts entry",
+			wantKind:   sshFailureChangedHostKey,
+		},
+		{
+			name:       "generic verification failure",
+			diagnostic: "host key verification failed.",
+			wantText:   "SSH host-key verification failed",
+			wantKind:   sshFailureHostKeyVerification,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			message, kind := classifyOpenSSHDiagnostic(test.diagnostic, false, sshIdentityFileNotConfigured)
+			if !strings.Contains(message, test.wantText) {
+				t.Fatalf("classification message = %q, want substring %q", message, test.wantText)
+			}
+			if kind != test.wantKind {
+				t.Fatalf("failure kind = %d, want %d", kind, test.wantKind)
 			}
 		})
 	}

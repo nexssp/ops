@@ -24,6 +24,55 @@ func TestRunSetupExitNeverApplies(t *testing.T) {
 	}
 }
 
+func TestRunSetupBackFromTargetProfileChoiceIsCleanCancellation(t *testing.T) {
+	project := testProjectContext(t, minimalTargetSetupManifest())
+	profilesPath := filepath.Join(t.TempDir(), "private", "targets.yml")
+	config := TargetProfilesFile{
+		Version: TargetProfilesVersion,
+		Profiles: map[string]VPSProfile{
+			"production": {
+				SSH: VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
+				Projects: map[string]VPSProjectTarget{
+					"another-project": {Root: "/srv/apps/another-project", HealthBaseURL: "https://another.example.test"},
+				},
+			},
+		},
+	}
+	if err := SaveTargetProfiles(profilesPath, config); err != nil {
+		t.Fatalf("SaveTargetProfiles() error = %v", err)
+	}
+	before, err := os.ReadFile(profilesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEXSS_OPS_TARGETS_FILE", profilesPath)
+	client := &fakeAdapterClient{readinessQueue: [][]Check{{{ID: "vps_target", Status: CheckMissing, Required: true}}}}
+	ui := &fakeSetupUI{interactive: true, selects: []int{0}}
+
+	if err := runSetupForTest(context.Background(), project, client, ui); err != nil {
+		t.Fatalf("runSetupForTest() after explicit Back returned error: %v", err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Action != AdapterReadiness {
+		t.Fatalf("adapter calls = %+v, want only the initial readiness check after cancellation", client.calls)
+	}
+	messages := strings.Join(ui.messages, "\n")
+	for _, want := range []string{"Target setup cancelled", "no application settings were changed"} {
+		if !strings.Contains(strings.ToLower(messages), strings.ToLower(want)) {
+			t.Errorf("cancellation output missing %q: %s", want, messages)
+		}
+	}
+	if strings.Contains(messages, "setup stopped") || strings.Contains(messages, "still incomplete") {
+		t.Fatalf("explicit cancellation was reported as a setup failure: %s", messages)
+	}
+	after, err := os.ReadFile(profilesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("target profiles changed after Back/exit")
+	}
+}
+
 func TestRunSetupShowsProviderTypesAndSettingsStorage(t *testing.T) {
 	manifest := validManifest()
 	manifest.OPS.Setup.Catalog["login"] = catalogSelections("google")

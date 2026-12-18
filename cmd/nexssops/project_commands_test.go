@@ -597,6 +597,9 @@ func TestTargetSetupAcceptsPositionalProjectDirectory(t *testing.T) {
 	if !strings.Contains(output, "Usage: nexssops target [<project-folder> | --project <folder>]") {
 		t.Fatalf("target help = %q, want positional project-folder usage", output)
 	}
+	if !strings.Contains(output, "details are display-only, not a command") || strings.Contains(output, "user@host:port") {
+		t.Fatalf("target help does not clearly label SSH details as display-only: %q", output)
+	}
 }
 
 func TestNativeMenuProjectRejectsGenericLifecycleCommandWithGuidance(t *testing.T) {

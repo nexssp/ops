@@ -491,7 +491,7 @@ func (adapter SharedVPSAdapter) Readiness(ctx context.Context, project ProjectCo
 		checks = append(checks, Check{ID: "runtime_environment", Status: CheckMissing, Message: message, Required: true})
 	}
 	if profileErr == nil && deployment.PostgresBackup != nil && binding.BackupRoot == "" {
-		message := "run `nexssops target` and set Remote backup root (example: /home/<ssh-user>/apps/<project>/backups/postgres) for PostgreSQL snapshots. Code release ZIPs contain code, not database data. Required only while `ops.deployment.postgres_backup` is declared; remove that stanza to opt out"
+		message := "run `nexssops target` and set Remote backup root (example: /home/<ssh-user>/backups/postgres) for PostgreSQL snapshots. Code release ZIPs contain code, not database data. Required only while `ops.deployment.postgres_backup` is declared; remove that stanza to opt out"
 		checks = append(checks, Check{ID: "backup_root", Status: CheckMissing, Message: message, Required: true})
 	}
 	if profileErr == nil && binding.HealthBaseURL == "" {
