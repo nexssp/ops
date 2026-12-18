@@ -1,9 +1,11 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"io/fs"
 	"os"
@@ -94,8 +96,14 @@ func analyzeRoots(roots []string) (*Report, error) {
 			return nil, err
 		}
 
-		for _, extra := range findLocalDependencies(scanDir) {
-			_ = a.walkAndParse(extra)
+		localRoots, err := findLocalDependencies(scanDir)
+		if err != nil {
+			return nil, fmt.Errorf("discover local Go replacements for %q: %w", scanDir, err)
+		}
+		for _, extra := range localRoots {
+			if err := a.walkAndParse(extra); err != nil {
+				return nil, fmt.Errorf("scan local Go replacement %q: %w", extra, err)
+			}
 		}
 	}
 
@@ -135,6 +143,9 @@ func (a *Analyzer) walkAndParse(scanDir string) error {
 		a.seenFiles[clean] = true
 
 		fileNode, parseErr := parser.ParseFile(a.fset, path, nil, parser.ParseComments)
+		if parseErr != nil {
+			a.diagnostics = append(a.diagnostics, goParseDiagnostic(path, parseErr))
+		}
 		if parseErr == nil && fileNode != nil {
 			files = append(files, fileNode)
 			a.fileCount++
@@ -156,6 +167,21 @@ func (a *Analyzer) walkAndParse(scanDir string) error {
 	}
 
 	return nil
+}
+
+func goParseDiagnostic(path string, parseErr error) Diagnostic {
+	diagnostic := Diagnostic{
+		Severity:   SeverityError,
+		Rule:       "go/parse",
+		Message:    "Go source could not be parsed: " + parseErr.Error(),
+		Suggestion: "Fix the reported Go syntax or file-access error before generating an API contract.",
+		File:       path,
+	}
+	var parseErrors scanner.ErrorList
+	if errors.As(parseErr, &parseErrors) && len(parseErrors) > 0 {
+		diagnostic.Line = parseErrors[0].Pos.Line
+	}
+	return diagnostic
 }
 
 func (a *Analyzer) buildReport() *Report {

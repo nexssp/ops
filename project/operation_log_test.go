@@ -1,10 +1,13 @@
 package project
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -249,5 +252,49 @@ func TestOperationLogStoreRejectsRelativeAndSymlinkDirectories(t *testing.T) {
 	}
 	if _, err := store.List(); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("List() through a symlink directory error = %v, want a symlink rejection", err)
+	}
+}
+
+func TestOperationLogFailuresKeepFilesystemAndInitializationCauses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("filesystem error code assertion is Unix-specific")
+	}
+	parent := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(parent, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewOperationLogStore(filepath.Join(parent, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ensureDirectory(); err == nil || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("ensureDirectory() error = %v, want wrapped not-a-directory cause", err)
+	}
+
+	commandFailure := errors.New("remote command failed")
+	configFailure := errors.New("configuration directory unavailable")
+	driver := &VPSReleaseDriver{operationLogInitErr: configFailure}
+	wrapped := driver.persistOperationFailure(context.Background(), commandFailure, OperationLogEntry{Operation: "test", Command: "test"}, nil)
+	if !errors.Is(wrapped, commandFailure) || !errors.Is(wrapped, configFailure) || !strings.Contains(wrapped.Error(), "Local diagnostic log unavailable") {
+		t.Fatalf("persistOperationFailure() error = %v, want both command and log initialization causes", wrapped)
+	}
+}
+
+func TestRemoteCommandOutputIsSanitizedAndKeepsFailureCause(t *testing.T) {
+	cause := errors.New("remote hook exited unsuccessfully")
+	output := []byte("password=hook-secret uri=postgres://user:uri-secret@10.2.3.4/ledger private-address 10.2.3.5 configured-secret\x1b[31m failed")
+	wrapped := includeRemoteCommandOutput(cause, output, map[string]string{"APP_TOKEN": "configured-secret"})
+	if !errors.Is(wrapped, cause) {
+		t.Fatalf("includeRemoteCommandOutput() error = %v, want original cause", wrapped)
+	}
+	for _, secret := range []string{"hook-secret", "uri-secret", "10.2.3.4", "10.2.3.5", "ledger", "configured-secret", "\x1b[31m"} {
+		if strings.Contains(wrapped.Error(), secret) {
+			t.Errorf("surfaced remote output contains sensitive value %q: %v", secret, wrapped)
+		}
+	}
+	for _, marker := range []string{"[redacted]", "[connection URI redacted]", "[private address]"} {
+		if !strings.Contains(wrapped.Error(), marker) {
+			t.Errorf("surfaced remote output lacks sanitization marker %q: %v", marker, wrapped)
+		}
 	}
 }

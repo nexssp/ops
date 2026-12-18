@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1538,9 +1539,14 @@ func TestRecoveryFailureIsReturnedToTheCaller(t *testing.T) {
 	if pointerRestored {
 		t.Fatal("recoverRuntime() pointerRestored = true, want false")
 	}
-	adapterErr, ok := err.(AdapterError)
-	if !ok || adapterErr.Code != "recovery_failed" {
+	var adapterErr AdapterError
+	if !errors.As(err, &adapterErr) || adapterErr.Code != "recovery_failed" {
 		t.Fatalf("recoverRuntime() error = %v, want recovery_failed", err)
+	}
+	for _, cause := range []string{"restore previous code release pointer", "restart project service during recovery"} {
+		if !strings.Contains(err.Error(), cause) {
+			t.Errorf("recoverRuntime() error = %v, want visible cause %q", err, cause)
+		}
 	}
 }
 

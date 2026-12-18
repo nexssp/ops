@@ -17,10 +17,8 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
-	"unicode"
 )
 
 const (
@@ -154,7 +152,7 @@ func (driver *VPSReleaseDriver) Backup(ctx context.Context, project ProjectConte
 	}
 	backupID, err := driver.newReleaseID()
 	if err != nil {
-		return fmt.Errorf("create backup identifier")
+		return fmt.Errorf("create backup identifier: %w", err)
 	}
 	return driver.runConfiguredBackup(ctx, project, profile, binding, values, "manual", backupID, path.Join(binding.Root, "current"))
 }
@@ -168,7 +166,7 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
 		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
-			return fmt.Errorf("site-user systemd manager or service is unavailable")
+			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
 	if len(values) == 0 {
@@ -185,41 +183,51 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 	defer clear(contents)
 	id, err := driver.newReleaseID()
 	if err != nil {
-		return fmt.Errorf("create environment update identifier")
+		return fmt.Errorf("create environment update identifier: %w", err)
 	}
 	previous := binding.EnvironmentFile + ".ops-previous"
 	temporary := binding.EnvironmentFile + ".ops-update-" + id
 	backupTemporary := binding.EnvironmentFile + ".ops-previous-new-" + id
 	if err := driver.installEnvironmentUpdate(ctx, profile.SSH, binding.EnvironmentFile, previous, temporary, backupTemporary, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, contents); err != nil {
-		return fmt.Errorf("install external runtime environment update")
+		return fmt.Errorf("install external runtime environment update: %w", err)
 	}
 	if err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err == nil {
 		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
+		failure := fmt.Errorf("environment update failed health verification: %w", err)
+		var recoveryFailures []error
 		if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, previous); restoreErr != nil {
-			return AdapterError{Code: "recovery_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("restore previous runtime environment: %w", restoreErr))
 		}
 		if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
-			return AdapterError{Code: "recovery_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("restart project service after environment restore: %w", restoreErr))
 		}
 		if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
-			return AdapterError{Code: "recovery_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("verify health after environment restore: %w", restoreErr))
 		}
-		return fmt.Errorf("environment update failed health verification; previous environment was restored")
+		if len(recoveryFailures) > 0 {
+			return errors.Join(failure, recoveryFailedWithCauses(recoveryFailures...))
+		}
+		return fmt.Errorf("%w; previous environment was restored", failure)
 	}
 	if releasePath != "" {
 		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, releasePath, binding.EnvironmentFile, contents); err != nil {
+			failure := fmt.Errorf("save runtime environment revision for the active code release: %w", err)
+			var recoveryFailures []error
 			if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, previous); restoreErr != nil {
-				return AdapterError{Code: "recovery_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("restore previous runtime environment: %w", restoreErr))
 			}
 			if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
-				return AdapterError{Code: "recovery_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("restart project service after environment restore: %w", restoreErr))
 			}
 			if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
-				return AdapterError{Code: "recovery_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("verify health after environment restore: %w", restoreErr))
 			}
-			return fmt.Errorf("runtime environment revision could not be saved for the active code release; previous environment was restored")
+			if len(recoveryFailures) > 0 {
+				return errors.Join(failure, recoveryFailedWithCauses(recoveryFailures...))
+			}
+			return fmt.Errorf("%w; previous environment was restored", failure)
 		}
 	}
 	return nil
@@ -234,7 +242,7 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
 		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
-			return fmt.Errorf("site-user systemd manager or service is unavailable")
+			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
 	releasePath, err := driver.syncCurrentEnvironmentRevision(ctx, profile.SSH, binding)
@@ -243,54 +251,64 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 	}
 	id, err := driver.newReleaseID()
 	if err != nil {
-		return fmt.Errorf("create environment undo identifier")
+		return fmt.Errorf("create environment undo identifier: %w", err)
 	}
 	previous := binding.EnvironmentFile + ".ops-previous"
 	currentBackup := binding.EnvironmentFile + ".ops-undo-current-" + id
 	restoredTemporary := binding.EnvironmentFile + ".ops-undo-new-" + id
 	if err := driver.stageEnvironmentUndo(ctx, profile.SSH, binding.EnvironmentFile, previous, currentBackup, restoredTemporary); err != nil {
-		return fmt.Errorf("previous environment snapshot is unavailable or unsafe")
+		return fmt.Errorf("previous environment snapshot is unavailable or unsafe: %w", err)
 	}
 	if err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err == nil {
 		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
+		failure := fmt.Errorf("environment undo failed health verification: %w", err)
+		var recoveryFailures []error
 		if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, currentBackup); restoreErr != nil {
-			return AdapterError{Code: "recovery_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("restore current runtime environment: %w", restoreErr))
 		}
 		if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
-			return AdapterError{Code: "recovery_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("restart project service after environment restore: %w", restoreErr))
 		}
 		if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
-			return AdapterError{Code: "recovery_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("verify health after environment restore: %w", restoreErr))
 		}
 		if cleanupErr := driver.removeRemote(ctx, profile.SSH, currentBackup); cleanupErr != nil {
-			return AdapterError{Code: "cleanup_failed"}
+			recoveryFailures = append(recoveryFailures, fmt.Errorf("remove current environment backup: %w", cleanupErr))
 		}
-		return fmt.Errorf("environment undo failed health verification; current environment was restored")
+		if len(recoveryFailures) > 0 {
+			return errors.Join(failure, recoveryFailedWithCauses(recoveryFailures...))
+		}
+		return fmt.Errorf("%w; current environment was restored", failure)
 	}
 	if releasePath != "" {
 		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, releasePath, binding.EnvironmentFile, nil); err != nil {
+			failure := fmt.Errorf("save runtime environment revision for the active code release: %w", err)
+			var recoveryFailures []error
 			if restoreErr := driver.restoreEnvironment(ctx, profile.SSH, binding.EnvironmentFile, currentBackup); restoreErr != nil {
-				return AdapterError{Code: "recovery_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("restore current runtime environment: %w", restoreErr))
 			}
 			if restoreErr := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); restoreErr != nil {
-				return AdapterError{Code: "recovery_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("restart project service after environment restore: %w", restoreErr))
 			}
 			if restoreErr := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); restoreErr != nil {
-				return AdapterError{Code: "recovery_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("verify health after environment restore: %w", restoreErr))
 			}
 			if cleanupErr := driver.removeRemote(ctx, profile.SSH, currentBackup); cleanupErr != nil {
-				return AdapterError{Code: "cleanup_failed"}
+				recoveryFailures = append(recoveryFailures, fmt.Errorf("remove current environment backup: %w", cleanupErr))
 			}
-			return fmt.Errorf("runtime environment revision could not be saved for the active code release; current environment was restored")
+			if len(recoveryFailures) > 0 {
+				return errors.Join(failure, recoveryFailedWithCauses(recoveryFailures...))
+			}
+			return fmt.Errorf("%w; current environment was restored", failure)
 		}
 	}
 	if err := driver.removeRemote(ctx, profile.SSH, previous); err != nil {
-		return AdapterError{Code: "cleanup_failed"}
+		return errors.Join(AdapterError{Code: "cleanup_failed"}, fmt.Errorf("remove consumed previous environment snapshot: %w", err))
 	}
 	if err := driver.removeRemote(ctx, profile.SSH, currentBackup); err != nil {
-		return AdapterError{Code: "cleanup_failed"}
+		return errors.Join(AdapterError{Code: "cleanup_failed"}, fmt.Errorf("remove current environment backup: %w", err))
 	}
 	return nil
 }
@@ -364,7 +382,7 @@ func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project
 		}
 		backupAttemptID, err := driver.newReleaseID()
 		if err != nil {
-			return fmt.Errorf("create PostgreSQL backup attempt identifier")
+			return fmt.Errorf("create PostgreSQL backup attempt identifier: %w", err)
 		}
 		backupName := backupAttemptID
 		program := "export NEXSS_OPS_BACKUP_NAME=" + shellQuote(backupName) + "\n" + remotePostgresBackupScript
@@ -407,6 +425,14 @@ func configuredBackupFailure(cause error) error {
 	return fmt.Errorf("configured backup failed: %w; Next: %s", cause, nextStep)
 }
 
+func (driver *VPSReleaseDriver) rollbackFailure(ctx context.Context, profile VPSProfile, deployment *DeploymentSpec, binding VPSProjectTarget, currentPath, current, environmentBackup, phase string, cause error) error {
+	failure := fmt.Errorf("%s: %w", phase, cause)
+	if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
+		return errors.Join(failure, fmt.Errorf("recover after failed code rollback: %w", recoveryErr))
+	}
+	return failure
+}
+
 func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string) error {
 	deployment := project.Manifest.OPS.Deployment
 	if deployment == nil {
@@ -414,7 +440,7 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
 		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
-			return fmt.Errorf("site-user systemd manager or service is unavailable")
+			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
 	root := binding.Root
@@ -437,7 +463,7 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	if hasConfiguredBackup(deployment) {
 		backupID, err := driver.newReleaseID()
 		if err != nil {
-			return fmt.Errorf("create rollback backup identifier")
+			return fmt.Errorf("create rollback backup identifier: %w", err)
 		}
 		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "rollback", backupID, currentPath); err != nil {
 			return fmt.Errorf("pre-rollback backup failed; code was not changed: %w", err)
@@ -447,39 +473,30 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	if binding.EnvironmentFile != "" {
 		rollbackID, err := driver.newReleaseID()
 		if err != nil {
-			return fmt.Errorf("create environment rollback identifier")
+			return fmt.Errorf("create environment rollback identifier: %w", err)
 		}
 		environmentBackup = binding.EnvironmentFile + ".ops-code-rollback-" + rollbackID
 		if err := driver.applyReleaseEnvironment(ctx, profile.SSH, previous, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, rollbackID); err != nil {
-			return fmt.Errorf("previous code release has no usable runtime environment revision; rollback was not activated; deploy that code with the updated OPS and selected target profile to record its environment")
+			return fmt.Errorf("previous code release has no usable runtime environment revision; rollback was not activated; deploy that code with the updated OPS and selected target profile to record its environment: %w", err)
 		}
 	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, previous); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("activate previous code release")
+		return driver.rollbackFailure(ctx, profile, deployment, binding, currentPath, current, environmentBackup, "activate previous code release", err)
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("restart project service after code rollback")
+		return driver.rollbackFailure(ctx, profile, deployment, binding, currentPath, current, environmentBackup, "restart project service after code rollback", err)
 	}
 	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
-		if _, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, current, environmentBackup, environmentBackup != ""); recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("project health check did not pass after code rollback")
+		return driver.rollbackFailure(ctx, profile, deployment, binding, currentPath, current, environmentBackup, "project health check did not pass after code rollback", err)
 	}
 	if environmentBackup != "" {
 		if err := driver.removeRemote(ctx, profile.SSH, environmentBackup); err != nil {
-			return AdapterError{Code: "cleanup_failed"}
+			return errors.Join(AdapterError{Code: "cleanup_failed"}, fmt.Errorf("remove rollback environment backup: %w", err))
 		}
 	}
 	if current != "" {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, current); err != nil {
-			return AdapterError{Code: "active_release_pointer_warning"}
+			return errors.Join(AdapterError{Code: "active_release_pointer_warning"}, fmt.Errorf("record previous code release pointer: %w", err))
 		}
 	}
 	return nil
@@ -576,19 +593,25 @@ func buildEnvironment(values map[string]string) []string {
 func safeProjectDirectory(projectDir, relative string) (string, error) {
 	base, err := filepath.EvalSymlinks(projectDir)
 	if err != nil {
-		return "", fmt.Errorf("resolve project directory for build")
+		return "", fmt.Errorf("resolve project directory for build: %w", err)
 	}
 	requested := filepath.Join(base, filepath.FromSlash(relative))
 	resolved, err := filepath.EvalSymlinks(requested)
 	if err != nil {
-		return "", fmt.Errorf("declared build directory is unavailable")
+		return "", fmt.Errorf("resolve declared build directory: %w", err)
 	}
 	rel, err := filepath.Rel(base, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil {
+		return "", fmt.Errorf("check declared build directory boundary: %w", err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("declared build directory escapes the project")
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
+	if err != nil {
+		return "", fmt.Errorf("inspect declared build directory: %w", err)
+	}
+	if !info.IsDir() {
 		return "", fmt.Errorf("declared build directory must exist and be a directory")
 	}
 	return resolved, nil
@@ -597,7 +620,10 @@ func safeProjectDirectory(projectDir, relative string) (string, error) {
 func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 	root := filepath.Join(projectDir, filepath.FromSlash(spec.Path))
 	info, err := os.Lstat(root)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
+		return nil, fmt.Errorf("inspect declared artifact path: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("declared artifact path is unavailable or is a symlink")
 	}
 	if !info.IsDir() {
@@ -605,13 +631,17 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return nil, fmt.Errorf("resolve declared artifact path")
+		return nil, fmt.Errorf("resolve declared artifact path: %w", err)
 	}
 	base, err := filepath.EvalSymlinks(projectDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve project directory")
+		return nil, fmt.Errorf("resolve project directory: %w", err)
 	}
-	if relative, err := filepath.Rel(base, root); err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+	relative, err := filepath.Rel(base, root)
+	if err != nil {
+		return nil, fmt.Errorf("check artifact path boundary: %w", err)
+	}
+	if relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("artifact path escapes project directory")
 	}
 	var output bytes.Buffer
@@ -627,11 +657,11 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 	}
 	err = filepath.WalkDir(root, func(filePath string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			return fmt.Errorf("walk artifact entry %q: %w", safeTerminalText(filePath), walkErr)
 		}
 		projectRelative, err := filepath.Rel(base, filePath)
 		if err != nil {
-			return err
+			return fmt.Errorf("resolve artifact entry path: %w", err)
 		}
 		projectRelative = filepath.ToSlash(projectRelative)
 		if artifactExcluded(projectRelative, spec.Exclude) {
@@ -642,7 +672,7 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		}
 		relative, err := filepath.Rel(root, filePath)
 		if err != nil {
-			return err
+			return fmt.Errorf("resolve artifact-relative path: %w", err)
 		}
 		if relative == "." {
 			return nil
@@ -657,10 +687,13 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return fmt.Errorf("inspect artifact entry %q: %w", safeTerminalText(relative), err)
 		}
 		pathInfo, err := os.Lstat(filePath)
-		if err != nil || !os.SameFile(info, pathInfo) {
+		if err != nil {
+			return fmt.Errorf("recheck artifact entry %q: %w", safeTerminalText(relative), err)
+		}
+		if !os.SameFile(info, pathInfo) {
 			return fmt.Errorf("artifact entry changed during packaging")
 		}
 		info = pathInfo
@@ -672,26 +705,27 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		if !info.IsDir() {
 			file, err = os.Open(filePath)
 			if err != nil {
-				return err
+				return fmt.Errorf("open artifact file %q: %w", safeTerminalText(relative), err)
 			}
 			openedInfo, err = file.Stat()
-			if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) || openedInfo.Size() != info.Size() {
-				_ = file.Close()
-				return fmt.Errorf("artifact file changed while opening")
+			if err != nil {
+				return errors.Join(fmt.Errorf("inspect opened artifact file %q: %w", safeTerminalText(relative), err), closeArtifactFile(file))
+			}
+			if !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) || openedInfo.Size() != info.Size() {
+				return errors.Join(fmt.Errorf("artifact file changed while opening"), closeArtifactFile(file))
 			}
 			info = openedInfo
 			includedBytes += info.Size()
 			if includedBytes > maxDeploymentArtifactBytes {
-				_ = file.Close()
-				return fmt.Errorf("artifact exceeds the deployment size limit")
+				return errors.Join(fmt.Errorf("artifact exceeds the deployment size limit"), closeArtifactFile(file))
 			}
 		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			if file != nil {
-				_ = file.Close()
+				return errors.Join(fmt.Errorf("create archive header for %q: %w", safeTerminalText(relative), err), closeArtifactFile(file))
 			}
-			return err
+			return fmt.Errorf("create archive header for %q: %w", safeTerminalText(relative), err)
 		}
 		header.Name = relative
 		header.Uid, header.Gid = 0, 0
@@ -708,9 +742,9 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		}
 		if err := writer.WriteHeader(header); err != nil {
 			if file != nil {
-				_ = file.Close()
+				return errors.Join(fmt.Errorf("write archive header for %q: %w", safeTerminalText(relative), err), closeArtifactFile(file))
 			}
-			return err
+			return fmt.Errorf("write archive header for %q: %w", safeTerminalText(relative), err)
 		}
 		if info.IsDir() {
 			return nil
@@ -718,14 +752,20 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 		_, copyErr := io.CopyN(writer, file, info.Size())
 		afterInfo, statErr := file.Stat()
 		closeErr := file.Close()
+		var fileFailures []error
 		if copyErr != nil {
-			return copyErr
+			fileFailures = append(fileFailures, fmt.Errorf("copy artifact file %q into archive: %w", safeTerminalText(relative), copyErr))
 		}
-		if statErr != nil || afterInfo.Size() != openedInfo.Size() || !afterInfo.ModTime().Equal(openedInfo.ModTime()) {
-			return fmt.Errorf("artifact file changed while packaging")
+		if statErr != nil {
+			fileFailures = append(fileFailures, fmt.Errorf("recheck artifact file %q after packaging: %w", safeTerminalText(relative), statErr))
+		} else if afterInfo.Size() != openedInfo.Size() || !afterInfo.ModTime().Equal(openedInfo.ModTime()) {
+			fileFailures = append(fileFailures, fmt.Errorf("artifact file changed while packaging"))
 		}
 		if closeErr != nil {
-			return closeErr
+			fileFailures = append(fileFailures, fmt.Errorf("close artifact file %q: %w", safeTerminalText(relative), closeErr))
+		}
+		if len(fileFailures) > 0 {
+			return errors.Join(fileFailures...)
 		}
 		included++
 		return nil
@@ -741,17 +781,34 @@ func packageArtifact(projectDir string, spec ArtifactSpec) ([]byte, error) {
 	if err == nil && included == 0 {
 		err = fmt.Errorf("artifact directory contains no regular files")
 	}
-	if closeErr := writer.Close(); err == nil {
-		err = closeErr
+	if closeErr := writer.Close(); closeErr != nil {
+		closeErr = fmt.Errorf("close deployment archive: %w", closeErr)
+		if err == nil {
+			err = closeErr
+		} else {
+			err = errors.Join(err, closeErr)
+		}
 	}
-	if closeErr := compressor.Close(); err == nil {
-		err = closeErr
+	if closeErr := compressor.Close(); closeErr != nil {
+		closeErr = fmt.Errorf("close deployment compressor: %w", closeErr)
+		if err == nil {
+			err = closeErr
+		} else {
+			err = errors.Join(err, closeErr)
+		}
 	}
 	if err != nil {
 		clear(output.Bytes())
 		return nil, fmt.Errorf("package deployment artifact: %w", err)
 	}
 	return output.Bytes(), nil
+}
+
+func closeArtifactFile(file *os.File) error {
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close artifact file: %w", err)
+	}
+	return nil
 }
 
 func artifactExcluded(relative string, excludes []string) bool {
@@ -857,28 +914,13 @@ func includeRemoteCommandOutput(err error, output []byte, environment map[string
 	if len(output) == 0 {
 		return err
 	}
-	text := strings.ToValidUTF8(string(output), "�")
 	values := make([]string, 0, len(environment))
 	for _, value := range environment {
 		if value != "" {
 			values = append(values, value)
 		}
 	}
-	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
-	if len(values) > 0 {
-		pairs := make([]string, 0, len(values)*2)
-		for _, value := range values {
-			pairs = append(pairs, value, "[configured value redacted]")
-		}
-		text = strings.NewReplacer(pairs...).Replace(text)
-	}
-	text = strings.Map(func(char rune) rune {
-		if unicode.IsControl(char) && char != '\n' && char != '\t' {
-			return ' '
-		}
-		return char
-	}, text)
-	text = strings.TrimSpace(text)
+	text := strings.TrimSpace(redactOperationLogText(string(output), values))
 	if text == "" {
 		return err
 	}
@@ -1091,49 +1133,55 @@ func (driver *VPSReleaseDriver) restoreCurrent(ctx context.Context, sshConfig VP
 }
 
 func (driver *VPSReleaseDriver) abortUnactivated(ctx context.Context, sshConfig VPSSSHConfig, releasePath string, binding VPSProjectTarget, environmentBackup string) error {
-	failed := false
+	var failures []error
 	if err := driver.removeRemote(ctx, sshConfig, releasePath); err != nil {
-		failed = true
+		failures = append(failures, fmt.Errorf("remove unactivated release: %w", err))
 	}
 	if environmentBackup != "" {
 		if err := driver.restoreEnvironment(ctx, sshConfig, binding.EnvironmentFile, environmentBackup); err != nil {
-			failed = true
+			failures = append(failures, fmt.Errorf("restore previous runtime environment: %w", err))
 		}
 	}
-	if failed {
-		return AdapterError{Code: "recovery_failed"}
+	if len(failures) > 0 {
+		return recoveryFailedWithCauses(failures...)
 	}
 	return nil
 }
 
+func recoveryFailedWithCauses(causes ...error) error {
+	failures := append([]error{AdapterError{Code: "recovery_failed"}}, causes...)
+	return errors.Join(failures...)
+}
+
 func (driver *VPSReleaseDriver) recoverRuntime(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, health HealthCheckSpec, binding VPSProjectTarget, currentPath, oldCurrent, environmentBackup string, restoreEnvironment bool) (bool, error) {
-	failed := false
+	var failures []error
 	if restoreEnvironment && environmentBackup != "" {
 		if err := driver.restoreEnvironment(ctx, sshConfig, binding.EnvironmentFile, environmentBackup); err != nil {
-			failed = true
+			failures = append(failures, fmt.Errorf("restore previous runtime environment: %w", err))
 		}
 	}
-	pointerRestored := driver.restoreCurrent(ctx, sshConfig, currentPath, oldCurrent) == nil
-	if !pointerRestored {
-		failed = true
+	pointerErr := driver.restoreCurrent(ctx, sshConfig, currentPath, oldCurrent)
+	pointerRestored := pointerErr == nil
+	if pointerErr != nil {
+		failures = append(failures, fmt.Errorf("restore previous code release pointer: %w", pointerErr))
 	}
 	publicRootRestored := false
 	if pointerRestored {
 		if err := driver.recoverPublicRoot(ctx, sshConfig, runtime, binding, oldCurrent != ""); err != nil {
-			failed = true
+			failures = append(failures, fmt.Errorf("restore previous public root: %w", err))
 		} else {
 			publicRootRestored = true
 		}
 	}
 	if err := driver.restartRuntime(ctx, sshConfig, runtime, binding.Service); err != nil {
-		failed = true
+		failures = append(failures, fmt.Errorf("restart project service during recovery: %w", err))
 	} else if health.Path != "" && publicRootRestored {
 		if err := driver.waitRuntimeHealth(ctx, sshConfig, health, binding.HealthBaseURL); err != nil {
-			failed = true
+			failures = append(failures, fmt.Errorf("verify project health during recovery: %w", err))
 		}
 	}
-	if failed {
-		return pointerRestored, AdapterError{Code: "recovery_failed"}
+	if len(failures) > 0 {
+		return pointerRestored, recoveryFailedWithCauses(failures...)
 	}
 	return pointerRestored, nil
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"golang.org/x/mod/modfile"
 )
 
 type PackageInfo struct {
@@ -64,37 +66,58 @@ func getPackageInfo(filePath, pkgName string) PackageInfo {
 	return info
 }
 
-func findLocalDependencies(baseDir string) []string {
-	var dirs []string
-	seen := map[string]bool{filepath.Clean(baseDir): true}
-
-	if data, err := os.ReadFile(filepath.Join(baseDir, "go.mod")); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "replace ") {
-				parts := strings.Fields(line)
-				for i, p := range parts {
-					if p == "=>" && i+1 < len(parts) {
-						target := parts[i+1]
-						if strings.HasPrefix(target, ".") || strings.HasPrefix(target, "/") {
-							absTarget, _ := filepath.Abs(filepath.Join(baseDir, target))
-							if !seen[absTarget] {
-								if fi, err := os.Stat(absTarget); err == nil && fi.IsDir() {
-									seen[absTarget] = true
-									dirs = append(dirs, absTarget)
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+func findLocalDependencies(baseDir string) ([]string, error) {
+	base, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve module directory %q: %w", baseDir, err)
 	}
-	return dirs
+	data, err := os.ReadFile(filepath.Join(base, "go.mod"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read go.mod in %q: %w", base, err)
+	}
+	module, err := modfile.Parse(filepath.Join(base, "go.mod"), data, nil)
+	if err != nil {
+		return nil, fmt.Errorf("parse go.mod in %q: %w", base, err)
+	}
+
+	seen := map[string]bool{filepath.Clean(base): true}
+	dirs := make([]string, 0, len(module.Replace))
+	for _, replacement := range module.Replace {
+		localPath := replacement.New.Path
+		if replacement.New.Version != "" || !(filepath.IsAbs(localPath) || strings.HasPrefix(localPath, ".")) {
+			continue
+		}
+		target := filepath.Clean(filepath.Join(base, filepath.FromSlash(localPath)))
+		if seen[target] {
+			continue
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			return nil, fmt.Errorf("inspect local module replacement %q from go.mod: %w", replacement.New.Path, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("local module replacement %q from go.mod is not a directory", replacement.New.Path)
+		}
+		seen[target] = true
+		dirs = append(dirs, target)
+	}
+	return dirs, nil
 }
 
 // LocalDependencyRoots returns local replacement directories discovered from
-// a root's go.mod, matching the source roots used by AnalyzeGoAll.
+// a root's go.mod, matching the source roots used by AnalyzeGoAll. Use
+// LocalDependencyRootsWithError when discovery failures must be reported.
 func LocalDependencyRoots(root string) []string {
+	roots, _ := findLocalDependencies(root)
+	return roots
+}
+
+// LocalDependencyRootsWithError returns local replacement directories and
+// reports malformed go.mod files or unavailable local replacements.
+func LocalDependencyRootsWithError(root string) ([]string, error) {
 	return findLocalDependencies(root)
 }
 

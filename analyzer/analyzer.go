@@ -61,7 +61,11 @@ func AnalyzeAll(roots ...string) (*Report, error) {
 		if err := flow.scanEmbeddedDSL(scanDir); err != nil {
 			return nil, err
 		}
-		for _, extra := range core.LocalDependencyRoots(scanDir) {
+		extraRoots, err := core.LocalDependencyRootsWithError(scanDir)
+		if err != nil {
+			return nil, fmt.Errorf("discover local module replacements for %q: %w", scanDir, err)
+		}
+		for _, extra := range extraRoots {
 			if err := flow.scanEmbeddedDSL(extra); err != nil {
 				return nil, err
 			}

@@ -213,6 +213,47 @@ func TestTerminalUIReadsConsecutivePromptChoicePromptLines(t *testing.T) {
 	}
 }
 
+func TestTerminalUIPromptShowsRequiredFormatGuidance(t *testing.T) {
+	input, err := os.CreateTemp(t.TempDir(), "format-prompt-input-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if _, err := input.WriteString("abcd\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	output, err := os.CreateTemp(t.TempDir(), "format-prompt-output-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+
+	ui := &TerminalUI{input: input, output: output, interactive: true}
+	value, err := ui.Prompt(Setting{
+		Label: "Backup key", Type: SettingString, Required: true,
+		Description: "Used for encrypted snapshots", Format: "64 hexadecimal characters (32 bytes)",
+	})
+	if err != nil || value != "abcd" {
+		t.Fatalf("Prompt() = (%q, %v), want the supplied value", value, err)
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := io.ReadAll(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(contents)
+	for _, want := range []string{"Used for encrypted snapshots", "Required format: 64 hexadecimal characters (32 bytes)", "Value:"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("prompt = %q, want it to include %q", text, want)
+		}
+	}
+}
+
 func TestTerminalUISelectDiscardsOversizedInputWithoutLeakingIt(t *testing.T) {
 	const pasted = "ghp_example_private_token_that_must_not_appear"
 	for _, test := range []struct {

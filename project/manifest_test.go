@@ -495,6 +495,66 @@ func TestValidateValue(t *testing.T) {
 	}
 }
 
+func TestSettingFormatConstraintIsLoadedAndValidatedWithoutEchoingValues(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: format-validation
+ops:
+  version: 1
+  adapter: sample
+  setup:
+    settings:
+      - id: BACKUP_KEY
+        label: Backup key
+        type: string
+        required: true
+        secret: true
+        format: 64 hexadecimal characters (32 bytes)
+        pattern: '[0-9A-Fa-f]{64}'
+`)
+	manifest, err := Load(projectDir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	setting := manifest.OPS.Setup.Settings[0]
+	if setting.Format != "64 hexadecimal characters (32 bytes)" || setting.Pattern != "[0-9A-Fa-f]{64}" {
+		t.Fatalf("loaded format constraint = (%q, %q), want the declared guidance and pattern", setting.Format, setting.Pattern)
+	}
+	if err := ValidateValue(setting, strings.Repeat("a", 64)); err != nil {
+		t.Fatalf("ValidateValue(valid key) error = %v", err)
+	}
+	for _, value := range []string{strings.Repeat("a", 63), strings.Repeat("g", 64), strings.Repeat("a", 65)} {
+		err := ValidateValue(setting, value)
+		if err == nil || !strings.Contains(err.Error(), setting.Format) {
+			t.Errorf("ValidateValue(invalid key) error = %v, want format guidance %q", err, setting.Format)
+		}
+		if err != nil && strings.Contains(err.Error(), value) {
+			t.Errorf("validation error exposed the submitted secret value: %v", err)
+		}
+	}
+}
+
+func TestValidateRejectsIncompleteOrInvalidSettingFormatConstraints(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		setting Setting
+		wantErr string
+	}{
+		{name: "missing pattern", setting: Setting{ID: "KEY", Label: "Key", Type: SettingString, Format: "64 hexadecimal characters"}, wantErr: "both format and pattern"},
+		{name: "missing guidance", setting: Setting{ID: "KEY", Label: "Key", Type: SettingString, Pattern: "[0-9a-f]{64}"}, wantErr: "both format and pattern"},
+		{name: "invalid pattern", setting: Setting{ID: "KEY", Label: "Key", Type: SettingString, Format: "hexadecimal", Pattern: "["}, wantErr: "invalid format pattern"},
+		{name: "non-string type", setting: Setting{ID: "KEY", Label: "Key", Type: SettingInteger, Format: "hexadecimal", Pattern: "[0-9a-f]+"}, wantErr: "only supported for string settings"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := validManifest()
+			manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, test.setting)
+			if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("Validate() error = %v, want substring %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateSettingEnumAndDefaults(t *testing.T) {
 	manifest := validManifest()
 	manifest.OPS.Setup.Settings = append(manifest.OPS.Setup.Settings, Setting{

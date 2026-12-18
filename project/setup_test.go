@@ -216,8 +216,73 @@ func TestRunDeployCallsAdapterWhenRequiredChecksAreReady(t *testing.T) {
 		t.Fatalf("RunDeploy() error = %v", err)
 	}
 	if got := actions(client.calls); len(got) != 2 || got[0] != AdapterReadiness || got[1] != AdapterDeploy {
-		t.Fatalf("adapter action sequence = %v", got)
+		t.Fatalf("adapter action sequence = %v, want readiness then AdapterDeploy", got)
 	}
+}
+
+func TestRunDeployStopsAfterAnyFailedReleasePhase(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		failureAt  string
+		wantEvents string
+	}{
+		{name: "build", failureAt: "build", wantEvents: "build"},
+		{name: "upload", failureAt: "upload", wantEvents: "build,upload"},
+		{name: "activation", failureAt: "activate", wantEvents: "build,upload,activate"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := testProjectContext(t, deploymentTestManifest())
+			failure := errors.New(test.failureAt + " failed")
+			client := &runDeployPhasesTestClient{
+				fakeAdapterClient: &fakeAdapterClient{readinessQueue: [][]Check{{
+					{ID: "DATABASE_URL", Status: CheckReady, Required: true},
+					{ID: "REDIS_ADMIN", Status: CheckReady, Required: true},
+				}}},
+			}
+			switch test.failureAt {
+			case "build":
+				client.buildErr = failure
+			case "upload":
+				client.uploadErr = failure
+			case "activate":
+				client.activateErr = failure
+			}
+			ui := &fakeSetupUI{confirms: []bool{true}}
+			err := RunDeploy(context.Background(), project, client, ui)
+			if !errors.Is(err, failure) {
+				t.Fatalf("RunDeploy() error = %v, want original %v", err, failure)
+			}
+			if got := strings.Join(client.events, ","); got != test.wantEvents {
+				t.Fatalf("release phases = %q, want %q", got, test.wantEvents)
+			}
+		})
+	}
+}
+
+type runDeployPhasesTestClient struct {
+	*fakeAdapterClient
+	events      []string
+	buildErr    error
+	uploadErr   error
+	activateErr error
+}
+
+func (client *runDeployPhasesTestClient) BuildRelease(context.Context, ProjectContext) (string, error) {
+	client.events = append(client.events, "build")
+	if client.buildErr != nil {
+		return "", client.buildErr
+	}
+	return "v0.4.101", nil
+}
+
+func (client *runDeployPhasesTestClient) UploadRelease(context.Context, ProjectContext, string) error {
+	client.events = append(client.events, "upload")
+	return client.uploadErr
+}
+
+func (client *runDeployPhasesTestClient) ActivateRelease(context.Context, ProjectContext, string) error {
+	client.events = append(client.events, "activate")
+	return client.activateErr
 }
 
 func TestRunBackupAndRollbackAreNotBlockedByDeploymentReadiness(t *testing.T) {

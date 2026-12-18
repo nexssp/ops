@@ -109,6 +109,8 @@ type Setting struct {
 	ID              string            `yaml:"id" json:"id"`
 	Label           string            `yaml:"label,omitempty" json:"label,omitempty"`
 	Description     string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Format          string            `yaml:"format,omitempty" json:"format,omitempty"`
+	Pattern         string            `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 	Type            SettingType       `yaml:"type" json:"type"`
 	Required        bool              `yaml:"required" json:"required"`
 	Default         string            `yaml:"default,omitempty" json:"default,omitempty"`
@@ -605,8 +607,25 @@ func Validate(manifest Manifest) error {
 		if len(setting.Description) > 4096 || hasControlCharacters(setting.Description) {
 			return fmt.Errorf("setting %q description must be at most 4096 characters and contain no control characters", setting.ID)
 		}
+		if (setting.Format == "") != (setting.Pattern == "") {
+			return fmt.Errorf("setting %q must declare both format and pattern, or neither", setting.ID)
+		}
+		if len(setting.Format) > 256 || hasControlCharacters(setting.Format) {
+			return fmt.Errorf("setting %q format must be at most 256 characters and contain no control characters", setting.ID)
+		}
+		if len(setting.Pattern) > 1024 || hasControlCharacters(setting.Pattern) {
+			return fmt.Errorf("setting %q pattern must be at most 1024 characters and contain no control characters", setting.ID)
+		}
 		if !validSettingType(setting.Type) {
 			return fmt.Errorf("setting %q has unsupported type %q", setting.ID, setting.Type)
+		}
+		if setting.Pattern != "" {
+			if setting.Type != SettingString {
+				return fmt.Errorf("setting %q pattern is only supported for string settings", setting.ID)
+			}
+			if _, err := compileSettingPattern(setting.Pattern); err != nil {
+				return fmt.Errorf("setting %q has an invalid format pattern: %w", setting.ID, err)
+			}
 		}
 		if len(setting.Enum) > 0 && setting.Type != SettingString {
 			return fmt.Errorf("setting %q enum is only supported for string settings", setting.ID)
@@ -714,6 +733,18 @@ func ValidateValue(setting Setting, value string) error {
 		}
 		return nil
 	}
+	if setting.Pattern != "" {
+		pattern, err := compileSettingPattern(setting.Pattern)
+		if err != nil {
+			return fmt.Errorf("%s has an invalid format constraint: %w", setting.Label, err)
+		}
+		if !pattern.MatchString(value) {
+			if setting.Format != "" {
+				return fmt.Errorf("%s must use this format: %s", setting.Label, setting.Format)
+			}
+			return fmt.Errorf("%s does not match its configured format", setting.Label)
+		}
+	}
 	if setting.Enum != nil {
 		for _, member := range setting.Enum {
 			if value == member {
@@ -749,6 +780,10 @@ func ValidateValue(setting Setting, value string) error {
 	default:
 		return fmt.Errorf("setting %q has unsupported type %q", setting.ID, setting.Type)
 	}
+}
+
+func compileSettingPattern(pattern string) (*regexp.Regexp, error) {
+	return regexp.Compile("^(?:" + pattern + ")$")
 }
 
 func validSettingType(settingType SettingType) bool {

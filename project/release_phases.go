@@ -282,7 +282,7 @@ func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectConte
 		}
 		prefixDigest := sha256.Sum256(artifact[:offset])
 		if err := driver.verifyUploadPrefix(ctx, profile.SSH, partialPath, offset, hex.EncodeToString(prefixDigest[:])); err != nil {
-			return fmt.Errorf("remote partial release does not match the local artifact at byte %d", offset)
+			return fmt.Errorf("remote partial release does not match the local artifact at byte %d: %w", offset, err)
 		}
 		return nil
 	}
@@ -301,13 +301,13 @@ func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectConte
 		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, artifact[offset:end]); err != nil {
 			state, checkErr := driver.uploadState(ctx, profile.SSH, binding.Root, incomingDir, archivePath, partialPath, sumPath, digestText)
 			if checkErr != nil {
-				return fmt.Errorf("upload failed and remote resume state could not be checked")
+				return errors.Join(fmt.Errorf("upload release chunk at byte %d: %w", offset, err), fmt.Errorf("check remote resume state after upload failure: %w", checkErr))
 			}
 			if state.complete {
 				return nil
 			}
 			if state.offset <= offset || state.offset > int64(len(artifact)) {
-				return fmt.Errorf("release upload failed at byte %d", offset)
+				return fmt.Errorf("release upload failed at byte %d: %w", offset, err)
 			}
 			if err := verifyPrefix(state.offset); err != nil {
 				return err
@@ -322,7 +322,11 @@ func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectConte
 		if checkErr == nil && state.complete {
 			return nil
 		}
-		return fmt.Errorf("release upload could not be verified on the target")
+		finalizeErr := fmt.Errorf("finalize release upload: %w", err)
+		if checkErr != nil {
+			return errors.Join(finalizeErr, fmt.Errorf("verify remote upload after finalization failure: %w", checkErr))
+		}
+		return fmt.Errorf("%w; target did not report a verified complete archive", finalizeErr)
 	}
 	return nil
 }
@@ -352,11 +356,11 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		return err
 	}
 	if err := driver.validatePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
-		return fmt.Errorf("external public root is unsafe, unavailable, or conflicts with the configured deployment")
+		return fmt.Errorf("external public root is unsafe, unavailable, or conflicts with the configured deployment: %w", err)
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
 		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
-			return fmt.Errorf("site-user systemd manager or service is unavailable")
+			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
 	if deployment.Runtime.EnvironmentFileLink != "" && binding.EnvironmentFile == "" {
@@ -365,11 +369,11 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	if deployment.Runtime.EnvironmentFileLink != "" && len(values) == 0 {
 		program := "set -eu; if [ -L " + shellQuote(binding.EnvironmentFile) + " ] || [ ! -f " + shellQuote(binding.EnvironmentFile) + " ]; then exit 2; fi"
 		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
-			return fmt.Errorf("declared external environment file must already exist when no runtime values are configured")
+			return fmt.Errorf("declared external environment file must already exist when no runtime values are configured: %w", err)
 		}
 	}
 	if err := driver.prepareUploadedRelease(ctx, profile.SSH, binding.Root, releaseID, digestText); err != nil {
-		return fmt.Errorf("uploaded release is unavailable or failed integrity verification")
+		return fmt.Errorf("uploaded release is unavailable or failed integrity verification: %w", err)
 	}
 	releasePath := path.Join(binding.Root, "releases", releaseID)
 	currentPath := path.Join(binding.Root, "current")
@@ -377,7 +381,7 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	if deployment.Runtime.PublicDirectory != "" {
 		publicPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.PublicDirectory))
 		if err := driver.validateReleasePublicDirectory(ctx, profile.SSH, releasePath, publicPath); err != nil {
-			return fmt.Errorf("release is missing its declared public directory")
+			return fmt.Errorf("release is missing its declared public directory: %w", err)
 		}
 	}
 	if binding.EnvironmentFile == "" && len(values) > 0 {
@@ -392,17 +396,19 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		return readErr
 	}
 	if oldCurrent != "" && !pathWithinReleaseRoot(binding.Root, oldCurrent) {
+		failure := fmt.Errorf("current release pointer is outside the configured releases directory")
 		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
-			return cleanupErr
+			return errors.Join(failure, fmt.Errorf("clean up unactivated release: %w", cleanupErr))
 		}
-		return fmt.Errorf("current release pointer is outside the configured releases directory")
+		return failure
 	}
 	if oldCurrent != "" && binding.EnvironmentFile != "" {
 		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, oldCurrent, binding.EnvironmentFile, nil); err != nil {
+			failure := fmt.Errorf("record the current release's runtime environment revision: %w", err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
-				return errors.Join(fmt.Errorf("record the current release's runtime environment revision"), fmt.Errorf("cleanup failed: %w", cleanupErr))
+				return errors.Join(failure, fmt.Errorf("cleanup after failed environment snapshot: %w", cleanupErr))
 			}
-			return fmt.Errorf("could not safely record the current release's runtime environment revision; deployment stopped before changing the environment")
+			return fmt.Errorf("could not safely record the current release's runtime environment revision; deployment stopped before changing the environment: %w", err)
 		}
 	}
 	environmentBackup := ""
@@ -415,25 +421,27 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		defer clear(environmentRevision)
 		environmentBackup = binding.EnvironmentFile + ".ops-previous"
 		if err := driver.installEnvironment(ctx, profile.SSH, binding.EnvironmentFile, environmentBackup, binding.EnvironmentFileMode, binding.EnvironmentFileGroup, environmentRevision); err != nil {
-			return AdapterError{Code: "recovery_failed"}
+			return errors.Join(AdapterError{Code: "recovery_failed"}, fmt.Errorf("install runtime environment before activation: %w", err))
 		}
 	}
 	if binding.EnvironmentFile != "" {
 		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, releasePath, binding.EnvironmentFile, environmentRevision); err != nil {
+			failure := fmt.Errorf("save runtime environment revision for code release: %w", err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return errors.Join(fmt.Errorf("save runtime environment revision for code release"), fmt.Errorf("cleanup failed: %w", cleanupErr))
+				return errors.Join(failure, fmt.Errorf("cleanup after failed environment snapshot: %w", cleanupErr))
 			}
-			return fmt.Errorf("save runtime environment revision for code release")
+			return failure
 		}
 	}
 	if deployment.Runtime.EnvironmentFileLink != "" {
 		linkPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.EnvironmentFileLink))
 		program := "set -eu; if [ -L " + shellQuote(linkPath) + " ] && [ \"$(readlink -- " + shellQuote(linkPath) + ")\" = " + shellQuote(binding.EnvironmentFile) + " ]; then exit 0; fi; test ! -e " + shellQuote(linkPath) + " && test ! -L " + shellQuote(linkPath) + "; mkdir -p -- " + shellQuote(path.Dir(linkPath)) + "; ln -s -- " + shellQuote(binding.EnvironmentFile) + " " + shellQuote(linkPath)
 		if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
+			failure := fmt.Errorf("link external environment file into release: %w", err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
+				return errors.Join(failure, fmt.Errorf("cleanup after failed environment link: %w", cleanupErr))
 			}
-			return fmt.Errorf("link external environment file into release")
+			return failure
 		}
 	}
 	if hasConfiguredBackup(deployment) {
@@ -473,59 +481,24 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	if deployment.Runtime.PublicDirectory != "" {
 		publicPath := path.Join(releasePath, filepath.ToSlash(deployment.Runtime.PublicDirectory))
 		if err := driver.validateReleasePublicDirectory(ctx, profile.SSH, releasePath, publicPath); err != nil {
+			failure := fmt.Errorf("pre-activation hook removed or invalidated the declared public directory: %w", err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
+				return errors.Join(failure, fmt.Errorf("cleanup after invalid public directory: %w", cleanupErr))
 			}
-			return fmt.Errorf("pre-activation hook removed or invalidated the declared public directory")
+			return failure
 		}
 	}
 	if err := driver.setCurrent(ctx, profile.SSH, currentPath, releasePath); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("activate code release")
+		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "activate code release", err)
 	}
 	if err := driver.ensurePublicRoot(ctx, profile.SSH, deployment.Runtime, binding); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("activate external public root")
+		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "activate external public root", err)
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("restart project service after activation")
+		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "restart project service after activation", err)
 	}
 	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
-		pointerRestored, recoveryErr := driver.recoverRuntime(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, true)
-		if pointerRestored {
-			if cleanupErr := driver.removeRemote(ctx, profile.SSH, releasePath); cleanupErr != nil && recoveryErr == nil {
-				return AdapterError{Code: "cleanup_failed"}
-			}
-		}
-		if recoveryErr != nil {
-			return recoveryErr
-		}
-		return fmt.Errorf("project health check did not pass after activation")
+		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "project health check did not pass after activation", err)
 	}
 	if oldCurrent != "" {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, oldCurrent); err != nil {
@@ -533,6 +506,20 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		}
 	}
 	return nil
+}
+
+func (driver *VPSReleaseDriver) activationFailure(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, health HealthCheckSpec, binding VPSProjectTarget, currentPath, oldCurrent, environmentBackup, releasePath, phase string, cause error) error {
+	failure := fmt.Errorf("%s: %w", phase, cause)
+	pointerRestored, recoveryErr := driver.recoverRuntime(ctx, sshConfig, runtime, health, binding, currentPath, oldCurrent, environmentBackup, true)
+	if recoveryErr != nil {
+		failure = errors.Join(failure, fmt.Errorf("recover the previous runtime state: %w", recoveryErr))
+	}
+	if pointerRestored && recoveryErr == nil {
+		if cleanupErr := driver.removeRemote(ctx, sshConfig, releasePath); cleanupErr != nil {
+			failure = errors.Join(failure, fmt.Errorf("remove unactivated release: %w", cleanupErr))
+		}
+	}
+	return failure
 }
 
 func (driver *VPSReleaseDriver) prepareUploadedRelease(ctx context.Context, sshConfig VPSSSHConfig, root, releaseID, expectedDigest string) error {
@@ -572,15 +559,18 @@ func (driver *VPSReleaseDriver) uploadState(ctx context.Context, sshConfig VPSSS
 	program := uploadStateScript(root, incomingDir, archivePath, partialPath, sumPath, digest)
 	output, err := driver.ssh(ctx, sshConfig, program, nil, nil, true)
 	if err != nil {
-		return uploadState{}, fmt.Errorf("inspect remote release upload state")
+		return uploadState{}, fmt.Errorf("inspect remote release upload state: %w", err)
 	}
 	text := strings.TrimSpace(string(output))
 	if text == "COMPLETE" {
 		return uploadState{complete: true}, nil
 	}
 	var offset int64
-	if _, err := fmt.Sscanf(text, "%d", &offset); err != nil || offset < 0 {
-		return uploadState{}, fmt.Errorf("remote release upload state is invalid")
+	if _, err := fmt.Sscanf(text, "%d", &offset); err != nil {
+		return uploadState{}, fmt.Errorf("parse remote release upload state: %w", err)
+	}
+	if offset < 0 {
+		return uploadState{}, fmt.Errorf("remote release upload state has a negative offset")
 	}
 	return uploadState{offset: offset}, nil
 }
@@ -588,7 +578,7 @@ func (driver *VPSReleaseDriver) uploadState(ctx context.Context, sshConfig VPSSS
 func (driver *VPSReleaseDriver) verifyUploadPrefix(ctx context.Context, sshConfig VPSSSHConfig, partialPath string, offset int64, digest string) error {
 	_, err := driver.ssh(ctx, sshConfig, uploadPrefixScript(partialPath, offset, digest), nil, nil, true)
 	if err != nil {
-		return fmt.Errorf("verify remote release upload prefix")
+		return fmt.Errorf("verify remote release upload prefix: %w", err)
 	}
 	return nil
 }
@@ -677,7 +667,7 @@ func saveBuiltArtifactWithTagProvenance(project ProjectContext, releaseID string
 	return saveBuiltArtifactWithPlanAndTag(project, releaseID, artifact, nil, tag, commit)
 }
 
-func saveBuiltArtifactWithPlanAndTag(project ProjectContext, releaseID string, artifact []byte, provenance *GitHubReleaseProvenance, tag, commit string) error {
+func saveBuiltArtifactWithPlanAndTag(project ProjectContext, releaseID string, artifact []byte, provenance *GitHubReleaseProvenance, tag, commit string) (saveErr error) {
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
@@ -686,10 +676,10 @@ func saveBuiltArtifactWithPlanAndTag(project ProjectContext, releaseID string, a
 		return err
 	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return fmt.Errorf("create private local release cache")
+		return fmt.Errorf("create private local release cache: %w", err)
 	}
 	if err := os.Chmod(directory, 0o700); err != nil {
-		return fmt.Errorf("secure local release cache")
+		return fmt.Errorf("secure local release cache: %w", err)
 	}
 	archivePath := filepath.Join(directory, releaseID+".tar.gz")
 	sumPath := archivePath + ".sha256"
@@ -701,7 +691,7 @@ func saveBuiltArtifactWithPlanAndTag(project ProjectContext, releaseID string, a
 		if _, err := os.Lstat(cachePath); err == nil {
 			return fmt.Errorf("local release identifier already exists or has an incomplete cache entry")
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("inspect local release cache")
+			return fmt.Errorf("inspect local release cache file %q: %w", filepath.Base(cachePath), err)
 		}
 	}
 	digest := sha256.Sum256(artifact)
@@ -720,66 +710,96 @@ func saveBuiltArtifactWithPlanAndTag(project ProjectContext, releaseID string, a
 	}
 	archiveTemp, err := os.CreateTemp(directory, ".release-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create local release archive")
+		return fmt.Errorf("create local release archive: %w", err)
 	}
 	archiveTempName := archiveTemp.Name()
-	defer os.Remove(archiveTempName)
+	defer func() {
+		if err := removeReleaseCacheFile(archiveTempName); err != nil {
+			saveErr = errors.Join(saveErr, fmt.Errorf("clean up temporary local release archive: %w", err))
+		}
+	}()
 	if err := archiveTemp.Chmod(0o600); err != nil {
-		_ = archiveTemp.Close()
-		return fmt.Errorf("secure local release archive")
+		return errors.Join(fmt.Errorf("secure local release archive: %w", err), closeReleaseCacheFile(archiveTemp))
 	}
-	if _, err := archiveTemp.Write(artifact); err != nil {
-		_ = archiveTemp.Close()
-		return fmt.Errorf("write local release archive")
+	written, err := archiveTemp.Write(artifact)
+	if err != nil {
+		return errors.Join(fmt.Errorf("write local release archive: %w", err), closeReleaseCacheFile(archiveTemp))
+	}
+	if written != len(artifact) {
+		return errors.Join(fmt.Errorf("write local release archive: %w", io.ErrShortWrite), closeReleaseCacheFile(archiveTemp))
 	}
 	if err := archiveTemp.Sync(); err != nil {
-		_ = archiveTemp.Close()
-		return fmt.Errorf("sync local release archive")
+		return errors.Join(fmt.Errorf("sync local release archive: %w", err), closeReleaseCacheFile(archiveTemp))
 	}
 	if err := archiveTemp.Close(); err != nil {
-		return fmt.Errorf("close local release archive")
+		return fmt.Errorf("close local release archive: %w", err)
 	}
 	sumTemp, err := os.CreateTemp(directory, ".checksum-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create local release checksum")
+		return fmt.Errorf("create local release checksum: %w", err)
 	}
 	sumTempName := sumTemp.Name()
-	defer os.Remove(sumTempName)
+	defer func() {
+		if err := removeReleaseCacheFile(sumTempName); err != nil {
+			saveErr = errors.Join(saveErr, fmt.Errorf("clean up temporary local release checksum: %w", err))
+		}
+	}()
 	if err := sumTemp.Chmod(0o600); err != nil {
-		_ = sumTemp.Close()
-		return fmt.Errorf("secure local release checksum")
+		return errors.Join(fmt.Errorf("secure local release checksum: %w", err), closeReleaseCacheFile(sumTemp))
 	}
-	if _, err := io.WriteString(sumTemp, checksum); err != nil {
-		return fmt.Errorf("write local release checksum")
+	written, err = io.WriteString(sumTemp, checksum)
+	if err != nil {
+		return errors.Join(fmt.Errorf("write local release checksum: %w", err), closeReleaseCacheFile(sumTemp))
+	}
+	if written != len(checksum) {
+		return errors.Join(fmt.Errorf("write local release checksum: %w", io.ErrShortWrite), closeReleaseCacheFile(sumTemp))
 	}
 	if err := sumTemp.Sync(); err != nil {
-		return fmt.Errorf("sync local release checksum")
+		return errors.Join(fmt.Errorf("sync local release checksum: %w", err), closeReleaseCacheFile(sumTemp))
 	}
 	if err := sumTemp.Close(); err != nil {
-		return fmt.Errorf("close local release checksum")
+		return fmt.Errorf("close local release checksum: %w", err)
 	}
 	if err := os.Link(archiveTempName, archivePath); err != nil {
-		return fmt.Errorf("publish local release archive")
+		return fmt.Errorf("publish local release archive: %w", err)
 	}
 	if err := os.Remove(archiveTempName); err != nil {
-		_ = os.Remove(archivePath)
-		return fmt.Errorf("finish publishing local release archive")
+		return cleanupReleaseCacheFiles(fmt.Errorf("finish publishing local release archive: %w", err), archivePath)
 	}
 	if err := os.Link(sumTempName, sumPath); err != nil {
-		_ = os.Remove(archivePath)
-		return fmt.Errorf("publish local release checksum")
+		return cleanupReleaseCacheFiles(fmt.Errorf("publish local release checksum: %w", err), archivePath)
 	}
 	if err := os.Remove(sumTempName); err != nil {
-		_ = os.Remove(archivePath)
-		_ = os.Remove(sumPath)
-		return fmt.Errorf("finish publishing local release checksum")
+		return cleanupReleaseCacheFiles(fmt.Errorf("finish publishing local release checksum: %w", err), archivePath, sumPath)
 	}
 	if err := writeReleasePlan(project, releaseID, plan); err != nil {
-		_ = os.Remove(archivePath)
-		_ = os.Remove(sumPath)
+		return cleanupReleaseCacheFiles(fmt.Errorf("write local release provenance: %w", err), archivePath, sumPath)
+	}
+	return nil
+}
+
+func closeReleaseCacheFile(file *os.File) error {
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close temporary local release file: %w", err)
+	}
+	return nil
+}
+
+func removeReleaseCacheFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+func cleanupReleaseCacheFiles(cause error, paths ...string) error {
+	failures := []error{cause}
+	for _, path := range paths {
+		if err := removeReleaseCacheFile(path); err != nil {
+			failures = append(failures, fmt.Errorf("remove partial local release cache file %q: %w", filepath.Base(path), err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func loadBuiltArtifactIfPresent(project ProjectContext, releaseID string) ([]byte, bool, error) {
@@ -791,7 +811,7 @@ func loadBuiltArtifactIfPresent(project ProjectContext, releaseID string) ([]byt
 	if _, err := os.Lstat(archivePath); os.IsNotExist(err) {
 		return nil, false, nil
 	} else if err != nil {
-		return nil, false, fmt.Errorf("inspect local release cache")
+		return nil, false, fmt.Errorf("inspect local release archive: %w", err)
 	}
 	artifact, err := loadBuiltArtifact(project, releaseID)
 	if err != nil {
@@ -811,21 +831,27 @@ func loadBuiltArtifact(project ProjectContext, releaseID string) ([]byte, error)
 	archivePath := filepath.Join(directory, releaseID+".tar.gz")
 	sumPath := archivePath + ".sha256"
 	archiveInfo, err := os.Lstat(archivePath)
-	if err != nil || !archiveInfo.Mode().IsRegular() || archiveInfo.Mode()&os.ModeSymlink != 0 || archiveInfo.Size() > maxDeploymentArtifactBytes+(16<<20) {
+	if err != nil {
+		return nil, fmt.Errorf("inspect local built release: %w", err)
+	}
+	if !archiveInfo.Mode().IsRegular() || archiveInfo.Mode()&os.ModeSymlink != 0 || archiveInfo.Size() > maxDeploymentArtifactBytes+(16<<20) {
 		return nil, fmt.Errorf("local built release is unavailable or unsafe")
 	}
 	sumInfo, err := os.Lstat(sumPath)
-	if err != nil || !sumInfo.Mode().IsRegular() || sumInfo.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
+		return nil, fmt.Errorf("inspect local release checksum: %w", err)
+	}
+	if !sumInfo.Mode().IsRegular() || sumInfo.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("local release checksum is unavailable or unsafe")
 	}
 	artifact, err := os.ReadFile(archivePath)
 	if err != nil {
-		return nil, fmt.Errorf("read local release archive")
+		return nil, fmt.Errorf("read local release archive: %w", err)
 	}
 	sumContents, err := os.ReadFile(sumPath)
 	if err != nil {
 		clear(artifact)
-		return nil, fmt.Errorf("read local release checksum")
+		return nil, fmt.Errorf("read local release checksum: %w", err)
 	}
 	defer clear(sumContents)
 	digest := sha256.Sum256(artifact)
@@ -853,11 +879,11 @@ func loadBuiltArtifact(project ProjectContext, releaseID string) ([]byte, error)
 func builtArtifactDirectory(project ProjectContext) (string, error) {
 	root, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve private local cache directory")
+		return "", fmt.Errorf("resolve private local cache directory: %w", err)
 	}
 	absolute, err := filepath.Abs(project.Dir)
 	if err != nil {
-		return "", fmt.Errorf("resolve project directory for local release cache")
+		return "", fmt.Errorf("resolve project directory for local release cache: %w", err)
 	}
 	identity := sha256.Sum256([]byte(filepath.Clean(absolute) + "\x00" + project.Manifest.Project.Name))
 	return filepath.Join(root, "nexss-ops", "artifacts", hex.EncodeToString(identity[:12])), nil

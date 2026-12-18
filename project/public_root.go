@@ -181,7 +181,7 @@ func (driver *VPSReleaseDriver) ensurePublicRoot(ctx context.Context, sshConfig 
 		return err
 	}
 	if err := driver.runRemoteScript(ctx, sshConfig, ensurePublicRootLinkScript(binding.Root, publicRoot, target, backup), nil, nil); err != nil {
-		return fmt.Errorf("switch the external public root to the active release")
+		return fmt.Errorf("switch the external public root to the active release: %w", err)
 	}
 	return nil
 }
@@ -196,7 +196,7 @@ func (driver *VPSReleaseDriver) recoverPublicRoot(ctx context.Context, sshConfig
 		return err
 	}
 	if err := driver.runRemoteScript(ctx, sshConfig, recoverPublicRootScript(binding.Root, publicRoot, target, backup, hadCurrent), nil, nil); err != nil {
-		return fmt.Errorf("recover the external public root")
+		return fmt.Errorf("recover the external public root: %w", err)
 	}
 	return nil
 }

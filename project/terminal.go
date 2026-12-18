@@ -272,6 +272,9 @@ func (ui *TerminalUI) Prompt(setting Setting) (string, error) {
 	if setting.Description != "" {
 		label += " — " + safeTerminalText(setting.Description)
 	}
+	if setting.Format != "" {
+		label += " — Required format: " + safeTerminalText(setting.Format)
+	}
 	if setting.Secret {
 		_, _ = fmt.Fprintf(ui.output, "%s\nValue (input hidden): ", label)
 		value, err := term.ReadPassword(int(ui.input.Fd()))

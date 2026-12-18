@@ -101,7 +101,7 @@ func (driver *VPSReleaseDriver) persistOperationFailure(ctx context.Context, cau
 	}
 	if driver.operationLogs == nil {
 		if driver.operationLogInitErr != nil {
-			return fmt.Errorf("%w\nLocal diagnostic log unavailable: could not resolve the user configuration directory.", cause)
+			return errors.Join(cause, fmt.Errorf("Local diagnostic log unavailable; resolve the user configuration directory: %w", driver.operationLogInitErr))
 		}
 		return cause
 	}
@@ -114,9 +114,9 @@ func (driver *VPSReleaseDriver) persistOperationFailure(ctx context.Context, cau
 	id, err := driver.operationLogs.record(entry, redactions)
 	if err != nil {
 		if id != "" {
-			return fmt.Errorf("%w\nDiagnostic log saved: nexssops log %s\nLog retention cleanup failed; remove older logs if the problem continues.", cause, id)
+			return errors.Join(cause, fmt.Errorf("Diagnostic log saved: nexssops log %s; log retention cleanup failed: %w", id, err))
 		}
-		return fmt.Errorf("%w\nLocal diagnostic log could not be saved; check config-directory permissions and free space.", cause)
+		return errors.Join(cause, fmt.Errorf("Local diagnostic log could not be saved; check config-directory permissions and free space: %w", err))
 	}
 	return fmt.Errorf("%w\nDiagnostic log: nexssops log %s", cause, id)
 }
@@ -169,7 +169,7 @@ func (store *OperationLogStore) List() ([]OperationLogSummary, error) {
 
 	entries, err := os.ReadDir(store.directory)
 	if err != nil {
-		return nil, fmt.Errorf("read operation log directory")
+		return nil, fmt.Errorf("read operation log directory: %w", err)
 	}
 	logs := make([]OperationLogSummary, 0, len(entries))
 	for _, item := range entries {
@@ -211,7 +211,7 @@ func (store *OperationLogStore) Read(id string) (OperationLogEntry, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return OperationLogEntry{}, fmt.Errorf("operation log %q was not found", id)
 		}
-		return OperationLogEntry{}, fmt.Errorf("inspect operation log")
+		return OperationLogEntry{}, fmt.Errorf("inspect operation log %q: %w", id, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return OperationLogEntry{}, fmt.Errorf("operation log must be a regular non-symlink file")
@@ -225,25 +225,35 @@ func (store *OperationLogStore) Read(id string) (OperationLogEntry, error) {
 
 	file, err := os.Open(path)
 	if err != nil {
-		return OperationLogEntry{}, fmt.Errorf("open operation log")
+		return OperationLogEntry{}, fmt.Errorf("open operation log %q: %w", id, err)
 	}
 	defer file.Close()
 	openedInfo, err := file.Stat()
-	if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
+	if err != nil {
+		return OperationLogEntry{}, fmt.Errorf("inspect opened operation log %q: %w", id, err)
+	}
+	if !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
 		return OperationLogEntry{}, fmt.Errorf("operation log changed while opening")
 	}
 	if runtime.GOOS != "windows" && openedInfo.Mode().Perm()&0o077 != 0 {
 		return OperationLogEntry{}, fmt.Errorf("operation log permissions must be 0600 or stricter")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxOperationLogFileBytes+1))
-	if err != nil || len(data) > maxOperationLogFileBytes {
+	if err != nil {
 		clear(data)
-		return OperationLogEntry{}, fmt.Errorf("read operation log")
+		return OperationLogEntry{}, fmt.Errorf("read operation log %q: %w", id, err)
+	}
+	if len(data) > maxOperationLogFileBytes {
+		clear(data)
+		return OperationLogEntry{}, fmt.Errorf("operation log exceeds the size limit")
 	}
 	defer clear(data)
 
 	var entry OperationLogEntry
-	if err := json.Unmarshal(data, &entry); err != nil || entry.ID != id || !operationLogIDPattern.MatchString(entry.ID) || entry.Time.IsZero() || entry.Operation == "" || entry.Command == "" {
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return OperationLogEntry{}, fmt.Errorf("decode operation log %q: %w", id, err)
+	}
+	if entry.ID != id || !operationLogIDPattern.MatchString(entry.ID) || entry.Time.IsZero() || entry.Operation == "" || entry.Command == "" {
 		return OperationLogEntry{}, fmt.Errorf("operation log is malformed")
 	}
 	if len(entry.Operation) > 1024 || len(entry.Command) > maxOperationLogCommandBytes || len(entry.Error) > maxOperationLogErrorBytes || len(entry.Stdout) > maxOperationLogOutputBytes || len(entry.Stderr) > maxOperationLogOutputBytes || len(entry.OutputOmittedReason) > 1024 {
@@ -281,7 +291,7 @@ func (store *OperationLogStore) record(entry OperationLogEntry, redactions []str
 	}
 	id, err := newOperationLogID(entry.Time)
 	if err != nil {
-		return "", fmt.Errorf("create operation log ID")
+		return "", fmt.Errorf("create operation log ID: %w", err)
 	}
 	entry.ID = id
 	entry.Operation, _ = boundedRedactedText(entry.Operation, redactions, 1024, false)
@@ -303,8 +313,11 @@ func (store *OperationLogStore) record(entry OperationLogEntry, redactions []str
 	}
 
 	data, err := json.MarshalIndent(entry, "", "  ")
-	if err != nil || len(data) > maxOperationLogFileBytes {
-		return "", fmt.Errorf("encode bounded operation log")
+	if err != nil {
+		return "", fmt.Errorf("encode bounded operation log: %w", err)
+	}
+	if len(data) > maxOperationLogFileBytes {
+		return "", fmt.Errorf("encoded operation log exceeds the size limit")
 	}
 	defer clear(data)
 	if err := store.write(id, data); err != nil {
@@ -316,57 +329,80 @@ func (store *OperationLogStore) record(entry OperationLogEntry, redactions []str
 	return id, nil
 }
 
-func (store *OperationLogStore) write(id string, data []byte) error {
+func (store *OperationLogStore) write(id string, data []byte) (writeErr error) {
 	if err := store.ensureDirectory(); err != nil {
 		return err
 	}
 	temporary, err := os.CreateTemp(store.directory, ".operation-log-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create operation log")
+		return fmt.Errorf("create operation log: %w", err)
 	}
 	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
+	defer func() {
+		if err := os.Remove(temporaryPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupErr := fmt.Errorf("remove temporary operation log: %w", err)
+			if writeErr == nil {
+				writeErr = cleanupErr
+			} else {
+				writeErr = errors.Join(writeErr, cleanupErr)
+			}
+		}
+	}()
 	if err := temporary.Chmod(operationLogFilePerm); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("protect operation log")
+		return errors.Join(fmt.Errorf("protect operation log: %w", err), closeTemporaryOperationLog(temporary))
 	}
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("write operation log")
+	written, err := temporary.Write(data)
+	if err != nil {
+		return errors.Join(fmt.Errorf("write operation log: %w", err), closeTemporaryOperationLog(temporary))
+	}
+	if written != len(data) {
+		return errors.Join(fmt.Errorf("write operation log: %w", io.ErrShortWrite), closeTemporaryOperationLog(temporary))
 	}
 	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("sync operation log")
+		return errors.Join(fmt.Errorf("sync operation log: %w", err), closeTemporaryOperationLog(temporary))
 	}
 	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close operation log")
+		return fmt.Errorf("close operation log: %w", err)
 	}
 	finalPath := filepath.Join(store.directory, id+".json")
 	if _, err := os.Lstat(finalPath); err == nil {
 		return fmt.Errorf("operation log ID already exists")
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect operation log destination")
+		return fmt.Errorf("inspect operation log destination: %w", err)
 	}
 	if err := os.Rename(temporaryPath, finalPath); err != nil {
-		return fmt.Errorf("publish operation log")
+		return fmt.Errorf("publish operation log: %w", err)
+	}
+	return nil
+}
+
+func closeTemporaryOperationLog(file *os.File) error {
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close temporary operation log: %w", err)
 	}
 	return nil
 }
 
 func (store *OperationLogStore) ensureDirectory() error {
 	if err := os.MkdirAll(store.directory, operationLogDirectoryPerm); err != nil {
-		return fmt.Errorf("create private operation log directory")
+		return fmt.Errorf("create private operation log directory: %w", err)
 	}
 	info, err := os.Lstat(store.directory)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	if err != nil {
+		return fmt.Errorf("inspect operation log directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("operation log path must be a directory, not a symlink")
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(store.directory, operationLogDirectoryPerm); err != nil {
-			return fmt.Errorf("protect operation log directory")
+			return fmt.Errorf("protect operation log directory: %w", err)
 		}
 		info, err = os.Lstat(store.directory)
-		if err != nil || info.Mode().Perm()&0o077 != 0 {
+		if err != nil {
+			return fmt.Errorf("inspect secured operation log directory: %w", err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
 			return fmt.Errorf("operation log directory permissions must be 0700 or stricter")
 		}
 	}
@@ -379,7 +415,7 @@ func (store *OperationLogStore) inspectDirectory() (os.FileInfo, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, os.ErrNotExist
 		}
-		return nil, fmt.Errorf("inspect operation log directory")
+		return nil, fmt.Errorf("inspect operation log directory: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return nil, fmt.Errorf("operation log path must be a directory, not a symlink")
@@ -393,7 +429,7 @@ func (store *OperationLogStore) inspectDirectory() (os.FileInfo, error) {
 func (store *OperationLogStore) prune() error {
 	entries, err := os.ReadDir(store.directory)
 	if err != nil {
-		return fmt.Errorf("read operation log directory for retention")
+		return fmt.Errorf("read operation log directory for retention: %w", err)
 	}
 	type file struct {
 		path    string
@@ -406,7 +442,13 @@ func (store *OperationLogStore) prune() error {
 			continue
 		}
 		info, err := os.Lstat(filepath.Join(store.directory, entry.Name()))
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("inspect operation log %q for retention: %w", id, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, file{path: filepath.Join(store.directory, entry.Name()), modTime: info.ModTime()})
@@ -414,7 +456,7 @@ func (store *OperationLogStore) prune() error {
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.Before(files[j].modTime) })
 	for len(files) > maxOperationLogEntries {
 		if err := os.Remove(files[0].path); err != nil {
-			return fmt.Errorf("remove expired operation log")
+			return fmt.Errorf("remove expired operation log %q: %w", filepath.Base(files[0].path), err)
 		}
 		files = files[1:]
 	}
