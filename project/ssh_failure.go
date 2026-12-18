@@ -160,10 +160,15 @@ func sshFailureKindOf(err error) sshFailureKind {
 	return sshFailureOther
 }
 
+const postgresServerVersionQueryFailureSummary = "PostgreSQL backup failed during server version query"
+
 func sshRemoteCommandNextStep(err error) string {
 	var failure *safeSSHCommandError
 	if !errors.As(err, &failure) || failure.kind != sshFailureRemoteCommand {
 		return ""
+	}
+	if strings.HasPrefix(failure.remoteDiagnosticSummary, postgresServerVersionQueryFailureSummary) {
+		return "Correct the PostgreSQL connection issue shown above from the activation host, then retry; if no cause is shown, collect psql stderr with credentials and endpoint details redacted."
 	}
 	switch failure.remoteDiagnosticSummary {
 	case "permission denied":
@@ -183,12 +188,58 @@ func sshRemoteCommandNextStep(err error) string {
 	case "disk quota exceeded":
 		return "Check the remote account's disk quota, then retry."
 	default:
-		return "Check that the remote account allows non-interactive shell commands, then retry."
+		return "Check the remote command's required inputs, access, and dependencies, then retry."
 	}
 }
 
 func safeSSHDiagnosticSummary(diagnostic []byte) string {
 	text := strings.ToLower(string(diagnostic))
+	stage := safePostgresBackupStageSummary(text)
+	cause := safeSSHDiagnosticCauseSummary(text)
+	if stage != "" {
+		if postgresCause := safePostgresDiagnosticCauseSummary(text); postgresCause != "" {
+			cause = postgresCause
+		}
+		if cause != "" {
+			return stage + "; " + cause
+		}
+		return stage
+	}
+	return cause
+}
+
+func safePostgresBackupStageSummary(text string) string {
+	switch {
+	case strings.Contains(text, "nexss_ops_backup_failure: configuration_validation"):
+		return "PostgreSQL backup failed during configuration validation"
+	case strings.Contains(text, "nexss_ops_backup_failure: backup_name_validation"):
+		return "PostgreSQL backup failed during backup-name validation"
+	case strings.Contains(text, "nexss_ops_backup_failure: backup_directory_validation"):
+		return "PostgreSQL backup failed during backup-directory validation"
+	case strings.Contains(text, "nexss_ops_backup_failure: backup_directory_preparation"):
+		return "PostgreSQL backup failed during backup-directory preparation"
+	case strings.Contains(text, "nexss_ops_backup_failure: server_version_query"):
+		return postgresServerVersionQueryFailureSummary
+	case strings.Contains(text, "nexss_ops_backup_failure: server_version_validation"):
+		return "PostgreSQL backup failed during server version validation"
+	case strings.Contains(text, "nexss_ops_backup_failure: client_version_query"):
+		return "PostgreSQL backup failed during client version query"
+	case strings.Contains(text, "nexss_ops_backup_failure: client_version_validation"):
+		return "PostgreSQL backup failed during client version validation"
+	case strings.Contains(text, "nexss_ops_backup_failure: version_compatibility_check"):
+		return "PostgreSQL backup failed during version compatibility check"
+	case strings.Contains(text, "nexss_ops_backup_failure: snapshot_creation"):
+		return "PostgreSQL backup failed during snapshot creation"
+	case strings.Contains(text, "nexss_ops_backup_failure: snapshot_verification"):
+		return "PostgreSQL backup failed during snapshot verification"
+	case strings.Contains(text, "nexss_ops_backup_failure: backup_publication"):
+		return "PostgreSQL backup failed during backup publication"
+	default:
+		return ""
+	}
+}
+
+func safeSSHDiagnosticCauseSummary(text string) string {
 	switch {
 	case strings.Contains(text, "permission denied"):
 		return "permission denied"
@@ -210,6 +261,33 @@ func safeSSHDiagnosticSummary(diagnostic []byte) string {
 		return "connection refused"
 	case strings.Contains(text, "timed out"):
 		return "timed out"
+	default:
+		return ""
+	}
+}
+
+func safePostgresDiagnosticCauseSummary(text string) string {
+	switch {
+	case strings.Contains(text, "password authentication failed") || strings.Contains(text, "no password supplied") || strings.Contains(text, "authentication failed"):
+		return "PostgreSQL authentication failed"
+	case strings.Contains(text, "no pg_hba.conf entry"):
+		return "PostgreSQL access rules rejected the connection"
+	case strings.Contains(text, "could not translate host name") || strings.Contains(text, "could not resolve hostname"):
+		return "PostgreSQL server host could not be resolved"
+	case strings.Contains(text, "connection refused"):
+		return "PostgreSQL server refused the connection"
+	case strings.Contains(text, "connection timed out") || strings.Contains(text, "timeout expired") || strings.Contains(text, "timed out"):
+		return "PostgreSQL connection timed out"
+	case strings.Contains(text, "certificate verify failed") || strings.Contains(text, "certificate has expired") || strings.Contains(text, "ssl error"):
+		return "PostgreSQL TLS or certificate verification failed"
+	case strings.Contains(text, "database ") && strings.Contains(text, " does not exist"):
+		return "Configured PostgreSQL database was not found"
+	case strings.Contains(text, "role ") && strings.Contains(text, " does not exist"):
+		return "Configured PostgreSQL role was not found"
+	case strings.Contains(text, "server closed the connection unexpectedly") || strings.Contains(text, "connection reset by peer") || strings.Contains(text, "connection to server was lost"):
+		return "PostgreSQL server connection was lost"
+	case strings.Contains(text, "no route to host") || strings.Contains(text, "network is unreachable"):
+		return "PostgreSQL server is not reachable over the network"
 	default:
 		return ""
 	}

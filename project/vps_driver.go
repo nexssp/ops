@@ -47,35 +47,61 @@ exec "$@"
 
 const remotePostgresBackupScript = `set -eu
 umask 077
-: "${NEXSS_OPS_DATABASE_URL:?}"
+backup_step=configuration_validation
+temporary=
+service_temporary=
+trap 'status=$?; trap - EXIT; if [ "$status" -ne 0 ]; then printf "NEXSS_OPS_BACKUP_FAILURE: %s\n" "$backup_step" >&2; fi; if [ -n "$temporary" ]; then rm -rf -- "$temporary" >/dev/null 2>&1 || :; fi; if [ -n "$service_temporary" ]; then rm -rf -- "$service_temporary" >/dev/null 2>&1 || :; fi; exit "$status"' EXIT
 : "${NEXSS_OPS_BACKUP_DIR:?}"
 : "${NEXSS_OPS_BACKUP_NAME:?}"
 : "${NEXSS_OPS_SERVER_MAJOR:?}"
+backup_step=connection_configuration
+service_temporary=$(mktemp -d /tmp/nexss-ops-db-XXXXXXXX)
+chmod 0700 -- "$service_temporary"
+cat > "$service_temporary/pg_service.conf"
+[ -s "$service_temporary/pg_service.conf" ]
+chmod 0600 -- "$service_temporary/pg_service.conf"
+export PGSERVICEFILE="$service_temporary/pg_service.conf"
+unset NEXSS_OPS_DATABASE_URL PGDATABASE PGSERVICE
+database_service=service=` + postgresBackupServiceName + `
+backup_step=backup_name_validation
 case "$NEXSS_OPS_BACKUP_NAME" in *[!A-Za-z0-9._-]*|'') exit 2 ;; esac
+backup_step=backup_directory_validation
 case "$NEXSS_OPS_BACKUP_DIR" in /*) ;; *) exit 2 ;; esac
+backup_step=backup_directory_preparation
 mkdir -p -- "$NEXSS_OPS_BACKUP_DIR"
 [ -d "$NEXSS_OPS_BACKUP_DIR" ] && [ ! -L "$NEXSS_OPS_BACKUP_DIR" ]
 chmod 0700 -- "$NEXSS_OPS_BACKUP_DIR"
-server_version_num=$(PGDATABASE="$NEXSS_OPS_DATABASE_URL" psql --no-psqlrc --tuples-only --no-align --set=ON_ERROR_STOP=1 --command='SHOW server_version_num')
+backup_step=server_version_query
+server_version_num=$(psql --dbname="$database_service" --no-psqlrc --tuples-only --no-align --set=ON_ERROR_STOP=1 --command='SHOW server_version_num')
+backup_step=server_version_validation
 case "$server_version_num" in ''|*[!0-9]*) exit 2 ;; esac
 server_major=$((server_version_num / 10000))
+backup_step=client_version_query
 client_version=$(pg_dump --version)
+backup_step=client_version_validation
 client_major=${client_version##* }
 client_major=${client_major%%.*}
 case "$client_major" in ''|*[!0-9]*) exit 2 ;; esac
+backup_step=version_compatibility_check
 [ "$client_major" -ge "$server_major" ]
 if [ "$NEXSS_OPS_SERVER_MAJOR" -gt 0 ]; then
   [ "$server_major" -eq "$NEXSS_OPS_SERVER_MAJOR" ]
 fi
+backup_step=snapshot_creation
 temporary=$(mktemp -d "$NEXSS_OPS_BACKUP_DIR/.nexss-ops-XXXXXXXX")
-trap 'rm -rf -- "$temporary"' EXIT
-PGDATABASE="$NEXSS_OPS_DATABASE_URL" pg_dump --format=custom --no-owner --no-privileges --file="$temporary/database.dump"
+pg_dump --dbname="$database_service" --format=custom --no-owner --no-privileges --file="$temporary/database.dump"
+backup_step=snapshot_verification
 pg_restore --list "$temporary/database.dump" >/dev/null
+rm -rf -- "$service_temporary"
+service_temporary=
+unset PGSERVICEFILE
 (cd -- "$temporary" && sha256sum database.dump > SHA256SUMS)
 printf 'postgres_server_major=%s\n' "$server_major" > "$temporary/metadata.txt"
 chmod 0600 -- "$temporary/database.dump" "$temporary/SHA256SUMS" "$temporary/metadata.txt"
+backup_step=backup_publication
 if [ -e "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME" ] || [ -L "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME" ]; then exit 2; fi
 mv -T -- "$temporary" "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME"
+temporary=
 trap - EXIT
 `
 
@@ -91,6 +117,8 @@ type VPSReleaseDriver struct {
 	Now                      func() time.Time
 	PollInterval             time.Duration
 	HealthAttempts           int
+	operationLogs            *OperationLogStore
+	operationLogInitErr      error
 }
 
 func (driver *VPSReleaseDriver) Deploy(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values, buildValues map[string]string) error {
@@ -296,19 +324,33 @@ func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project
 	if deployment == nil {
 		return fmt.Errorf("deployment manifest is missing")
 	}
+	operation := "configured backup"
+	if action == "activate" {
+		operation = "pre-activation backup"
+	} else if action == "manual" {
+		operation = "manual backup"
+	} else if action == "rollback" {
+		operation = "pre-rollback backup"
+	}
 	if policy := deployment.PostgresBackup; policy != nil {
+		ctx = withOperationLogName(ctx, "PostgreSQL "+operation)
 		databaseURL := values[policy.DatabaseEnv]
 		if databaseURL == "" || binding.BackupRoot == "" {
 			return fmt.Errorf("PostgreSQL backup settings are incomplete")
 		}
+		serviceFile, err := postgresBackupServiceFile(databaseURL)
+		if err != nil {
+			return err
+		}
+		defer clear(serviceFile)
 		backupName := "pre-" + action + "-" + identifier
 		environment := map[string]string{
-			"NEXSS_OPS_DATABASE_URL": databaseURL,
 			"NEXSS_OPS_BACKUP_DIR":   binding.BackupRoot,
 			"NEXSS_OPS_BACKUP_NAME":  backupName,
 			"NEXSS_OPS_SERVER_MAJOR": fmt.Sprint(policy.ServerMajor),
 		}
-		if err := driver.runRemoteScript(ctx, profile.SSH, remotePostgresBackupScript, environment, nil); err != nil {
+		redactions := postgresBackupServiceFileRedactions(serviceFile)
+		if err := driver.runRemoteScriptWithInputRedactions(ctx, profile.SSH, remotePostgresBackupScript, environment, serviceFile, redactions); err != nil {
 			return fmt.Errorf("verified PostgreSQL backup failed: %w", err)
 		}
 		return nil
@@ -316,6 +358,7 @@ func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project
 	if deployment.Hooks.Backup == nil {
 		return fmt.Errorf("project backup hook is not configured")
 	}
+	ctx = withOperationLogName(ctx, operation+" hook")
 	if !path.IsAbs(workingDirectory) {
 		return fmt.Errorf("backup working directory is invalid")
 	}
@@ -439,12 +482,45 @@ func (driver *VPSReleaseDriver) runBuildWithOutput(ctx context.Context, project 
 			command.Dir = resolved
 		}
 		reportBuildProgress(ctx, fmt.Sprintf("Build step %d/%d: %s", index+1, len(commands), safeTerminalText(filepath.Base(specification.Run[0]))))
-		command.Stdout = stdout
-		command.Stderr = stderr
+		logging := driver != nil && driver.operationLogs != nil
+		var stdoutCapture, stderrCapture diagnosticCaptureBuffer
+		if logging {
+			stdoutCapture.limit = maxOperationLogCaptureBytes
+			stderrCapture.limit = maxOperationLogCaptureBytes
+			stdoutTarget, stderrTarget := stdout, stderr
+			if stdoutTarget == nil {
+				stdoutTarget = io.Discard
+			}
+			if stderrTarget == nil {
+				stderrTarget = io.Discard
+			}
+			command.Stdout = io.MultiWriter(stdoutTarget, &stdoutCapture)
+			command.Stderr = io.MultiWriter(stderrTarget, &stderrCapture)
+		} else {
+			command.Stdout = stdout
+			command.Stderr = stderr
+		}
 		command.Env = environment
 		if err := command.Run(); err != nil {
-			return fmt.Errorf("build step %d/%d (%s) failed: %w", index+1, len(commands), safeTerminalText(filepath.Base(specification.Run[0])), err)
+			failure := fmt.Errorf("build step %d/%d (%s) failed: %w", index+1, len(commands), safeTerminalText(filepath.Base(specification.Run[0])), err)
+			if logging {
+				redactions := append(environmentRedactionValues(environmentValues), project.Dir, command.Dir)
+				entry := OperationLogEntry{
+					Operation: fmt.Sprintf("%s step %d/%d", operationLogName(ctx, "local build"), index+1, len(commands)),
+					Command:   formatCommandArguments(specification.Run, redactions),
+					Error:     failure.Error(),
+					Stdout:    string(stdoutCapture.data),
+					Stderr:    string(stderrCapture.data),
+					Truncated: stdoutCapture.truncated || stderrCapture.truncated,
+				}
+				failure = driver.persistOperationFailure(ctx, failure, entry, redactions)
+			}
+			clear(stdoutCapture.data)
+			clear(stderrCapture.data)
+			return failure
 		}
+		clear(stdoutCapture.data)
+		clear(stderrCapture.data)
 	}
 	return nil
 }
@@ -795,19 +871,23 @@ func includeRemoteCommandOutput(err error, output []byte, environment map[string
 }
 
 func (driver *VPSReleaseDriver) runRemoteScript(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte) error {
-	_, err := driver.ssh(ctx, sshConfig, program, environment, trailingInput, false)
+	return driver.runRemoteScriptWithInputRedactions(ctx, sshConfig, program, environment, trailingInput, nil)
+}
+
+func (driver *VPSReleaseDriver) runRemoteScriptWithInputRedactions(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte, privateInputRedactions []string) error {
+	_, err := driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, false, false, privateInputRedactions)
 	return err
 }
 
 func (driver *VPSReleaseDriver) ssh(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte, capture bool) ([]byte, error) {
-	return driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, capture, false)
+	return driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, capture, false, nil)
 }
 
 func (driver *VPSReleaseDriver) sshWithCapturedFailureOutput(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte) ([]byte, error) {
-	return driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, true, true)
+	return driver.sshWithOptions(ctx, sshConfig, program, environment, trailingInput, true, true, nil)
 }
 
-func (driver *VPSReleaseDriver) sshWithOptions(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte, capture, keepOutputOnError bool) ([]byte, error) {
+func (driver *VPSReleaseDriver) sshWithOptions(ctx context.Context, sshConfig VPSSSHConfig, program string, environment map[string]string, trailingInput []byte, capture, keepOutputOnError bool, privateInputRedactions []string) ([]byte, error) {
 	sshPath := driver.SSHPath
 	if sshPath == "" {
 		sshPath = "ssh"
@@ -876,27 +956,59 @@ func (driver *VPSReleaseDriver) sshWithOptions(ctx context.Context, sshConfig VP
 	command.Stdin = bytes.NewReader(input)
 	var stdout limitedBuffer
 	var stderr sshDiagnosticBuffer
+	logging := driver != nil && driver.operationLogs != nil
+	var logStdout, logStderr diagnosticCaptureBuffer
+	if logging {
+		logStdout.limit = maxOperationLogCaptureBytes
+		logStderr.limit = maxOperationLogCaptureBytes
+	}
 	stderr.limit = maxSSHDiagnosticBytes
 	defer clear(stderr.data)
+	defer clear(logStderr.data)
 	if capture {
 		stdout.limit = maxCapturedSSHOutputBytes
-		command.Stdout = &stdout
+		if logging {
+			command.Stdout = io.MultiWriter(&stdout, &logStdout)
+		} else {
+			command.Stdout = &stdout
+		}
+	} else if logging {
+		command.Stdout = &logStdout
 	} else {
 		command.Stdout = io.Discard
 	}
-	command.Stderr = &stderr
+	if logging {
+		command.Stderr = io.MultiWriter(&stderr, &logStderr)
+	} else {
+		command.Stderr = &stderr
+	}
 	if err := command.Run(); err != nil {
 		if commandContext.Err() != nil {
+			failure := commandContext.Err()
+			if logging {
+				failure = driver.recordSSHCommandFailure(ctx, program, sshConfig, environment, trailingInput, privateInputRedactions, logStdout.data, logStderr.data, logStdout.truncated || logStderr.truncated || len(stdout.Bytes()) >= maxCapturedSSHOutputBytes, failure)
+			}
 			clear(stdout.Bytes())
-			return nil, commandContext.Err()
+			clear(logStdout.data)
+			clear(logStderr.data)
+			return nil, failure
 		}
 		failure := classifySSHCommandFailure(err, stderr.data, stderr.truncated, identityFileState)
+		if logging {
+			failure = driver.recordSSHCommandFailure(ctx, program, sshConfig, environment, trailingInput, privateInputRedactions, logStdout.data, logStderr.data, logStdout.truncated || logStderr.truncated || len(stdout.Bytes()) >= maxCapturedSSHOutputBytes, failure)
+		}
 		if keepOutputOnError {
+			clear(logStdout.data)
+			clear(logStderr.data)
 			return stdout.Bytes(), failure
 		}
 		clear(stdout.Bytes())
+		clear(logStdout.data)
+		clear(logStderr.data)
 		return nil, failure
 	}
+	clear(logStdout.data)
+	clear(logStderr.data)
 	return stdout.Bytes(), nil
 }
 

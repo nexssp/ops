@@ -31,6 +31,11 @@ nexssops backup list                      # verified OPS PostgreSQL snapshots
 nexssops backup download                  # choose snapshot; saves to target-profile folder
 # Database restore is project-specific; OPS has no generic restore command.
 
+# If a build, deployment, or backup command fails, inspect its local diagnostics
+nexssops log                               # list recent failed commands
+nexssops log latest                        # display the newest failure
+nexssops log show <log-id>                 # display one selected failure
+
 # Update only the runtime environment
 nexssops env review
 nexssops env import

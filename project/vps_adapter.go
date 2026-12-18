@@ -672,7 +672,7 @@ func (adapter SharedVPSAdapter) releaseDriver() *VPSReleaseDriver {
 	if adapter.Driver != nil {
 		return adapter.Driver
 	}
-	return &VPSReleaseDriver{}
+	return newDefaultVPSReleaseDriver()
 }
 
 func isTargetSecretSetting(manifest Manifest, id string) bool {

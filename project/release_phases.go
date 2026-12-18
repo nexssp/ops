@@ -38,6 +38,7 @@ type ReleaseActivationPreflightClient interface {
 
 // Build creates a private local archive and checksum without contacting a target.
 func (driver *VPSReleaseDriver) Build(ctx context.Context, project ProjectContext, buildValues map[string]string) (string, error) {
+	ctx = withOperationLogName(ctx, "release build")
 	deployment := project.Manifest.OPS.Deployment
 	if deployment == nil {
 		return "", fmt.Errorf("deployment manifest is missing")
@@ -216,6 +217,7 @@ func (driver *VPSReleaseDriver) uploadWithTargetRebind(ctx context.Context, proj
 }
 
 func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, releaseID string, mismatch *releasePlanTargetMismatchError, expectedTargetSHA256 string) (uploadErr error) {
+	ctx = withOperationLogName(ctx, "release upload")
 	if !safeReleaseIDPattern.MatchString(releaseID) {
 		return fmt.Errorf("invalid release identifier")
 	}
@@ -327,6 +329,7 @@ func (driver *VPSReleaseDriver) upload(ctx context.Context, project ProjectConte
 
 // Activate consumes a verified staged upload and applies declared deployment policy.
 func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string, releaseID string) error {
+	ctx = withOperationLogName(ctx, "release activation")
 	deployment := project.Manifest.OPS.Deployment
 	if deployment == nil {
 		return fmt.Errorf("deployment manifest is missing")

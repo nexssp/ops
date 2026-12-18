@@ -64,7 +64,7 @@ func TestRunConfiguredPostgresBackupPreservesSanitizedRemoteFailure(t *testing.T
 	for _, want := range []string{
 		"verified PostgreSQL backup failed",
 		"remote command failed with exit status 7",
-		"remote diagnostic (sanitized): permission denied",
+		"remote diagnostic (sanitized): PostgreSQL backup failed during server version query; permission denied",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("runConfiguredBackup() error = %v, want it to include %q", err, want)
@@ -78,6 +78,126 @@ func TestRunConfiguredPostgresBackupPreservesSanitizedRemoteFailure(t *testing.T
 	var sshFailure *safeSSHCommandError
 	if !errors.As(err, &sshFailure) {
 		t.Fatalf("runConfiguredBackup() error chain = %T, want preserved safe SSH failure", err)
+	}
+}
+
+func TestRunConfiguredPostgresBackupLogsSanitizedOutputWithoutServiceFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake SSH and PostgreSQL executables require POSIX sh")
+	}
+
+	const (
+		databaseURL = "postgres://private-user-marker:private-password-marker@private-host-marker:55432/private-db-marker?application_name=private-application-marker"
+	)
+	serviceFile, err := postgresBackupServiceFile(databaseURL)
+	if err != nil {
+		t.Fatalf("postgresBackupServiceFile() error = %v", err)
+	}
+	defer clear(serviceFile)
+
+	binDir := t.TempDir()
+	psqlScript := "#!/bin/sh\nprintf 'psql stdout diagnostic marker\\n'\nprintf 'connection failed host=private-host-marker port=55432 dbname=private-db-marker user=private-user-marker password=private-password-marker application_name=private-application-marker\\n' >&2\nprintf 'DSN=postgres://private-user-marker:private-password-marker@private-host-marker:55432/private-db-marker?application_name=private-application-marker\\n' >&2\ncat \"$PGSERVICEFILE\" >&2\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(binDir, "psql"), []byte(psqlScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	workDir := t.TempDir()
+	sshPath := filepath.Join(workDir, "ssh")
+	sshScript := "#!/bin/sh\nprintf 'remote SSH stdout diagnostic marker\\n'\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"
+	if err := os.WriteFile(sshPath, []byte(sshScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewOperationLogStore(filepath.Join(workDir, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := ProjectContext{Manifest: Manifest{OPS: OPSMetadata{Deployment: &DeploymentSpec{
+		PostgresBackup: &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL"},
+	}}}}
+	profile := VPSProfile{SSH: VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}}
+	binding := VPSProjectTarget{BackupRoot: filepath.Join(t.TempDir(), "backups")}
+	driver := &VPSReleaseDriver{SSHPath: sshPath, operationLogs: store}
+	err = driver.runConfiguredBackup(context.Background(), project, profile, binding, map[string]string{
+		"DATABASE_URL": databaseURL,
+	}, "activate", "20261218T114400Z-abcdefgh", "/srv/app/releases/20261218T114400Z-abcdefgh")
+	if err == nil {
+		t.Fatal("runConfiguredBackup() succeeded despite a failing psql command")
+	}
+	entry, err := store.Latest()
+	if err != nil {
+		t.Fatalf("Latest() error = %v", err)
+	}
+	if entry.OutputOmittedReason != "" {
+		t.Fatalf("service-file failure output was omitted: %q", entry.OutputOmittedReason)
+	}
+	if !strings.Contains(entry.Stdout, "remote SSH stdout diagnostic marker") {
+		t.Errorf("captured stdout = %q, want remote diagnostic output", entry.Stdout)
+	}
+	for _, useful := range []string{"NEXSS_OPS_BACKUP_FAILURE: server_version_query", "connection failed"} {
+		if !strings.Contains(entry.Stderr, useful) {
+			t.Errorf("captured stderr = %q, want useful diagnostic %q", entry.Stderr, useful)
+		}
+	}
+	if entry.Truncated {
+		t.Error("small fixture output was unexpectedly truncated")
+	}
+
+	logData, err := os.ReadFile(filepath.Join(store.directory, entry.ID+".json"))
+	if err != nil {
+		t.Fatalf("read persisted log: %v", err)
+	}
+	logged := string(logData)
+	for _, private := range []string{
+		"private-password-marker", "private-host-marker", "private-user-marker", "private-db-marker", "55432",
+		"private-application-marker", databaseURL, string(serviceFile),
+	} {
+		if strings.Contains(logged, private) {
+			t.Errorf("persisted PostgreSQL failure log exposed private value %q", private)
+		}
+	}
+}
+
+func TestSafePostgresDiagnosticSummaryIncludesOnlyAllowlistedCause(t *testing.T) {
+	stage := "NEXSS_OPS_BACKUP_FAILURE: server_version_query"
+	tests := []struct {
+		name       string
+		stderr     string
+		want       string
+		mustNotSee []string
+	}{
+		{
+			name:       "authentication rejected",
+			stderr:     `psql: error: FATAL: password authentication failed for user "private-user-marker"`,
+			want:       postgresServerVersionQueryFailureSummary + "; PostgreSQL authentication failed",
+			mustNotSee: []string{"private-user-marker", "password authentication failed"},
+		},
+		{
+			name:       "connection refused",
+			stderr:     `psql: error: connection to server at "private-host-marker", port 5432 failed: Connection refused`,
+			want:       postgresServerVersionQueryFailureSummary + "; PostgreSQL server refused the connection",
+			mustNotSee: []string{"private-host-marker", "port 5432", "Connection refused"},
+		},
+		{
+			name:       "unrecognized cause remains hidden",
+			stderr:     `psql: FATAL: private server detail for private-user-marker`,
+			want:       postgresServerVersionQueryFailureSummary,
+			mustNotSee: []string{"private server detail", "private-user-marker"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := safeSSHDiagnosticSummary([]byte(stage + "\n" + test.stderr))
+			if got != test.want {
+				t.Fatalf("safeSSHDiagnosticSummary() = %q, want %q", got, test.want)
+			}
+			for _, privateValue := range test.mustNotSee {
+				if strings.Contains(got, privateValue) {
+					t.Errorf("safeSSHDiagnosticSummary() exposed %q in %q", privateValue, got)
+				}
+			}
+		})
 	}
 }
 

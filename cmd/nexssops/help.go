@@ -125,6 +125,7 @@ func cliHelpCommandGroups() []helpCommandGroup {
 		}},
 		{title: "DATA & MAINTENANCE", commands: []helpCommand{
 			{usage: "backup create|list|download", description: "Create, list, or download verified PostgreSQL snapshots.", color: "36"},
+			{usage: "log [list|latest|show <log-id>|<log-id>]", description: "List or inspect recent sanitized failed-command diagnostics.", color: "93"},
 			{usage: "env example|review|edit|import|apply|undo", description: "Generate a safe runtime .env example, optionally create a new .env, or manage project environment values.", color: "35"},
 			{usage: "releases list|cleanup", description: "List immutable releases or preview cleanup candidates.", color: "34"},
 			{usage: "cleanup --preview", description: "Preview cleanup candidates, then request confirmation.", color: "33"},

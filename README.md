@@ -71,7 +71,14 @@ nexssops env example > .env.example
 nexssops env update --project ./path/to/project
 nexssops env undo --project ./path/to/project
 nexssops project --project ./path/to/native-project
+
+# Inspect recent local failed-command diagnostics
+nexssops log
+nexssops log latest
+nexssops log show <log-id>
 ```
+
+Failed local build and remote deployment/backup commands are recorded in the user's NexssOPS configuration directory, not in the project. `nexssops log` lists the newest 25 failures; `latest` or `show <log-id>` displays the selected sanitized command and bounded output. On Unix, the log directory and files use mode 0700 and 0600; on Windows, they inherit the user configuration directory's ACLs. Output received alongside private stdin is omitted.
 
 To avoid repeating `--project`, add `nexss.ops.config.yml` beside your project folder with `project_dir: ./path/to/project`. Project commands then use that selection from the workspace folder; a local `nexss.ops.yml` takes precedence and OPS does not search parent folders.
 

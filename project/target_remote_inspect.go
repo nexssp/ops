@@ -199,7 +199,7 @@ func (inspector sshTargetRemoteInspector) InspectAccount(ctx context.Context, ss
 	if err := sshConfig.Validate(); err != nil {
 		return targetRemoteAccountSnapshot{Err: err}
 	}
-	output, err := inspector.driver().sshWithOptions(ctx, sshConfig, remoteInspectAccountScript, nil, nil, true, false)
+	output, err := inspector.driver().sshWithOptions(ctx, sshConfig, remoteInspectAccountScript, nil, nil, true, false, nil)
 	if err != nil {
 		return targetRemoteAccountSnapshot{Err: err}
 	}
@@ -282,7 +282,7 @@ func (inspector sshTargetRemoteInspector) CheckBinding(ctx context.Context, sshC
 			env["NEXSS_OPS_CHECK_SYSTEMD_SCOPE"] = runtime.SystemdScope
 		}
 	}
-	output, err := inspector.driver().sshWithOptions(ctx, sshConfig, remoteCheckBindingScript, env, nil, true, false)
+	output, err := inspector.driver().sshWithOptions(ctx, sshConfig, remoteCheckBindingScript, env, nil, true, false, nil)
 	if err != nil {
 		report.Err = err
 		annotateLocalPathMismatches(sshConfig, &report)
@@ -467,7 +467,7 @@ func (inspector sshTargetRemoteInspector) CreateDirectories(ctx context.Context,
 		env[fmt.Sprintf("NEXSS_OPS_MKDIR_PATH_%d", index)] = path.Clean(directory.Path)
 		env[fmt.Sprintf("NEXSS_OPS_MKDIR_MODE_%d", index)] = mode
 	}
-	_, err := inspector.driver().sshWithOptions(ctx, sshConfig, remoteCreateDirectoriesScript, env, nil, false, false)
+	_, err := inspector.driver().sshWithOptions(ctx, sshConfig, remoteCreateDirectoriesScript, env, nil, false, false, nil)
 	return err
 }
 

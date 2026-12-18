@@ -104,6 +104,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "rollback: %v\n", err)
 			os.Exit(1)
 		}
+	case "log":
+		if err := handleOperationLog(subArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "log: %v\n", err)
+			os.Exit(1)
+		}
 	case "releases":
 		if err := handleProjectReleases(subArgs); err != nil {
 			fmt.Fprintf(os.Stderr, "releases: %v\n", err)

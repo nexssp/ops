@@ -22,11 +22,12 @@ func TestReleasePhaseScriptsAreValidShellAndKeepPrivateStaging(t *testing.T) {
 	checksum := sha256.Sum256([]byte("archive"))
 	digest := hex.EncodeToString(checksum[:])
 	scripts := map[string]string{
-		"prepare":  prepareUploadedReleaseScript("/srv/apps/demo", "20261212T180000Z-abcdefgh", digest),
-		"state":    uploadStateScript("/srv/apps/demo", "/srv/apps/demo/incoming/id", "/srv/apps/demo/incoming/id/release.tar.gz", "/srv/apps/demo/incoming/id/release.tar.gz.partial", "/srv/apps/demo/incoming/id/release.tar.gz.sha256", digest),
-		"prefix":   uploadPrefixScript("/srv/apps/demo/incoming/id/release.tar.gz.partial", 3, digest),
-		"chunk":    uploadChunkScript("/srv/apps/demo/incoming/id", "/srv/apps/demo/incoming/id/release.tar.gz.partial", 0, 7),
-		"finalize": finalizeUploadScript("/srv/apps/demo/incoming/id/release.tar.gz", "/srv/apps/demo/incoming/id/release.tar.gz.partial", "/srv/apps/demo/incoming/id/release.tar.gz.sha256", 7, digest),
+		"prepare":         prepareUploadedReleaseScript("/srv/apps/demo", "20261212T180000Z-abcdefgh", digest),
+		"state":           uploadStateScript("/srv/apps/demo", "/srv/apps/demo/incoming/id", "/srv/apps/demo/incoming/id/release.tar.gz", "/srv/apps/demo/incoming/id/release.tar.gz.partial", "/srv/apps/demo/incoming/id/release.tar.gz.sha256", digest),
+		"prefix":          uploadPrefixScript("/srv/apps/demo/incoming/id/release.tar.gz.partial", 3, digest),
+		"chunk":           uploadChunkScript("/srv/apps/demo/incoming/id", "/srv/apps/demo/incoming/id/release.tar.gz.partial", 0, 7),
+		"finalize":        finalizeUploadScript("/srv/apps/demo/incoming/id/release.tar.gz", "/srv/apps/demo/incoming/id/release.tar.gz.partial", "/srv/apps/demo/incoming/id/release.tar.gz.sha256", 7, digest),
+		"postgres-backup": remotePostgresBackupScript,
 	}
 	sh, err := exec.LookPath("sh")
 	if err != nil {

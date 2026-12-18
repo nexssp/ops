@@ -50,7 +50,7 @@ func (client VPSAdapterClient) releaseDriver() *VPSReleaseDriver {
 	if client.Driver != nil {
 		return client.Driver
 	}
-	return &VPSReleaseDriver{}
+	return newDefaultVPSReleaseDriver()
 }
 
 func RunReleaseList(ctx context.Context, project ProjectContext, client AdapterClient, ui SetupUI) error {

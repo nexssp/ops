@@ -210,7 +210,8 @@ func TestSSHRemoteCommandNextStepUsesSanitizedReason(t *testing.T) {
 	}{
 		{summary: "permission denied", want: "Check the remote account's access to its home directory and configured paths."},
 		{summary: "command not found", want: "Check that the remote shell provides the required inspection utilities, then retry."},
-		{summary: "", want: "Check that the remote account allows non-interactive shell commands, then retry."},
+		{summary: postgresServerVersionQueryFailureSummary + "; PostgreSQL authentication failed", want: "Correct the PostgreSQL connection issue shown above from the activation host, then retry; if no cause is shown, collect psql stderr with credentials and endpoint details redacted."},
+		{summary: "", want: "Check the remote command's required inputs, access, and dependencies, then retry."},
 	}
 	for _, test := range tests {
 		err := &safeSSHCommandError{kind: sshFailureRemoteCommand, remoteDiagnosticSummary: test.summary}
