@@ -436,10 +436,48 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ui.Info("Enter a new value; leave it blank to keep the current value.")
 	if setting.Generate != nil {
-		ui.Info("Type :generate for a cryptographically random value; it will be shown once so you can save it to your secure notes.")
+		choice, err := ui.Select("Choose how to set "+displayLabel, []string{
+			"Enter a custom value (input hidden)",
+			"Generate and display once",
+		})
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("choose input method for setting %q: %w", setting.ID, err)
+		}
+		switch choice {
+		case 0:
+			return nil
+		case 1:
+		case 2:
+			generated, err := generateSettingValue(setting)
+			if err != nil {
+				return err
+			}
+			if err := ValidateValue(setting, generated); err != nil {
+				ui.Error("Generated value did not match the setting's declared format; check the project manifest.")
+				return nil
+			}
+			ui.Info("Generated secret value — copy it now to your secure notes. It will not be shown again.")
+			ui.Info(generated)
+			saved, err := ui.Confirm("Have you saved this key to your secure notes for future restores?")
+			if errors.Is(err, io.EOF) || (err == nil && !saved) {
+				ui.Warn("Key was not staged. Generate another only when you are ready to save it.")
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("confirm saving generated setting %q: %w", setting.ID, err)
+			}
+			values[setting.ID] = SettingInput{Action: SetupSet, Value: generated}
+			ui.Success("Generated value staged; it will stay in this setup draft until you apply or reset it.")
+			return nil
+		default:
+			return fmt.Errorf("invalid input choice %d for setting %q", choice, setting.ID)
+		}
 	}
+	ui.Info("Enter a new value; leave it blank to keep the current value.")
 	promptSetting := setting
 	promptSetting.Label = displayLabel
 	promptSetting.Required = required
@@ -453,19 +491,6 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel 
 		}
 		if value == "" {
 			return nil
-		}
-		if value == ":generate" && setting.Generate != nil {
-			generated, err := generateSettingValue(setting)
-			if err != nil {
-				return err
-			}
-			if err := ValidateValue(setting, generated); err != nil {
-				ui.Error("Generated value does not match the setting's declared format; check the project manifest.")
-				continue
-			}
-			ui.Info("Generated secret value — save this to your secure notes now; it will not be shown again.")
-			ui.Info(generated)
-			value = generated
 		}
 		if err := ValidateValue(setting, value); err != nil {
 			ui.Error(err.Error())

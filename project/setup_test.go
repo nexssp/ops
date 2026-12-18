@@ -944,8 +944,6 @@ func actions(requests []AdapterRequest) []AdapterAction {
 }
 
 func TestEditSettingGeneratesSecretAndDisplaysItOnce(t *testing.T) {
-	ui := &fakeSetupUI{prompts: []string{":generate"}, interactive: true}
-	values := SetupValues{"BACKUP_KEY": {Action: SetupKeep}}
 	setting := Setting{
 		ID:      "BACKUP_KEY",
 		Label:   "Backup key",
@@ -957,17 +955,55 @@ func TestEditSettingGeneratesSecretAndDisplaysItOnce(t *testing.T) {
 			Bytes:    32,
 		},
 	}
-	if err := editSetting(context.Background(), ui, setting, setting.Label, true, values); err != nil {
-		t.Fatalf("editSetting() error = %v", err)
-	}
-	generated := values[setting.ID].Value
-	if values[setting.ID].Action != SetupSet || len(generated) != 64 {
-		t.Fatalf("staged value = %+v, want a 64-character generated secret", values[setting.ID])
-	}
-	if count := strings.Count(strings.Join(ui.messages, "\n"), generated); count != 1 {
-		t.Fatalf("generated value appeared %d times in setup messages, want exactly once", count)
-	}
-	if !strings.Contains(strings.Join(ui.messages, "\n"), "save it to your secure notes") {
-		t.Fatalf("setup messages did not tell the user to save the value: %v", ui.messages)
-	}
+	t.Run("visible generate action displays once and stages after save confirmation", func(t *testing.T) {
+		ui := &fakeSetupUI{selects: []int{2}, confirms: []bool{true}, interactive: true}
+		values := SetupValues{"BACKUP_KEY": {Action: SetupKeep}}
+		if err := editSetting(context.Background(), ui, setting, setting.Label, true, values); err != nil {
+			t.Fatalf("editSetting() error = %v", err)
+		}
+		generated := values[setting.ID].Value
+		if values[setting.ID].Action != SetupSet || len(generated) != 64 {
+			t.Fatalf("staged value = %+v, want a 64-character generated secret", values[setting.ID])
+		}
+		if count := strings.Count(strings.Join(ui.messages, "\n"), generated); count != 1 {
+			t.Fatalf("generated value appeared %d times in setup messages, want exactly once", count)
+		}
+		menu := strings.Join(ui.menus, "\n")
+		for _, want := range []string{"Enter a custom value (input hidden)", "Generate and display once"} {
+			if !strings.Contains(menu, want) {
+				t.Fatalf("setting action menu missing %q: %s", want, menu)
+			}
+		}
+		messages := strings.Join(ui.messages, "\n")
+		if !strings.Contains(messages, "secure notes") || strings.Contains(messages, ":generate") {
+			t.Fatalf("generation guidance is incomplete or still describes the hidden command: %s", messages)
+		}
+	})
+	t.Run("declining save confirmation does not stage key", func(t *testing.T) {
+		ui := &fakeSetupUI{selects: []int{2}, confirms: []bool{false}, interactive: true}
+		values := SetupValues{"BACKUP_KEY": {Action: SetupKeep}}
+		if err := editSetting(context.Background(), ui, setting, setting.Label, true, values); err != nil {
+			t.Fatalf("editSetting() error = %v", err)
+		}
+		if got := values[setting.ID]; got.Action != SetupKeep {
+			t.Fatalf("setting after declining save confirmation = %+v, want unchanged value", got)
+		}
+		if !strings.Contains(strings.Join(ui.messages, "\n"), "Key was not staged") {
+			t.Fatalf("declining save confirmation did not explain the result: %v", ui.messages)
+		}
+	})
+	t.Run("manual custom value remains available", func(t *testing.T) {
+		customValue := strings.Repeat("a", 64)
+		ui := &fakeSetupUI{selects: []int{1}, prompts: []string{customValue}, interactive: true}
+		values := SetupValues{"BACKUP_KEY": {Action: SetupKeep}}
+		if err := editSetting(context.Background(), ui, setting, setting.Label, true, values); err != nil {
+			t.Fatalf("editSetting() error = %v", err)
+		}
+		if got := values[setting.ID]; got.Action != SetupSet || got.Value != customValue {
+			t.Fatalf("custom value = %+v, want selected value staged", got)
+		}
+		if strings.Contains(strings.Join(ui.messages, "\n"), customValue) {
+			t.Fatal("manually entered secret was displayed")
+		}
+	})
 }
