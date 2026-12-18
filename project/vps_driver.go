@@ -285,7 +285,13 @@ func (driver *VPSReleaseDriver) stageEnvironmentUndo(ctx context.Context, sshCon
 	return driver.runRemoteScript(ctx, sshConfig, program, nil, nil)
 }
 
-func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string, action, identifier, workingDirectory string) error {
+func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string, action, identifier, workingDirectory string) (backupErr error) {
+	defer func() {
+		if backupErr != nil {
+			backupErr = configuredBackupFailure(backupErr)
+		}
+	}()
+
 	deployment := project.Manifest.OPS.Deployment
 	if deployment == nil {
 		return fmt.Errorf("deployment manifest is missing")
@@ -303,7 +309,7 @@ func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project
 			"NEXSS_OPS_SERVER_MAJOR": fmt.Sprint(policy.ServerMajor),
 		}
 		if err := driver.runRemoteScript(ctx, profile.SSH, remotePostgresBackupScript, environment, nil); err != nil {
-			return fmt.Errorf("verified PostgreSQL backup failed")
+			return fmt.Errorf("verified PostgreSQL backup failed: %w", err)
 		}
 		return nil
 	}
@@ -322,9 +328,17 @@ func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project
 		environment["NEXSS_OPS_BACKUP_DIR"] = binding.BackupRoot
 	}
 	if err := driver.runRemoteCommand(ctx, profile.SSH, deployment.Hooks.Backup.Run, workdir, environment, nil); err != nil {
-		return fmt.Errorf("project backup hook failed")
+		return fmt.Errorf("project backup hook failed: %w", err)
 	}
 	return nil
+}
+
+func configuredBackupFailure(cause error) error {
+	nextStep := sshRemoteCommandNextStep(cause)
+	if nextStep == "" {
+		nextStep = "Review the configured backup and target-profile settings, correct the reported issue, then retry."
+	}
+	return fmt.Errorf("configured backup failed: %w; Next: %s", cause, nextStep)
 }
 
 func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectContext, profile VPSProfile, binding VPSProjectTarget, values map[string]string) error {
@@ -360,7 +374,7 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 			return fmt.Errorf("create rollback backup identifier")
 		}
 		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "rollback", backupID, currentPath); err != nil {
-			return fmt.Errorf("pre-rollback backup failed; code was not changed")
+			return fmt.Errorf("pre-rollback backup failed; code was not changed: %w", err)
 		}
 	}
 	environmentBackup := ""

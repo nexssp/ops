@@ -654,3 +654,91 @@ func TestActivateReportsPreActivationHookErrorAndOutput(t *testing.T) {
 		t.Fatalf("runtime environment after failed activation = %q, err=%v; want legacy config", got, readErr)
 	}
 }
+
+func TestActivateReportsSanitizedBackupFailureAndPreservesPriorState(t *testing.T) {
+	project := testProjectContext(t, deploymentTestManifest())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	deployment := project.Manifest.OPS.Deployment
+	deployment.Runtime = RuntimeSpec{Kind: "static"}
+	deployment.Environment = nil
+	deployment.Hooks = LifecycleHooks{Backup: &CommandSpec{Run: []string{"sh", "-c", "printf 'permission denied at /srv/private; API_TOKEN=secret-marker\\n' >&2; exit 1"}}}
+	deployment.Observability = OpenObserveSpec{}
+	deployment.RedisACL = nil
+
+	knownHosts := filepath.Join(project.Dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeTestKeyForPlanBinding\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(project.Dir, "remote")
+	environmentPath := filepath.Join(root, "runtime.env")
+	if err := os.MkdirAll(filepath.Join(root, "releases", "legacy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const originalEnvironment = "RUNTIME_VALUE=old\n"
+	if err := os.WriteFile(environmentPath, []byte(originalEnvironment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyRelease := filepath.Join(root, "releases", "legacy")
+	if err := os.Symlink(legacyRelease, filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	profile := VPSProfile{
+		SSH:      VPSSSHConfig{Host: "localhost", User: "tester", Port: 22, KnownHostsFile: knownHosts},
+		Projects: map[string]VPSProjectTarget{"project-example": {Root: root, EnvironmentFile: environmentPath}},
+	}
+	profile.profileName = "test-profile"
+	binding := profile.Projects["project-example"]
+	const releaseID = "20261218T114400Z-abcdefgh"
+	if err := saveBuiltArtifact(project, releaseID, makeReleaseArchiveForTest(t)); err != nil {
+		t.Fatalf("save built artifact: %v", err)
+	}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := driver.Upload(ctx, project, profile, binding, releaseID); err != nil {
+		t.Fatalf("Upload(%q) error = %v", releaseID, err)
+	}
+
+	err := driver.Activate(ctx, project, profile, binding, map[string]string{"RUNTIME_VALUE": "new"}, releaseID)
+	if err == nil {
+		t.Fatal("Activate() succeeded despite the failing pre-activation backup")
+	}
+	for _, want := range []string{
+		"pre-activation backup failed",
+		"project backup hook failed",
+		"remote command failed with exit status 1",
+		"remote diagnostic (sanitized): permission denied",
+		"code and environment were not activated",
+		"Next: Check the remote account's access to its home directory and configured paths.",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Activate() error = %v, want it to include %q", err, want)
+		}
+	}
+	for _, unsafe := range []string{"/srv/private", "secret-marker"} {
+		if strings.Contains(err.Error(), unsafe) {
+			t.Errorf("Activate() error exposed unsanitized remote output %q: %v", unsafe, err)
+		}
+	}
+	if count := strings.Count(err.Error(), "Next:"); count != 1 {
+		t.Errorf("Activate() error contains %d next-step messages, want one shared remediation", count)
+	}
+	var sshFailure *safeSSHCommandError
+	if !errors.As(err, &sshFailure) {
+		t.Fatalf("Activate() error chain = %T, want preserved safe SSH failure", err)
+	}
+
+	current, err := os.Readlink(filepath.Join(root, "current"))
+	if err != nil || current != legacyRelease {
+		t.Fatalf("current release after failed backup = %q, err=%v; want prior release %q", current, err, legacyRelease)
+	}
+	if got, readErr := os.ReadFile(environmentPath); readErr != nil || string(got) != originalEnvironment {
+		t.Fatalf("runtime environment after failed backup = %q, err=%v; want prior environment", got, readErr)
+	}
+	if _, err := os.Lstat(environmentPath + ".ops-previous"); !os.IsNotExist(err) {
+		t.Fatalf("runtime environment backup remains after failed activation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "releases", releaseID)); !os.IsNotExist(err) {
+		t.Fatalf("failed staged release remains after backup failure: %v", err)
+	}
+}

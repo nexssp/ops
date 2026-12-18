@@ -435,10 +435,11 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	}
 	if hasConfiguredBackup(deployment) {
 		if err := driver.runConfiguredBackup(ctx, project, profile, binding, values, "activate", releaseID, releasePath); err != nil {
+			backupFailure := fmt.Errorf("pre-activation backup failed; code and environment were not activated: %w", err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, environmentBackup); cleanupErr != nil {
-				return cleanupErr
+				backupFailure = errors.Join(backupFailure, fmt.Errorf("cleanup failed: %w", cleanupErr))
 			}
-			return fmt.Errorf("pre-activation backup failed; code and environment were not activated")
+			return backupFailure
 		}
 	}
 	for _, hook := range deployment.Hooks.BeforeActivate {

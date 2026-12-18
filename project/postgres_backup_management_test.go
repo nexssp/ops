@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,45 @@ func fakeBackupSSH(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return ssh
+}
+
+func TestRunConfiguredPostgresBackupPreservesSanitizedRemoteFailure(t *testing.T) {
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "psql"), []byte("#!/bin/sh\nprintf 'permission denied at /srv/private; DATABASE_URL=secret-marker\\n' >&2\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	project := ProjectContext{Manifest: Manifest{OPS: OPSMetadata{Deployment: &DeploymentSpec{
+		PostgresBackup: &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL"},
+	}}}}
+	profile := VPSProfile{SSH: VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}}
+	binding := VPSProjectTarget{BackupRoot: filepath.Join(t.TempDir(), "backups")}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	err := driver.runConfiguredBackup(context.Background(), project, profile, binding, map[string]string{
+		"DATABASE_URL": "postgres://user:password-marker@localhost/database",
+	}, "activate", "20261218T114400Z-abcdefgh", "/srv/app/releases/20261218T114400Z-abcdefgh")
+	if err == nil {
+		t.Fatal("runConfiguredBackup() succeeded despite a failing psql command")
+	}
+	for _, want := range []string{
+		"verified PostgreSQL backup failed",
+		"remote command failed with exit status 7",
+		"remote diagnostic (sanitized): permission denied",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("runConfiguredBackup() error = %v, want it to include %q", err, want)
+		}
+	}
+	for _, unsafe := range []string{"/srv/private", "secret-marker", "password-marker", "localhost/database"} {
+		if strings.Contains(err.Error(), unsafe) {
+			t.Errorf("runConfiguredBackup() error exposed sensitive output %q: %v", unsafe, err)
+		}
+	}
+	var sshFailure *safeSSHCommandError
+	if !errors.As(err, &sshFailure) {
+		t.Fatalf("runConfiguredBackup() error chain = %T, want preserved safe SSH failure", err)
+	}
 }
 
 func TestListPostgresBackupsVerifiesAndSorts(t *testing.T) {
