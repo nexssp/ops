@@ -395,14 +395,15 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		}
 		return readErr
 	}
-	if oldCurrent != "" && !pathWithinReleaseRoot(binding.Root, oldCurrent) {
+	managedOldCurrent := oldCurrent != "" && pathWithinReleaseRoot(binding.Root, oldCurrent)
+	if oldCurrent != "" && !managedOldCurrent && !isReleaseDirectoryPointer(oldCurrent) {
 		failure := fmt.Errorf("current release pointer is outside the configured releases directory")
 		if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
 			return errors.Join(failure, fmt.Errorf("clean up unactivated release: %w", cleanupErr))
 		}
 		return failure
 	}
-	if oldCurrent != "" && binding.EnvironmentFile != "" {
+	if managedOldCurrent && binding.EnvironmentFile != "" {
 		if err := driver.saveReleaseEnvironmentSnapshot(ctx, profile.SSH, oldCurrent, binding.EnvironmentFile, nil); err != nil {
 			failure := fmt.Errorf("record the current release's runtime environment revision: %w", err)
 			if cleanupErr := driver.abortUnactivated(ctx, profile.SSH, releasePath, binding, ""); cleanupErr != nil {
@@ -503,7 +504,7 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
 		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "project health check did not pass after activation", err)
 	}
-	if oldCurrent != "" {
+	if managedOldCurrent {
 		if err := driver.setCurrent(ctx, profile.SSH, previousPath, oldCurrent); err != nil {
 			return AdapterError{Code: "active_release_pointer_warning"}
 		}

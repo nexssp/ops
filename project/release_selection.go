@@ -165,7 +165,7 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		"[ -f \"$target/.nexss-ops-release.sha256\" ] && [ ! -L \"$target/.nexss-ops-release.sha256\" ] || exit 2; " +
 		"marker=$(cat -- \"$target/.nexss-ops-release.sha256\"); [ \"$marker\" = \"$trusted\" ] || exit 2; " +
 		"[ -L \"$current\" ] || { [ ! -e \"$current\" ] && [ ! -L \"$current\" ]; }; " +
-		"if [ -L \"$current\" ]; then [ \"$(readlink -- \"$current\")\" != \"$target\" ] || exit 3; fi"
+		"if [ -L \"$current\" ]; then current_target=$(readlink -- \"$current\"); case \"$current_target\" in /*) ;; *) current_target=\"$root/$current_target\" ;; esac; [ \"$current_target\" != \"$target\" ] || exit 3; fi"
 	if err := driver.runRemoteScript(ctx, profile.SSH, program, nil, nil); err != nil {
 		return fmt.Errorf("selected retained release is unavailable, unsafe, or does not match its local artifact")
 	}

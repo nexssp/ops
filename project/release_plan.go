@@ -333,6 +333,50 @@ func rebindReleasePlanTarget(project ProjectContext, releaseID string, profile V
 	return writeReleasePlan(project, releaseID, plan)
 }
 
+func reconcileReleasePlanRootFingerprint(project ProjectContext, previousTargetSHA256, currentTargetSHA256 string) (int, error) {
+	if !isSHA256Digest(previousTargetSHA256) || !isSHA256Digest(currentTargetSHA256) {
+		return 0, fmt.Errorf("release target fingerprint is invalid")
+	}
+	if previousTargetSHA256 == currentTargetSHA256 {
+		return 0, nil
+	}
+	directory, err := builtArtifactDirectory(project)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(directory)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("list local release plans for target-root reconciliation")
+	}
+	const suffix = ".tar.gz.plan.json"
+	updated := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), suffix) {
+			continue
+		}
+		releaseID := strings.TrimSuffix(entry.Name(), suffix)
+		if !safeReleaseIDPattern.MatchString(releaseID) {
+			continue
+		}
+		plan, err := loadReleasePlan(project, releaseID)
+		if err != nil || plan.TargetSHA256 != previousTargetSHA256 {
+			continue
+		}
+		if err := verifyReleasePlanManifest(project, plan); err != nil {
+			continue
+		}
+		plan.TargetSHA256 = currentTargetSHA256
+		if err := writeReleasePlan(project, releaseID, plan); err != nil {
+			return updated, fmt.Errorf("reconcile local release plan %q to the confirmed target root: %w", releaseID, err)
+		}
+		updated++
+	}
+	return updated, nil
+}
+
 func bindReleasePlanTargetFingerprint(project ProjectContext, releaseID string, profile VPSProfile, binding VPSProjectTarget, expectedDigest string) error {
 	if !isSHA256Digest(expectedDigest) {
 		return fmt.Errorf("release target fingerprint is invalid")

@@ -144,7 +144,13 @@ func releasePointerID(root, pointer string) (string, error) {
 	if pointer == "" {
 		return "", nil
 	}
-	if !path.IsAbs(pointer) || !pathWithinReleaseRoot(root, pointer) {
+	if !path.IsAbs(pointer) || path.Clean(pointer) != pointer {
+		return "", fmt.Errorf("release pointer is outside the configured releases directory")
+	}
+	if !pathWithinReleaseRoot(root, pointer) {
+		if isReleaseDirectoryPointer(pointer) {
+			return "", nil
+		}
 		return "", fmt.Errorf("release pointer is outside the configured releases directory")
 	}
 	id := path.Base(pointer)
@@ -260,12 +266,13 @@ refresh_protected() {
 }
 check_candidate() {
   candidate_id=$1; current=; previous=
-  if [ -L "$current_path" ]; then current=$(readlink -- "$current_path"); case "$current" in /*) ;; *) exit 2 ;; esac; fi
-  if [ -L "$previous_path" ]; then previous=$(readlink -- "$previous_path"); case "$previous" in /*) ;; *) exit 2 ;; esac; fi
+  if [ -L "$current_path" ]; then current=$(readlink -m -- "$current_path"); fi
+  if [ -L "$previous_path" ]; then previous=$(readlink -m -- "$previous_path"); fi
   refresh_protected
   while IFS= read -r protected_id; do [ "$protected_id" != "$candidate_id" ] || exit 3; done < "$protected_file"
   target="$releases/$candidate_id"
-  [ "$current" != "$target" ] && [ "$previous" != "$target" ] || exit 2
+  resolved_target=$(readlink -m -- "$target") || exit 2
+  [ "$current" != "$resolved_target" ] && [ "$previous" != "$resolved_target" ] || exit 2
   [ -d "$target" ] && [ ! -L "$target" ] || exit 2
 }
 `

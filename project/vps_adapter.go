@@ -98,6 +98,110 @@ func (client VPSAdapterClient) selectedProfileName(project ProjectContext) strin
 	return ""
 }
 
+func (client VPSAdapterClient) reconcileManifestRoot(project ProjectContext, ui SetupUI) (bool, error) {
+	deployment := project.Manifest.OPS.Deployment
+	if deployment == nil || deployment.RootTemplate == "" {
+		return true, nil
+	}
+
+	profilesPath := client.ProfilesPath
+	if strings.TrimSpace(profilesPath) == "" {
+		var err error
+		profilesPath, err = DefaultTargetProfilesPath()
+		if err != nil {
+			return false, fmt.Errorf("resolve private target profile path: %w", err)
+		}
+	}
+	config, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		return false, err
+	}
+	profileName := selectedTargetProfileName(project, config)
+	profile, ok := config.Profiles[profileName]
+	if !ok {
+		return false, fmt.Errorf("selected VPS target profile is not configured")
+	}
+	profile.profileName = profileName
+	binding, ok := profile.Projects[project.Manifest.Project.Name]
+	if !ok {
+		return false, fmt.Errorf("project binding is not configured in the selected VPS target profile")
+	}
+	manifestRoot, err := resolveRemoteRootTemplate(deployment.RootTemplate, profile.SSH.User, project.Manifest.Project.Name)
+	if err != nil {
+		return false, fmt.Errorf("resolve explicit manifest release root: %w", err)
+	}
+	if binding.Root == manifestRoot {
+		return true, nil
+	}
+	if ui == nil || !ui.Interactive() {
+		return false, fmt.Errorf("saved target release root %q differs from explicit manifest root %q; interactive confirmation is required to reconcile before upload", binding.Root, manifestRoot)
+	}
+	previousTargetSHA256, err := releaseTargetFingerprint(project, profile, binding)
+	if err != nil {
+		return false, fmt.Errorf("fingerprint the saved target before root reconciliation: %w", err)
+	}
+	confirmed, err := ui.Confirm(fmt.Sprintf(
+		"The saved target profile %q uses release root %q, but the manifest explicitly declares %q. Update the saved local target profile to the manifest root before upload? Local release plans bound exactly to the current profile and old root will be reconciled too. No remote files have been uploaded yet.",
+		profileName, binding.Root, manifestRoot,
+	))
+	if err != nil {
+		return false, fmt.Errorf("read manifest release-root reconciliation confirmation: %w", err)
+	}
+	if !confirmed {
+		ui.Info("Deployment cancelled; the saved target release root was not changed.")
+		return false, nil
+	}
+
+	latestConfig, err := LoadTargetProfiles(profilesPath)
+	if err != nil {
+		return false, fmt.Errorf("reload target profile before root reconciliation: %w", err)
+	}
+	if selectedTargetProfileName(project, latestConfig) != profileName {
+		return false, fmt.Errorf("selected target profile changed during root reconciliation; no upload was started")
+	}
+	latestProfile, ok := latestConfig.Profiles[profileName]
+	if !ok || sshTargetConfigChanged(profile.SSH, latestProfile.SSH) {
+		return false, fmt.Errorf("selected target profile changed during root reconciliation; no upload was started")
+	}
+	latestProfile.profileName = profileName
+	latestBinding, ok := latestProfile.Projects[project.Manifest.Project.Name]
+	if !ok {
+		return false, fmt.Errorf("project binding changed during root reconciliation; no upload was started")
+	}
+	alreadyReconciled := latestBinding.Root == manifestRoot
+	if !alreadyReconciled && latestBinding.Root != binding.Root {
+		return false, fmt.Errorf("saved target release root changed during reconciliation; no upload was started")
+	}
+	previousBinding := latestBinding
+	previousBinding.Root = binding.Root
+	latestPreviousTargetSHA256, err := releaseTargetFingerprint(project, latestProfile, previousBinding)
+	if err != nil || latestPreviousTargetSHA256 != previousTargetSHA256 {
+		return false, fmt.Errorf("selected target changed during root reconciliation; no upload was started")
+	}
+	currentBinding := latestBinding
+	currentBinding.Root = manifestRoot
+	currentTargetSHA256, err := releaseTargetFingerprint(project, latestProfile, currentBinding)
+	if err != nil {
+		return false, fmt.Errorf("fingerprint the reconciled target root: %w", err)
+	}
+	migratedPlans, err := reconcileReleasePlanRootFingerprint(project, previousTargetSHA256, currentTargetSHA256)
+	if err != nil {
+		return false, err
+	}
+	if !alreadyReconciled {
+		latestProfile.Projects[project.Manifest.Project.Name] = currentBinding
+		latestConfig.Profiles[profileName] = latestProfile
+		if err := SaveTargetProfiles(profilesPath, latestConfig); err != nil {
+			return false, fmt.Errorf("save reconciled target release root: %w", err)
+		}
+	}
+	if migratedPlans > 0 {
+		ui.Info(fmt.Sprintf("Reconciled %d local release plan(s) to the confirmed profile root.", migratedPlans))
+	}
+	ui.Success(fmt.Sprintf("Updated saved target profile %q release root to %q.", profileName, manifestRoot))
+	return true, nil
+}
+
 func (client VPSAdapterClient) projectSecretStore(project ProjectContext) (SecretStore, error) {
 	return client.projectSecretStoreForProfile(project, client.selectedProfileName(project))
 }

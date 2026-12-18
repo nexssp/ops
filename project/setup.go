@@ -525,6 +525,13 @@ func RunDeploy(ctx context.Context, project ProjectContext, client AdapterClient
 			ui.Info("Deploy cancelled.")
 			return nil
 		}
+		proceed, err := reconcileManifestRootIfNeeded(project, client, ui)
+		if err != nil {
+			return fmt.Errorf("reconcile deployment target root: %w", err)
+		}
+		if !proceed {
+			return nil
+		}
 		var releaseID string
 		err = runBuildWithProgress(ctx, ui, "Preparing local release...", func(buildContext context.Context) error {
 			var err error
@@ -535,8 +542,26 @@ func RunDeploy(ctx context.Context, project ProjectContext, client AdapterClient
 			return fmt.Errorf("deploy build failed: %w", err)
 		}
 		ui.Info("Release " + releaseID + " is ready; uploading with resumable verification.")
-		if err := phases.UploadRelease(ctx, project, releaseID); err != nil {
-			return fmt.Errorf("deploy upload failed: %w", err)
+		if uploadErr := phases.UploadRelease(ctx, project, releaseID); uploadErr != nil {
+			var mismatch *releasePlanTargetMismatchError
+			if !errors.As(uploadErr, &mismatch) {
+				return fmt.Errorf("deploy upload failed: %w", uploadErr)
+			}
+			rebinder, ok := client.(releaseTargetRebindClient)
+			if !ok {
+				return fmt.Errorf("deploy upload failed: %w", uploadErr)
+			}
+			confirmed, confirmErr := ui.Confirm(releaseTargetRebindPrompt(mismatch.currentTargetDisplay))
+			if confirmErr != nil {
+				return fmt.Errorf("read deploy target rebind confirmation: %w", confirmErr)
+			}
+			if !confirmed {
+				ui.Info("Deploy cancelled before activation; the release plan remains bound to its existing target.")
+				return nil
+			}
+			if err := rebinder.uploadReleaseWithTargetRebind(ctx, project, releaseID, mismatch); err != nil {
+				return fmt.Errorf("deploy upload failed after target rebind confirmation: %w", err)
+			}
 		}
 		if err := phases.ActivateRelease(ctx, project, releaseID); err != nil {
 			return fmt.Errorf("deploy activation failed: %w", err)

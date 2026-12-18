@@ -444,6 +444,16 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	}))
 	defer server.Close()
 	root := filepath.Join(project.Dir, "remote")
+	legacyRelease := filepath.Join(project.Dir, "legacy-root", "releases", "v0.1.136")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacyRelease, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(legacyRelease, filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
 	publicRoot := filepath.Join(project.Dir, "cloudpanel", "public")
 	if err := os.MkdirAll(publicRoot, 0o700); err != nil {
 		t.Fatal(err)
@@ -481,6 +491,16 @@ func TestBuildUploadActivateUseSameReleaseIDWithFakeSSH(t *testing.T) {
 	}
 	if current != filepath.Join(root, "releases", releaseID) {
 		t.Fatalf("current release = %q, want %q", current, filepath.Join(root, "releases", releaseID))
+	}
+	if _, err := os.Lstat(filepath.Join(root, "previous")); !os.IsNotExist(err) {
+		t.Fatalf("legacy out-of-root release was recorded as previous: err=%v", err)
+	}
+	releases, err := driver.ListReleases(ctx, profile.SSH, root)
+	if err != nil {
+		t.Fatalf("ListReleases() after root migration error = %v", err)
+	}
+	if len(releases) != 1 || releases[0].ID != releaseID || !releases[0].Active {
+		t.Fatalf("release inventory after root migration = %+v, want the new release active", releases)
 	}
 	if got, err := os.Readlink(publicRoot); err != nil || got != filepath.Join(root, "current", "public") {
 		t.Fatalf("public root target = %q, err=%v; want current/public", got, err)

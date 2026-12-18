@@ -60,8 +60,28 @@ type releaseTargetSnapshotClient interface {
 	activateReleaseOnTarget(context.Context, ProjectContext, string, releaseTargetSnapshot) error
 }
 
+type manifestRootReconciliationClient interface {
+	reconcileManifestRoot(ProjectContext, SetupUI) (bool, error)
+}
+
+func reconcileManifestRootIfNeeded(project ProjectContext, client AdapterClient, ui SetupUI) (bool, error) {
+	reconciler, ok := client.(manifestRootReconciliationClient)
+	if !ok {
+		return true, nil
+	}
+	return reconciler.reconcileManifestRoot(project, ui)
+}
+
 type releaseTargetRebindClient interface {
 	uploadReleaseWithTargetRebind(context.Context, ProjectContext, string, *releasePlanTargetMismatchError) error
+}
+
+func releaseTargetRebindPrompt(currentTarget string) string {
+	prompt := "The local release plan's target fingerprint differs from the selected profile. This can follow a saved root or target configuration change. Rebind it to the currently configured target and upload? A complete or partial staged copy may remain under the previous target; this will not activate the release."
+	if currentTarget != "" {
+		prompt = "The local release plan's target fingerprint differs from the selected profile. This can follow a saved root or target configuration change. Current target: " + currentTarget + ". Rebind it to the currently configured target and upload? A complete or partial staged copy may remain under the previous target; this will not activate the release."
+	}
+	return prompt
 }
 
 // RunUpload resumes a selected local build unless a release ID is supplied.
@@ -77,6 +97,13 @@ func runUpload(ctx context.Context, project ProjectContext, client AdapterClient
 	phases, ok := client.(ReleasePhasesClient)
 	if !ok {
 		return false, nil, fmt.Errorf("the selected project adapter does not support separate release uploads")
+	}
+	proceed, err := reconcileManifestRootIfNeeded(project, client, ui)
+	if err != nil {
+		return false, nil, fmt.Errorf("reconcile upload target root: %w", err)
+	}
+	if !proceed {
+		return false, nil, nil
 	}
 	var targetSnapshot *releaseTargetSnapshot
 	var targetClient releaseTargetSnapshotClient
@@ -136,11 +163,7 @@ func runUpload(ctx context.Context, project ProjectContext, client AdapterClient
 		if currentTarget == "" && targetSnapshot != nil {
 			currentTarget = targetSnapshot.display
 		}
-		prompt := "The saved local release record is bound to a different target. Rebind it to the currently configured target and upload? A complete or partial staged copy may remain on the previous target; this will not activate the release."
-		if currentTarget != "" {
-			prompt = "The saved local release record is bound to a different target; its previous readable target name was not saved. Current target: " + currentTarget + ". Rebind it to the currently configured target and upload? A complete or partial staged copy may remain on the previous target; this will not activate the release."
-		}
-		confirmed, confirmErr := ui.Confirm(prompt)
+		confirmed, confirmErr := ui.Confirm(releaseTargetRebindPrompt(currentTarget))
 		if confirmErr != nil {
 			return false, targetSnapshot, fmt.Errorf("read target rebind confirmation: %w", confirmErr)
 		}

@@ -259,6 +259,62 @@ func TestRunDeployStopsAfterAnyFailedReleasePhase(t *testing.T) {
 	}
 }
 
+func TestRunDeployConfirmsTargetRebindAndNeverActivatesAfterDeclineOrFailure(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		confirmRebind bool
+		rebindErr     error
+		wantEvents    string
+		wantError     string
+	}{
+		{name: "confirmed", confirmRebind: true, wantEvents: "build,upload,rebind,activate"},
+		{name: "declined", wantEvents: "build,upload"},
+		{name: "rebind failed", confirmRebind: true, rebindErr: errors.New("target changed after confirmation"), wantEvents: "build,upload,rebind", wantError: "target changed after confirmation"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := testProjectContext(t, deploymentTestManifest())
+			base := &runDeployPhasesTestClient{
+				fakeAdapterClient: &fakeAdapterClient{readinessQueue: [][]Check{{
+					{ID: "DATABASE_URL", Status: CheckReady, Required: true},
+					{ID: "REDIS_ADMIN", Status: CheckReady, Required: true},
+				}}},
+			}
+			client := &runDeployRebindTestClient{runDeployPhasesTestClient: base, rebindErr: test.rebindErr}
+			base.uploadErr = &releasePlanTargetMismatchError{
+				boundTargetSHA256:    strings.Repeat("1", 64),
+				currentTargetSHA256:  strings.Repeat("2", 64),
+				currentTargetDisplay: "production — host vps.example.test — /home/deploy/apps/project",
+			}
+			ui := &fakeSetupUI{confirms: []bool{true, test.confirmRebind}}
+			err := RunDeploy(context.Background(), project, client, ui)
+			if test.wantError == "" {
+				if err != nil {
+					t.Fatalf("RunDeploy() error = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("RunDeploy() error = %v, want %q", err, test.wantError)
+			}
+			if got := strings.Join(client.events, ","); got != test.wantEvents {
+				t.Fatalf("release phases = %q, want %q", got, test.wantEvents)
+			}
+			promptCount := 0
+			for _, message := range ui.messages {
+				if strings.Contains(message, "Rebind it to the currently configured target") {
+					promptCount++
+					for _, want := range []string{"Current target: production", "will not activate"} {
+						if !strings.Contains(message, want) {
+							t.Errorf("rebind prompt %q omits %q", message, want)
+						}
+					}
+				}
+			}
+			if promptCount != 1 {
+				t.Fatalf("target rebind confirmations = %d, want exactly one; messages=%v", promptCount, ui.messages)
+			}
+		})
+	}
+}
+
 type runDeployPhasesTestClient struct {
 	*fakeAdapterClient
 	events      []string
@@ -283,6 +339,16 @@ func (client *runDeployPhasesTestClient) UploadRelease(context.Context, ProjectC
 func (client *runDeployPhasesTestClient) ActivateRelease(context.Context, ProjectContext, string) error {
 	client.events = append(client.events, "activate")
 	return client.activateErr
+}
+
+type runDeployRebindTestClient struct {
+	*runDeployPhasesTestClient
+	rebindErr error
+}
+
+func (client *runDeployRebindTestClient) uploadReleaseWithTargetRebind(context.Context, ProjectContext, string, *releasePlanTargetMismatchError) error {
+	client.events = append(client.events, "rebind")
+	return client.rebindErr
 }
 
 func TestRunBackupAndRollbackAreNotBlockedByDeploymentReadiness(t *testing.T) {

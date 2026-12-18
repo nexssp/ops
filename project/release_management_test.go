@@ -73,6 +73,8 @@ func TestCleanupReleasesRefusesNewestReleaseEvenWhenPassedDirectly(t *testing.T)
 		"20261212T150000Z-dddddddd",
 		"20261212T160000Z-eeeeeeee",
 		"20261212T170000Z-ffffffff",
+		"20261212T180000Z-aaaaaaaa",
+		"20261212T190000Z-bbbbbbbb",
 	}
 	for index, id := range ids {
 		directory := filepath.Join(releasesDir, id)
@@ -84,14 +86,35 @@ func TestCleanupReleasesRefusesNewestReleaseEvenWhenPassedDirectly(t *testing.T)
 			t.Fatal(err)
 		}
 	}
+	if err := os.Symlink(filepath.Join("releases", ids[0]), filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("releases", ids[1]), filepath.Join(root, "previous")); err != nil {
+		t.Fatal(err)
+	}
 	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
 	sshConfig := VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}
-	err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[3]})
+	err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[5]})
 	if err == nil {
 		t.Fatal("CleanupReleases() removed a release in the protected newest three")
 	}
-	if _, err := os.Stat(filepath.Join(releasesDir, ids[3])); err != nil {
-		t.Fatalf("protected newest release was removed: %v", err)
+	if err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[0]}); err == nil {
+		t.Fatal("CleanupReleases() removed the relative current release pointer target")
+	}
+	if err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[1]}); err == nil {
+		t.Fatal("CleanupReleases() removed the relative previous release pointer target")
+	}
+	if err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[2]}); err != nil {
+		t.Fatalf("CleanupReleases() rejected an eligible release with relative pointers present: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(releasesDir, ids[2])); !os.IsNotExist(err) {
+		t.Fatalf("eligible older release still exists or stat failed unexpectedly: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "previous")); err != nil {
+		t.Fatal(err)
 	}
 	if err := driver.CleanupReleases(context.Background(), sshConfig, root, []string{ids[0]}); err != nil {
 		t.Fatalf("CleanupReleases() rejected the oldest eligible release: %v", err)
@@ -99,7 +122,7 @@ func TestCleanupReleasesRefusesNewestReleaseEvenWhenPassedDirectly(t *testing.T)
 	if _, err := os.Stat(filepath.Join(releasesDir, ids[0])); !os.IsNotExist(err) {
 		t.Fatalf("eligible older release still exists or stat failed unexpectedly: %v", err)
 	}
-	for _, id := range ids[1:] {
+	for _, id := range ids[3:] {
 		if _, err := os.Stat(filepath.Join(releasesDir, id)); err != nil {
 			t.Errorf("one of the three newest releases %q was removed: %v", id, err)
 		}
@@ -134,6 +157,37 @@ func TestListReleasesReturnsModificationTimeForCommitIDs(t *testing.T) {
 	}
 }
 
+func TestListReleasesIgnoresLegacyCurrentRootAndResolvesRelativePrevious(t *testing.T) {
+	root := t.TempDir()
+	const (
+		currentID = "20261218T230000Z-12345678"
+		legacyID  = "20261218T211140Z-5d5e51df"
+	)
+	if err := os.MkdirAll(filepath.Join(root, "releases", currentID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyRoot := t.TempDir()
+	legacyRelease := filepath.Join(legacyRoot, "releases", legacyID)
+	if err := os.MkdirAll(legacyRelease, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(legacyRelease, filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("releases", currentID), filepath.Join(root, "previous")); err != nil {
+		t.Fatal(err)
+	}
+
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	records, err := driver.ListReleases(context.Background(), VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}, root)
+	if err != nil {
+		t.Fatalf("ListReleases() error = %v", err)
+	}
+	if len(records) != 1 || records[0].ID != currentID || records[0].Active || !records[0].Previous {
+		t.Fatalf("ListReleases() = %+v, want one unmanaged-current release marked previous", records)
+	}
+}
+
 func TestReleasePointerIDRejectsNonOPSOrOutOfRootPaths(t *testing.T) {
 	root := "/srv/apps/sample"
 	id := "20261212T180000Z-abcdefgh"
@@ -142,13 +196,17 @@ func TestReleasePointerIDRejectsNonOPSOrOutOfRootPaths(t *testing.T) {
 		t.Fatalf("releasePointerID(valid) = %q, %v; want %q, nil", got, err, id)
 	}
 	for _, pointer := range []string{
-		"/srv/apps/other/releases/" + id,
 		root + "/releases/../current",
 		root + "/releases/not-an-ops-release",
 		"relative/releases/" + id,
+		"/srv/apps/other/current",
+		"/srv/apps/other/releases/not-an-ops-release",
 	} {
 		if _, err := releasePointerID(root, pointer); err == nil {
 			t.Errorf("releasePointerID(%q) accepted an unsafe pointer", pointer)
 		}
+	}
+	if got, err := releasePointerID(root, "/srv/apps/previous/releases/"+id); err != nil || got != "" {
+		t.Fatalf("releasePointerID(legacy root) = %q, %v; want unmanaged empty ID, nil", got, err)
 	}
 }

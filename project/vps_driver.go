@@ -1115,7 +1115,11 @@ func (driver *VPSReleaseDriver) readlink(ctx context.Context, sshConfig VPSSSHCo
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(string(output), "\n"), nil
+	resolved := strings.TrimSuffix(string(output), "\n")
+	if resolved != "" && !path.IsAbs(resolved) {
+		resolved = path.Join(path.Dir(target), resolved)
+	}
+	return resolved, nil
 }
 
 func (driver *VPSReleaseDriver) setCurrent(ctx context.Context, sshConfig VPSSSHConfig, current, target string) error {
@@ -1460,6 +1464,11 @@ func (driver *VPSReleaseDriver) newReleaseID() (string, error) {
 func pathWithinReleaseRoot(root, target string) bool {
 	prefix := path.Join(root, "releases") + "/"
 	return strings.HasPrefix(target, prefix) && path.Clean(target) == target
+}
+
+func isReleaseDirectoryPointer(target string) bool {
+	return path.IsAbs(target) && path.Clean(target) == target &&
+		path.Base(path.Dir(target)) == "releases" && safeReleaseIDPattern.MatchString(path.Base(target))
 }
 
 func shellQuote(value string) string {
