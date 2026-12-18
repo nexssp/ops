@@ -211,6 +211,7 @@ func TestSSHRemoteCommandNextStepUsesSanitizedReason(t *testing.T) {
 		{summary: "permission denied", want: "Check the remote account's access to its home directory and configured paths."},
 		{summary: "command not found", want: "Check that the remote shell provides the required inspection utilities, then retry."},
 		{summary: postgresServerVersionQueryFailureSummary + "; PostgreSQL authentication failed", want: "Correct the PostgreSQL connection issue shown above from the activation host, then retry; if no cause is shown, collect psql stderr with credentials and endpoint details redacted."},
+		{summary: postgresBackupDestinationCollisionSummary + "; destination name: 20261218T141900Z-deadbeef", want: "Retry the same operation; each attempt receives a fresh backup name. If the collision recurs, run `nexssops backup list` and inspect the destination name shown above under the configured remote backup root."},
 		{summary: "", want: "Check the remote command's required inputs, access, and dependencies, then retry."},
 	}
 	for _, test := range tests {
@@ -221,6 +222,23 @@ func TestSSHRemoteCommandNextStepUsesSanitizedReason(t *testing.T) {
 	}
 	if got := sshRemoteCommandNextStep(&safeSSHCommandError{kind: sshFailureOther}); got != "" {
 		t.Fatalf("SSH connection/auth failure produced a remote-command next step: %q", got)
+	}
+}
+
+func TestSafePostgresBackupCollisionDiagnosticIncludesOnlyGeneratedDestinationName(t *testing.T) {
+	name := "20261218T141900Z-deadbeef"
+	diagnostic := "NEXSS_OPS_BACKUP_FAILURE: backup_destination_collision\n" +
+		"NEXSS_OPS_BACKUP_DESTINATION_COLLISION: name=" + name + "\n"
+	got := safeSSHDiagnosticSummary([]byte(diagnostic))
+	if !strings.Contains(got, postgresBackupDestinationCollisionSummary) || !strings.Contains(got, "destination name: "+name) {
+		t.Fatalf("safeSSHDiagnosticSummary() = %q, want safe destination name %q", got, name)
+	}
+
+	unsafeName := "20261218T141900Z-private-password-marker"
+	unsafeDiagnostic := strings.ReplaceAll(diagnostic, name, unsafeName)
+	unsafeSummary := safeSSHDiagnosticSummary([]byte(unsafeDiagnostic))
+	if strings.Contains(unsafeSummary, "private-password-marker") || strings.Contains(unsafeSummary, unsafeName) {
+		t.Fatalf("safeSSHDiagnosticSummary() echoed an unvalidated destination name: %q", unsafeSummary)
 	}
 }
 

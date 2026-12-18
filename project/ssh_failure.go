@@ -160,7 +160,10 @@ func sshFailureKindOf(err error) sshFailureKind {
 	return sshFailureOther
 }
 
-const postgresServerVersionQueryFailureSummary = "PostgreSQL backup failed during server version query"
+const (
+	postgresServerVersionQueryFailureSummary  = "PostgreSQL backup failed during server version query"
+	postgresBackupDestinationCollisionSummary = "PostgreSQL backup destination collision; existing snapshot was preserved"
+)
 
 func sshRemoteCommandNextStep(err error) string {
 	var failure *safeSSHCommandError
@@ -169,6 +172,9 @@ func sshRemoteCommandNextStep(err error) string {
 	}
 	if strings.HasPrefix(failure.remoteDiagnosticSummary, postgresServerVersionQueryFailureSummary) {
 		return "Correct the PostgreSQL connection issue shown above from the activation host, then retry; if no cause is shown, collect psql stderr with credentials and endpoint details redacted."
+	}
+	if strings.HasPrefix(failure.remoteDiagnosticSummary, postgresBackupDestinationCollisionSummary) {
+		return "Retry the same operation; each attempt receives a fresh backup name. If the collision recurs, run `nexssops backup list` and inspect the destination name shown above under the configured remote backup root."
 	}
 	switch failure.remoteDiagnosticSummary {
 	case "permission denied":
@@ -197,6 +203,11 @@ func safeSSHDiagnosticSummary(diagnostic []byte) string {
 	stage := safePostgresBackupStageSummary(text)
 	cause := safeSSHDiagnosticCauseSummary(text)
 	if stage != "" {
+		if strings.HasPrefix(stage, postgresBackupDestinationCollisionSummary) {
+			if name := safePostgresBackupDestinationName(string(diagnostic)); name != "" {
+				stage += "; destination name: " + name
+			}
+		}
 		if postgresCause := safePostgresDiagnosticCauseSummary(text); postgresCause != "" {
 			cause = postgresCause
 		}
@@ -232,11 +243,28 @@ func safePostgresBackupStageSummary(text string) string {
 		return "PostgreSQL backup failed during snapshot creation"
 	case strings.Contains(text, "nexss_ops_backup_failure: snapshot_verification"):
 		return "PostgreSQL backup failed during snapshot verification"
+	case strings.Contains(text, "nexss_ops_backup_failure: backup_destination_collision"):
+		return postgresBackupDestinationCollisionSummary
 	case strings.Contains(text, "nexss_ops_backup_failure: backup_publication"):
 		return "PostgreSQL backup failed during backup publication"
 	default:
 		return ""
 	}
+}
+
+func safePostgresBackupDestinationName(text string) string {
+	const marker = "nexss_ops_backup_destination_collision: name="
+
+	index := strings.Index(strings.ToLower(text), marker)
+	if index < 0 {
+		return ""
+	}
+	candidate, _, _ := strings.Cut(text[index+len(marker):], "\n")
+	candidate = strings.TrimSpace(candidate)
+	if backupIDPattern.MatchString(candidate) {
+		return candidate
+	}
+	return ""
 }
 
 func safeSSHDiagnosticCauseSummary(text string) string {

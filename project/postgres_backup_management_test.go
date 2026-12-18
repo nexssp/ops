@@ -42,6 +42,45 @@ func fakeBackupSSH(t *testing.T) string {
 	return ssh
 }
 
+func installSuccessfulFakePostgresClients(t *testing.T, binDir string) {
+	t.Helper()
+	scripts := map[string]string{
+		"psql": `#!/bin/sh
+printf '160000\n'
+`,
+		"pg_dump": `#!/bin/sh
+set -eu
+if [ "${1:-}" = "--version" ]; then
+  printf 'pg_dump (PostgreSQL) 16.2\n'
+  exit 0
+fi
+destination=
+for argument do
+  case "$argument" in --file=*) destination=${argument#--file=} ;; esac
+done
+[ -n "$destination" ]
+count=1
+if [ -n "${NEXSS_TEST_PG_DUMP_COUNTER:-}" ]; then
+  count=0
+  if [ -f "$NEXSS_TEST_PG_DUMP_COUNTER" ]; then count=$(cat -- "$NEXSS_TEST_PG_DUMP_COUNTER"); fi
+  count=$((count + 1))
+  printf '%s\n' "$count" > "$NEXSS_TEST_PG_DUMP_COUNTER"
+fi
+printf 'snapshot-%s\n' "$count" > "$destination"
+`,
+		"pg_restore": `#!/bin/sh
+if [ "${1:-}" != "--list" ]; then exit 2; fi
+exit 0
+`,
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestRunConfiguredPostgresBackupPreservesSanitizedRemoteFailure(t *testing.T) {
 	binDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(binDir, "psql"), []byte("#!/bin/sh\nprintf 'permission denied at /srv/private; DATABASE_URL=secret-marker\\n' >&2\nexit 7\n"), 0o700); err != nil {
@@ -155,6 +194,168 @@ func TestRunConfiguredPostgresBackupLogsSanitizedOutputWithoutServiceFile(t *tes
 		if strings.Contains(logged, private) {
 			t.Errorf("persisted PostgreSQL failure log exposed private value %q", private)
 		}
+	}
+}
+
+func TestRunConfiguredPostgresBackupRetrySameActivationIDUsesUniqueNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake SSH and PostgreSQL executables require POSIX sh")
+	}
+	binDir := t.TempDir()
+	counter := filepath.Join(t.TempDir(), "pg-dump-counter")
+	t.Setenv("NEXSS_TEST_PG_DUMP_COUNTER", counter)
+	installSuccessfulFakePostgresClients(t, binDir)
+
+	backupRoot := filepath.Join(t.TempDir(), "backups")
+	releaseID := "20261218T141800Z-acde1234"
+	legacyName := "pre-activate-" + releaseID
+	legacyPath := filepath.Join(backupRoot, legacyName)
+	if err := os.MkdirAll(legacyPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyMarker := filepath.Join(legacyPath, "preserved.txt")
+	if err := os.WriteFile(legacyMarker, []byte("previous attempt remains untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	project := ProjectContext{Manifest: Manifest{OPS: OPSMetadata{Deployment: &DeploymentSpec{
+		PostgresBackup: &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL", ServerMajor: 16},
+	}}}}
+	profile := VPSProfile{SSH: VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}}
+	binding := VPSProjectTarget{BackupRoot: backupRoot}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t)}
+	values := map[string]string{"DATABASE_URL": "postgres://backup-user:backup-password@localhost/database"}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := driver.runConfiguredBackup(context.Background(), project, profile, binding, values, "activate", releaseID, "/srv/app/releases/"+releaseID); err != nil {
+			t.Fatalf("runConfiguredBackup() attempt %d error = %v", attempt+1, err)
+		}
+	}
+
+	entries, err := os.ReadDir(backupRoot)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", backupRoot, err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("backup entries = %d (%v), want the legacy item plus two retry snapshots", len(entries), entries)
+	}
+	if data, err := os.ReadFile(legacyMarker); err != nil || string(data) != "previous attempt remains untouched" {
+		t.Fatalf("legacy backup marker = %q, err = %v; previous item must remain unchanged", data, err)
+	}
+
+	var snapshotNames []string
+	snapshots := make(map[string]string, 2)
+	for _, entry := range entries {
+		if entry.Name() == legacyName {
+			continue
+		}
+		if !backupIDPattern.MatchString(entry.Name()) {
+			t.Fatalf("retry backup item name %q is not a valid inventory ID", entry.Name())
+		}
+		snapshotNames = append(snapshotNames, entry.Name())
+		data, err := os.ReadFile(filepath.Join(backupRoot, entry.Name(), "database.dump"))
+		if err != nil {
+			t.Fatalf("read snapshot %q: %v", entry.Name(), err)
+		}
+		snapshots[entry.Name()] = string(data)
+	}
+	if len(snapshotNames) != 2 || snapshotNames[0] == snapshotNames[1] {
+		t.Fatalf("retry snapshot names = %v, want two distinct per-attempt names", snapshotNames)
+	}
+	if snapshots[snapshotNames[0]] == snapshots[snapshotNames[1]] {
+		t.Fatalf("retry snapshots contain identical data %q; the earlier snapshot may have been overwritten", snapshots[snapshotNames[0]])
+	}
+	records, err := driver.ListPostgresBackups(context.Background(), profile.SSH, backupRoot)
+	if err != nil {
+		t.Fatalf("ListPostgresBackups() after retry: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("ListPostgresBackups() returned %d records, want both retry snapshots: %+v", len(records), records)
+	}
+	for _, record := range records {
+		if _, ok := snapshots[record.ID]; !ok {
+			t.Errorf("backup inventory returned unknown ID %q", record.ID)
+		}
+	}
+}
+
+func TestRunConfiguredPostgresBackupDestinationCollisionDoesNotOverwrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake SSH and PostgreSQL executables require POSIX sh")
+	}
+	binDir := t.TempDir()
+	installSuccessfulFakePostgresClients(t, binDir)
+
+	workDir := t.TempDir()
+	destinationFile := filepath.Join(workDir, "collision-destination")
+	t.Setenv("NEXSS_TEST_COLLISION_DESTINATION_FILE", destinationFile)
+	mvScript := `#!/bin/sh
+set -eu
+if [ "${1:-}" != "-Tn" ]; then exec /bin/mv "$@"; fi
+shift
+if [ "${1:-}" = "--" ]; then shift; fi
+source=$1
+destination=$2
+printf '%s\n' "$destination" > "$NEXSS_TEST_COLLISION_DESTINATION_FILE"
+mkdir -m 0700 -- "$destination"
+printf 'preexisting snapshot marker' > "$destination/preserved.txt"
+exec /bin/mv -Tn -- "$source" "$destination"
+`
+	if err := os.WriteFile(filepath.Join(binDir, "mv"), []byte(mvScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backupRoot := filepath.Join(workDir, "backups")
+	store, err := NewOperationLogStore(filepath.Join(workDir, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := ProjectContext{Manifest: Manifest{OPS: OPSMetadata{Deployment: &DeploymentSpec{
+		PostgresBackup: &PostgresBackupSpec{DatabaseEnv: "DATABASE_URL", ServerMajor: 16},
+	}}}}
+	profile := VPSProfile{SSH: VPSSSHConfig{Host: "localhost", User: "tester", Port: 22}}
+	driver := &VPSReleaseDriver{SSHPath: fakeBackupSSH(t), operationLogs: store}
+	releaseID := "20261218T141900Z-acde1234"
+	backupErr := driver.runConfiguredBackup(context.Background(), project, profile, VPSProjectTarget{BackupRoot: backupRoot}, map[string]string{
+		"DATABASE_URL": "postgres://backup-user:backup-password@localhost/database",
+	}, "activate", releaseID, "/srv/app/releases/"+releaseID)
+	if backupErr == nil {
+		t.Fatal("runConfiguredBackup() succeeded after a publication race created the destination")
+	}
+	destinationData, err := os.ReadFile(destinationFile)
+	if err != nil {
+		t.Fatalf("read injected collision destination: %v", err)
+	}
+	destinationPath := strings.TrimSpace(string(destinationData))
+	destinationName := filepath.Base(destinationPath)
+	if !backupIDPattern.MatchString(destinationName) {
+		t.Fatalf("collision destination name = %q, want inventory-compatible unique backup ID", destinationName)
+	}
+	marker, err := os.ReadFile(filepath.Join(destinationPath, "preserved.txt"))
+	if err != nil || string(marker) != "preexisting snapshot marker" {
+		t.Fatalf("preexisting destination marker = %q, err = %v; publication must not overwrite it", marker, err)
+	}
+	for _, want := range []string{
+		postgresBackupDestinationCollisionSummary,
+		"destination name: " + destinationName,
+		"Next: Retry the same operation; each attempt receives a fresh backup name.",
+		"nexssops backup list",
+	} {
+		if !strings.Contains(backupErr.Error(), want) {
+			t.Errorf("runConfiguredBackup() error = %v, want %q", backupErr, want)
+		}
+	}
+	if strings.Contains(backupErr.Error(), backupRoot) {
+		t.Errorf("collision error exposed the configured remote backup root: %v", backupErr)
+	}
+
+	logEntry, err := store.Latest()
+	if err != nil {
+		t.Fatalf("read failure log: %v", err)
+	}
+	if !strings.Contains(logEntry.Command, "export NEXSS_OPS_BACKUP_NAME='"+destinationName+"'") || !strings.Contains(logEntry.Stderr, destinationName) {
+		t.Errorf("failure log lacks the safe destination detail: command=%q stderr=%q", logEntry.Command, logEntry.Stderr)
+	}
+	if strings.Contains(logEntry.Command+logEntry.Error+logEntry.Stderr, backupRoot) {
+		t.Errorf("failure log exposed the configured remote backup root: %+v", logEntry)
 	}
 }
 

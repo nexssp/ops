@@ -99,8 +99,24 @@ unset PGSERVICEFILE
 printf 'postgres_server_major=%s\n' "$server_major" > "$temporary/metadata.txt"
 chmod 0600 -- "$temporary/database.dump" "$temporary/SHA256SUMS" "$temporary/metadata.txt"
 backup_step=backup_publication
-if [ -e "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME" ] || [ -L "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME" ]; then exit 2; fi
-mv -T -- "$temporary" "$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME"
+backup_destination="$NEXSS_OPS_BACKUP_DIR/$NEXSS_OPS_BACKUP_NAME"
+if [ -e "$backup_destination" ] || [ -L "$backup_destination" ]; then
+  backup_step=backup_destination_collision
+  printf 'NEXSS_OPS_BACKUP_DESTINATION_COLLISION: name=%s\n' "$NEXSS_OPS_BACKUP_NAME" >&2
+  exit 2
+fi
+if ! mv -Tn -- "$temporary" "$backup_destination"; then
+  if [ -e "$temporary" ] && { [ -e "$backup_destination" ] || [ -L "$backup_destination" ]; }; then
+    backup_step=backup_destination_collision
+    printf 'NEXSS_OPS_BACKUP_DESTINATION_COLLISION: name=%s\n' "$NEXSS_OPS_BACKUP_NAME" >&2
+  fi
+  exit 2
+fi
+if [ -e "$temporary" ]; then
+  backup_step=backup_destination_collision
+  printf 'NEXSS_OPS_BACKUP_DESTINATION_COLLISION: name=%s\n' "$NEXSS_OPS_BACKUP_NAME" >&2
+  exit 2
+fi
 temporary=
 trap - EXIT
 `
@@ -343,14 +359,21 @@ func (driver *VPSReleaseDriver) runConfiguredBackup(ctx context.Context, project
 			return err
 		}
 		defer clear(serviceFile)
-		backupName := "pre-" + action + "-" + identifier
+		if !safeReleaseIDPattern.MatchString(identifier) {
+			return fmt.Errorf("backup identifier is invalid")
+		}
+		backupAttemptID, err := driver.newReleaseID()
+		if err != nil {
+			return fmt.Errorf("create PostgreSQL backup attempt identifier")
+		}
+		backupName := backupAttemptID
+		program := "export NEXSS_OPS_BACKUP_NAME=" + shellQuote(backupName) + "\n" + remotePostgresBackupScript
 		environment := map[string]string{
 			"NEXSS_OPS_BACKUP_DIR":   binding.BackupRoot,
-			"NEXSS_OPS_BACKUP_NAME":  backupName,
 			"NEXSS_OPS_SERVER_MAJOR": fmt.Sprint(policy.ServerMajor),
 		}
 		redactions := postgresBackupServiceFileRedactions(serviceFile)
-		if err := driver.runRemoteScriptWithInputRedactions(ctx, profile.SSH, remotePostgresBackupScript, environment, serviceFile, redactions); err != nil {
+		if err := driver.runRemoteScriptWithInputRedactions(ctx, profile.SSH, program, environment, serviceFile, redactions); err != nil {
 			return fmt.Errorf("verified PostgreSQL backup failed: %w", err)
 		}
 		return nil
