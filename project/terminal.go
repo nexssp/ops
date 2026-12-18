@@ -276,7 +276,11 @@ func (ui *TerminalUI) Prompt(setting Setting) (string, error) {
 		label += " — Required format: " + safeTerminalText(setting.Format)
 	}
 	if setting.Secret {
-		_, _ = fmt.Fprintf(ui.output, "%s\nValue (input hidden): ", label)
+		promptLabel := "Value (input hidden)"
+		if setting.Generate != nil {
+			promptLabel += "; type :generate to create one"
+		}
+		_, _ = fmt.Fprintf(ui.output, "%s\n%s: ", label, promptLabel)
 		value, err := term.ReadPassword(int(ui.input.Fd()))
 		_, _ = fmt.Fprintln(ui.output)
 		if err != nil {

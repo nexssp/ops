@@ -818,3 +818,35 @@ func validManifest() Manifest {
 	}
 	return normalized
 }
+
+func TestLoadAcceptsFormatPatternAndSecretGenerator(t *testing.T) {
+	projectDir := t.TempDir()
+	writeManifest(t, projectDir, `project:
+  name: generator-test
+ops:
+  version: 1
+  adapter: sample
+  setup:
+    settings:
+      - id: BACKUP_KEY
+        type: string
+        required: true
+        secret: true
+        format: 64 lowercase hexadecimal characters
+        pattern: '^[0-9a-f]{64}$'
+        generate:
+          encoding: hex
+          bytes: 32
+`)
+	manifest, err := Load(projectDir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	setting := manifest.OPS.Setup.Settings[0]
+	if setting.Format != "64 lowercase hexadecimal characters" || setting.Pattern != `^[0-9a-f]{64}$` {
+		t.Fatalf("setting format metadata = %+v", setting)
+	}
+	if setting.Generate == nil || setting.Generate.Encoding != "hex" || setting.Generate.Bytes != 32 {
+		t.Fatalf("setting generator = %+v, want 32-byte hex generator", setting.Generate)
+	}
+}

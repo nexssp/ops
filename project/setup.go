@@ -437,6 +437,9 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel 
 		return err
 	}
 	ui.Info("Enter a new value; leave it blank to keep the current value.")
+	if setting.Generate != nil {
+		ui.Info("Type :generate for a cryptographically random value; it will be shown once so you can save it to your secure notes.")
+	}
 	promptSetting := setting
 	promptSetting.Label = displayLabel
 	promptSetting.Required = required
@@ -450,6 +453,19 @@ func editSetting(ctx context.Context, ui SetupUI, setting Setting, displayLabel 
 		}
 		if value == "" {
 			return nil
+		}
+		if value == ":generate" && setting.Generate != nil {
+			generated, err := generateSettingValue(setting)
+			if err != nil {
+				return err
+			}
+			if err := ValidateValue(setting, generated); err != nil {
+				ui.Error("Generated value does not match the setting's declared format; check the project manifest.")
+				continue
+			}
+			ui.Info("Generated secret value — save this to your secure notes now; it will not be shown again.")
+			ui.Info(generated)
+			value = generated
 		}
 		if err := ValidateValue(setting, value); err != nil {
 			ui.Error(err.Error())

@@ -942,3 +942,32 @@ func actions(requests []AdapterRequest) []AdapterAction {
 	}
 	return result
 }
+
+func TestEditSettingGeneratesSecretAndDisplaysItOnce(t *testing.T) {
+	ui := &fakeSetupUI{prompts: []string{":generate"}, interactive: true}
+	values := SetupValues{"BACKUP_KEY": {Action: SetupKeep}}
+	setting := Setting{
+		ID:      "BACKUP_KEY",
+		Label:   "Backup key",
+		Type:    SettingString,
+		Secret:  true,
+		Pattern: `^[0-9a-f]{64}$`,
+		Generate: &SettingGenerator{
+			Encoding: "hex",
+			Bytes:    32,
+		},
+	}
+	if err := editSetting(context.Background(), ui, setting, setting.Label, true, values); err != nil {
+		t.Fatalf("editSetting() error = %v", err)
+	}
+	generated := values[setting.ID].Value
+	if values[setting.ID].Action != SetupSet || len(generated) != 64 {
+		t.Fatalf("staged value = %+v, want a 64-character generated secret", values[setting.ID])
+	}
+	if count := strings.Count(strings.Join(ui.messages, "\n"), generated); count != 1 {
+		t.Fatalf("generated value appeared %d times in setup messages, want exactly once", count)
+	}
+	if !strings.Contains(strings.Join(ui.messages, "\n"), "save it to your secure notes") {
+		t.Fatalf("setup messages did not tell the user to save the value: %v", ui.messages)
+	}
+}

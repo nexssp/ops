@@ -119,6 +119,14 @@ type Setting struct {
 	RequiredWhen    *SettingCondition `yaml:"required_when,omitempty" json:"required_when,omitempty"`
 	Secret          bool              `yaml:"secret,omitempty" json:"secret,omitempty"`
 	Provider        string            `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Generate        *SettingGenerator `yaml:"generate,omitempty" json:"generate,omitempty"`
+}
+
+// SettingGenerator opts a secret string setting into on-demand random generation.
+// Bytes counts source entropy bytes; hex encoding produces twice that many characters.
+type SettingGenerator struct {
+	Encoding string `yaml:"encoding" json:"encoding"`
+	Bytes    int    `yaml:"bytes" json:"bytes"`
 }
 
 // SettingCondition makes an otherwise optional setting required when a
@@ -615,6 +623,17 @@ func Validate(manifest Manifest) error {
 		}
 		if len(setting.Pattern) > 1024 || hasControlCharacters(setting.Pattern) {
 			return fmt.Errorf("setting %q pattern must be at most 1024 characters and contain no control characters", setting.ID)
+		}
+		if setting.Generate != nil {
+			if !setting.Secret || setting.Type != SettingString {
+				return fmt.Errorf("setting %q generate requires a secret string setting", setting.ID)
+			}
+			if setting.Generate.Encoding != "hex" {
+				return fmt.Errorf("setting %q generate encoding must be hex", setting.ID)
+			}
+			if setting.Generate.Bytes < 16 || setting.Generate.Bytes > 1024 {
+				return fmt.Errorf("setting %q generate bytes must be between 16 and 1024", setting.ID)
+			}
 		}
 		if !validSettingType(setting.Type) {
 			return fmt.Errorf("setting %q has unsupported type %q", setting.ID, setting.Type)
