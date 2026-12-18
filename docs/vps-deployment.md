@@ -57,3 +57,5 @@ nexssops env example > .env.example
 
 # NFlow manifests under examples/vps/nflow are scaffolds, not deployable config.
 ```
+
+For a systemd deployment, `runtime.service_name` and `runtime.systemd_scope` are the restart authority. An explicit manifest service name overrides any saved target-profile service binding, so renaming the unit in the manifest also updates setup defaults; the saved binding is used only when the manifest omits `service_name`. Optionally declare `runtime.listener_ports` as the application's direct TCP listeners. After restart, OPS requires the selected unit to be active with a nonzero `MainPID`, checks that PID owns every declared listener port, and—when `artifact.executable_files` is declared—confirms the running executable resolves to a file in the newly activated release. A mismatch fails activation and enters the existing recovery path; OPS never chooses a restart unit by searching for a port owner.

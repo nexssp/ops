@@ -97,10 +97,18 @@ type CommandSpec struct {
 // RuntimeSpec selects how the shared driver activates the release.
 type RuntimeSpec struct {
 	Kind                string `yaml:"kind" json:"kind"`                                       // systemd or static
-	ServiceName         string `yaml:"service_name,omitempty" json:"service_name,omitempty"`   // existing systemd unit; setup defaults to <project>.service
+	ServiceName         string `yaml:"service_name,omitempty" json:"service_name,omitempty"`   // explicit systemd unit; overrides a saved target binding
 	SystemdScope        string `yaml:"systemd_scope,omitempty" json:"systemd_scope,omitempty"` // system or user; empty keeps the system default
 	EnvironmentFileLink string `yaml:"environment_file_link,omitempty" json:"environment_file_link,omitempty"`
 	PublicDirectory     string `yaml:"public_directory,omitempty" json:"public_directory,omitempty"`
+	ListenerPorts       []int  `yaml:"listener_ports,omitempty" json:"listener_ports,omitempty"` // TCP ports that the systemd MainPID must own after activation
+}
+
+func effectiveRuntimeServiceName(runtime RuntimeSpec, targetService string) string {
+	if runtime.ServiceName != "" {
+		return runtime.ServiceName
+	}
+	return targetService
 }
 
 // EnvironmentBinding maps a project setup setting into the external runtime
@@ -463,6 +471,22 @@ func ValidateDeployment(manifest Manifest) error {
 	}
 	if deployment.Runtime.Kind != "systemd" && deployment.Runtime.Kind != "static" {
 		return fmt.Errorf("ops.deployment.runtime.kind must be systemd or static")
+	}
+	if len(deployment.Runtime.ListenerPorts) > 16 {
+		return fmt.Errorf("ops.deployment.runtime.listener_ports exceeds the 16-port limit")
+	}
+	listenerPorts := make(map[int]struct{}, len(deployment.Runtime.ListenerPorts))
+	for _, port := range deployment.Runtime.ListenerPorts {
+		if deployment.Runtime.Kind != "systemd" {
+			return fmt.Errorf("ops.deployment.runtime.listener_ports requires runtime.kind: systemd")
+		}
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("ops.deployment.runtime.listener_ports values must be between 1 and 65535")
+		}
+		if _, exists := listenerPorts[port]; exists {
+			return fmt.Errorf("ops.deployment.runtime.listener_ports contains duplicate port %d", port)
+		}
+		listenerPorts[port] = struct{}{}
 	}
 	if deployment.Runtime.SystemdScope != "" {
 		if deployment.Runtime.Kind != "systemd" {

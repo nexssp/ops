@@ -165,7 +165,7 @@ func (driver *VPSReleaseDriver) UpdateEnvironment(ctx context.Context, project P
 		return fmt.Errorf("an external runtime environment file is not configured")
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
-		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+		if err := driver.checkUserService(ctx, profile.SSH, effectiveRuntimeServiceName(deployment.Runtime, binding.Service)); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
@@ -241,7 +241,7 @@ func (driver *VPSReleaseDriver) UndoEnvironment(ctx context.Context, project Pro
 		return fmt.Errorf("an external runtime environment file is not configured")
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
-		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+		if err := driver.checkUserService(ctx, profile.SSH, effectiveRuntimeServiceName(deployment.Runtime, binding.Service)); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
@@ -439,7 +439,7 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 		return fmt.Errorf("deployment manifest is missing")
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
-		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+		if err := driver.checkUserService(ctx, profile.SSH, effectiveRuntimeServiceName(deployment.Runtime, binding.Service)); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
@@ -485,6 +485,9 @@ func (driver *VPSReleaseDriver) Rollback(ctx context.Context, project ProjectCon
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
 		return driver.rollbackFailure(ctx, profile, deployment, binding, currentPath, current, environmentBackup, "restart project service after code rollback", err)
+	}
+	if err := driver.verifyRuntimeIdentity(ctx, profile.SSH, deployment.Runtime, binding.Service, previous, deployment.Artifact.ExecutableFiles); err != nil {
+		return driver.rollbackFailure(ctx, profile, deployment, binding, currentPath, current, environmentBackup, "verify rolled-back runtime identity", err)
 	}
 	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
 		return driver.rollbackFailure(ctx, profile, deployment, binding, currentPath, current, environmentBackup, "project health check did not pass after code rollback", err)
@@ -1219,7 +1222,109 @@ func (driver *VPSReleaseDriver) restartRuntime(ctx context.Context, sshConfig VP
 	if runtime.Kind != "systemd" {
 		return fmt.Errorf("unsupported runtime type")
 	}
+	service = effectiveRuntimeServiceName(runtime, service)
 	return driver.restartService(ctx, sshConfig, service, runtime.SystemdScope)
+}
+
+func (driver *VPSReleaseDriver) verifyRuntimeIdentity(ctx context.Context, sshConfig VPSSSHConfig, runtime RuntimeSpec, service, releasePath string, executableFiles []string) error {
+	if runtime.Kind == "static" {
+		return nil
+	}
+	if runtime.Kind != "systemd" {
+		return fmt.Errorf("unsupported runtime type")
+	}
+	service = effectiveRuntimeServiceName(runtime, service)
+	if service == "" {
+		return fmt.Errorf("systemd service binding is missing")
+	}
+	script, err := runtimeIdentityVerificationScript(runtime, service, releasePath, executableFiles, driver.HealthAttempts, driver.PollInterval)
+	if err != nil {
+		return err
+	}
+	diagnostic, err := driver.sshWithCapturedFailureOutput(ctx, sshConfig, script, nil, nil)
+	if err != nil {
+		message := fmt.Sprintf("systemd unit %q did not serve the activated release at %q", service, releasePath)
+		if detail := strings.TrimSpace(string(diagnostic)); detail != "" {
+			message += ": " + detail
+		}
+		clear(diagnostic)
+		return fmt.Errorf("%s: %w", message, err)
+	}
+	clear(diagnostic)
+	return nil
+}
+
+func runtimeIdentityVerificationScript(runtime RuntimeSpec, service, releasePath string, executableFiles []string, attempts int, interval time.Duration) (string, error) {
+	if !path.IsAbs(releasePath) {
+		return "", fmt.Errorf("activated release path must be absolute")
+	}
+	if attempts <= 0 {
+		attempts = 20
+	}
+	intervalSeconds := int(interval / time.Second)
+	if intervalSeconds < 1 {
+		intervalSeconds = 1
+	}
+	systemctl := "sudo -n systemctl"
+	privilege := "sudo -n "
+	if runtime.SystemdScope == "user" {
+		systemctl = "systemctl --user"
+		privilege = ""
+	}
+
+	var script strings.Builder
+	script.WriteString("set -u\nattempt=0\nlast_error='systemd unit is not active'\n")
+	script.WriteString("while [ \"$attempt\" -lt " + fmt.Sprint(attempts) + " ]; do\n")
+	script.WriteString("  attempt=$((attempt + 1))\n")
+	script.WriteString("  active_state=$(" + systemctl + " show --property=ActiveState --value -- " + shellQuote(service) + " 2>/dev/null || true)\n")
+	script.WriteString("  main_pid=$(" + systemctl + " show --property=MainPID --value -- " + shellQuote(service) + " 2>/dev/null || true)\n")
+	script.WriteString("  if [ \"$active_state\" != active ]; then\n")
+	script.WriteString("    last_error=\"systemd unit is not active (state: ${active_state:-unknown})\"\n")
+	script.WriteString("  else\n")
+	script.WriteString("    case \"$main_pid\" in ''|*[!0-9]*) last_error='systemd unit has no valid MainPID' ;;\n")
+	script.WriteString("      *) if [ \"$main_pid\" -eq 0 ]; then last_error='systemd unit has no running MainPID'; else\n")
+	script.WriteString("        identity_ok=1\n")
+	if len(executableFiles) > 0 {
+		script.WriteString("        actual_exe=$(" + privilege + "readlink -f -- \"/proc/$main_pid/exe\" 2>/dev/null || true)\n")
+		script.WriteString("        executable_ok=0\n")
+		expectedExecutables := make([]string, 0, len(executableFiles))
+		for index, executable := range executableFiles {
+			if err := validateProjectRelativePath(executable, false); err != nil {
+				return "", fmt.Errorf("invalid artifact executable path: %w", err)
+			}
+			expectedPath := path.Join(releasePath, filepath.ToSlash(executable))
+			expectedExecutables = append(expectedExecutables, expectedPath)
+			script.WriteString("        expected_exe_" + fmt.Sprint(index) + "=$(" + privilege + "readlink -f -- " + shellQuote(expectedPath) + " 2>/dev/null || true)\n")
+			script.WriteString("        if [ -n \"$expected_exe_" + fmt.Sprint(index) + "\" ] && [ \"$actual_exe\" = \"$expected_exe_" + fmt.Sprint(index) + "\" ]; then executable_ok=1; fi\n")
+		}
+		expectedDescription := strings.Join(expectedExecutables, ", ")
+		script.WriteString("        expected_executables=" + shellQuote(expectedDescription) + "\n")
+		script.WriteString("        if [ \"$executable_ok\" -ne 1 ]; then identity_ok=0; last_error=\"MainPID $main_pid runs ${actual_exe:-an unknown executable}, not an expected release executable: $expected_executables\"; fi\n")
+	}
+	for _, port := range runtime.ListenerPorts {
+		if port < 1 || port > 65535 {
+			return "", fmt.Errorf("listener port %d is outside the valid range", port)
+		}
+		script.WriteString("        if [ \"$identity_ok\" -eq 1 ]; then\n")
+		script.WriteString("          listeners=$(" + privilege + "ss -H -ltnp " + shellQuote(fmt.Sprintf("sport = :%d", port)) + " 2>/dev/null || true)\n")
+		script.WriteString("          if ! printf '%s\\n' \"$listeners\" | grep -Eq 'pid='\"$main_pid\"'([,)]|$)'; then identity_ok=0; last_error=\"listener port " + fmt.Sprint(port) + " is not owned by MainPID $main_pid (ss: $listeners)\"; fi\n")
+		script.WriteString("        fi\n")
+	}
+	script.WriteString("        if [ \"$identity_ok\" -eq 1 ]; then exit 0; fi\n")
+	script.WriteString("      fi ;;\n")
+	script.WriteString("    esac\n")
+	script.WriteString("  fi\n")
+	script.WriteString("  if [ \"$attempt\" -lt " + fmt.Sprint(attempts) + " ]; then sleep " + fmt.Sprint(intervalSeconds) + "; fi\n")
+	expectedRelease := "release path " + releasePath
+	if len(executableFiles) > 0 {
+		paths := make([]string, 0, len(executableFiles))
+		for _, executable := range executableFiles {
+			paths = append(paths, path.Join(releasePath, filepath.ToSlash(executable)))
+		}
+		expectedRelease = "release executable(s): " + strings.Join(paths, ", ")
+	}
+	script.WriteString("done\nprintf 'NexssOPS runtime identity verification failed for unit %s (expected %s): %s\\n' " + shellQuote(service) + " " + shellQuote(expectedRelease) + " \"$last_error\"\nexit 1\n")
+	return script.String(), nil
 }
 
 func (driver *VPSReleaseDriver) waitRuntimeHealth(ctx context.Context, sshConfig VPSSSHConfig, health HealthCheckSpec, baseURL string) error {

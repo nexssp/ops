@@ -213,12 +213,14 @@ func TestRunTargetSetupAppliesDefaultsBeforeEditingExistingBinding(t *testing.T)
 
 func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		serviceName string
-		wantService string
+		name           string
+		serviceName    string
+		initialService string
+		wantService    string
 	}{
 		{name: "default service", wantService: "project-example.service"},
 		{name: "manifest service name", serviceName: "worker.service", wantService: "worker.service"},
+		{name: "manifest service name replaces stale binding", serviceName: "worker.service", initialService: "old-worker.service", wantService: "worker.service"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			manifest := deploymentTestManifest()
@@ -235,7 +237,7 @@ func TestRunTargetSetupStoresResolvedSystemdServiceInSelectedProfile(t *testing.
 				Profiles: map[string]VPSProfile{
 					"production": {
 						SSH:      VPSSSHConfig{Host: "vps.example.test", User: "deploy", Port: 22},
-						Projects: map[string]VPSProjectTarget{project.Manifest.Project.Name: {Root: "/srv/shared-target", HealthBaseURL: "https://project-example.example.test"}},
+						Projects: map[string]VPSProjectTarget{project.Manifest.Project.Name: {Root: "/srv/shared-target", HealthBaseURL: "https://project-example.example.test", Service: test.initialService}},
 					},
 				},
 			}

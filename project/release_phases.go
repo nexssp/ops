@@ -359,7 +359,7 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 		return fmt.Errorf("external public root is unsafe, unavailable, or conflicts with the configured deployment: %w", err)
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
-		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+		if err := driver.checkUserService(ctx, profile.SSH, effectiveRuntimeServiceName(deployment.Runtime, binding.Service)); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable: %w", err)
 		}
 	}
@@ -496,6 +496,9 @@ func (driver *VPSReleaseDriver) Activate(ctx context.Context, project ProjectCon
 	}
 	if err := driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service); err != nil {
 		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "restart project service after activation", err)
+	}
+	if err := driver.verifyRuntimeIdentity(ctx, profile.SSH, deployment.Runtime, binding.Service, releasePath, deployment.Artifact.ExecutableFiles); err != nil {
+		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "verify activated runtime identity", err)
 	}
 	if err := driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL); err != nil {
 		return driver.activationFailure(ctx, profile.SSH, deployment.Runtime, deployment.Health, binding, currentPath, oldCurrent, environmentBackup, releasePath, "project health check did not pass after activation", err)

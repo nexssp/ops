@@ -634,8 +634,11 @@ func reconcileTargetBindingForSSHUser(
 		}
 	}
 
-	if deployment.Runtime.Kind == "systemd" && binding.Service == "" {
-		binding.Service = suggestions.Service
+	if deployment.Runtime.Kind == "systemd" {
+		binding.Service = effectiveRuntimeServiceName(deployment.Runtime, binding.Service)
+		if binding.Service == "" {
+			binding.Service = suggestions.Service
+		}
 	}
 	if binding.HealthBaseURL == "" {
 		binding.HealthBaseURL = suggestions.HealthBaseURL
@@ -683,8 +686,12 @@ func applyTargetSetupDefaults(project ProjectContext, profile VPSProfile, bindin
 	if binding.EnvironmentFile != "" && binding.EnvironmentFileMode == "" {
 		binding.EnvironmentFileMode = "0600"
 	}
-	if project.Manifest.OPS.Deployment.Runtime.Kind == "systemd" && binding.Service == "" {
-		binding.Service = suggestions.Service
+	runtime := project.Manifest.OPS.Deployment.Runtime
+	if runtime.Kind == "systemd" {
+		binding.Service = effectiveRuntimeServiceName(runtime, binding.Service)
+		if binding.Service == "" {
+			binding.Service = suggestions.Service
+		}
 	}
 	if binding.HealthBaseURL == "" {
 		binding.HealthBaseURL = suggestions.HealthBaseURL

@@ -266,21 +266,25 @@ func editTargetProjectBindingWithContext(
 	}
 
 	if deployment.Runtime.Kind == "systemd" {
-		binding.Service, err = promptValidatedEditableTargetValue(
-			ui,
-			"Systemd service",
-			"Existing systemd unit to restart after code activation.",
-			binding.Service,
-			true,
-			func(value string) error {
-				if !systemdServicePattern.MatchString(value) {
-					return fmt.Errorf("service must be a valid systemd unit name")
-				}
-				return nil
-			},
-		)
-		if err != nil {
-			return binding, err
+		if service := deployment.Runtime.ServiceName; service != "" {
+			binding.Service = service
+		} else {
+			binding.Service, err = promptValidatedEditableTargetValue(
+				ui,
+				"Systemd service",
+				"Existing systemd unit to restart after code activation.",
+				binding.Service,
+				true,
+				func(value string) error {
+					if !systemdServicePattern.MatchString(value) {
+						return fmt.Errorf("service must be a valid systemd unit name")
+					}
+					return nil
+				},
+			)
+			if err != nil {
+				return binding, err
+			}
 		}
 	}
 

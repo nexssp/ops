@@ -151,7 +151,7 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		return fmt.Errorf("invalid selected release rollback request")
 	}
 	if deployment.Runtime.Kind == "systemd" && deployment.Runtime.SystemdScope == "user" {
-		if err := driver.checkUserService(ctx, profile.SSH, binding.Service); err != nil {
+		if err := driver.checkUserService(ctx, profile.SSH, effectiveRuntimeServiceName(deployment.Runtime, binding.Service)); err != nil {
 			return fmt.Errorf("site-user systemd manager or service is unavailable")
 		}
 	}
@@ -220,6 +220,9 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 	}
 	err = driver.restartRuntime(ctx, profile.SSH, deployment.Runtime, binding.Service)
 	if err == nil {
+		err = driver.verifyRuntimeIdentity(ctx, profile.SSH, deployment.Runtime, binding.Service, selected, deployment.Artifact.ExecutableFiles)
+	}
+	if err == nil {
 		err = driver.waitRuntimeHealth(ctx, profile.SSH, deployment.Health, binding.HealthBaseURL)
 	}
 	if err != nil {
@@ -227,7 +230,7 @@ func (driver *VPSReleaseDriver) RollbackTo(ctx context.Context, project ProjectC
 		if recoveryErr != nil {
 			return recoveryErr
 		}
-		return fmt.Errorf("selected rollback failed health verification; previous code was restored")
+		return fmt.Errorf("selected rollback failed health verification or runtime identity check; previous code was restored: %w", err)
 	}
 	if environmentBackup != "" {
 		if err := driver.removeRemote(ctx, profile.SSH, environmentBackup); err != nil {

@@ -127,6 +127,31 @@ func TestValidateRuntimeServiceName(t *testing.T) {
 	}
 }
 
+func TestValidateRuntimeListenerPorts(t *testing.T) {
+	manifest := deploymentTestManifest()
+	manifest.OPS.Deployment.Runtime.Kind = "systemd"
+	manifest.OPS.Deployment.Runtime.ListenerPorts = []int{9639, 9090}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate() with listener ports error = %v", err)
+	}
+
+	manifest.OPS.Deployment.Runtime.ListenerPorts = []int{0}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "between 1 and 65535") {
+		t.Fatalf("Validate() with port zero error = %v, want port-range rejection", err)
+	}
+
+	manifest.OPS.Deployment.Runtime.ListenerPorts = []int{9639, 9639}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "duplicate port 9639") {
+		t.Fatalf("Validate() with duplicate listener port error = %v, want duplicate rejection", err)
+	}
+
+	manifest.OPS.Deployment.Runtime.Kind = "static"
+	manifest.OPS.Deployment.Runtime.ListenerPorts = []int{9639}
+	if err := Validate(manifest); err == nil || !strings.Contains(err.Error(), "requires runtime.kind: systemd") {
+		t.Fatalf("Validate() with static listener port error = %v, want runtime-kind rejection", err)
+	}
+}
+
 func TestValidateDeploymentExecutableArtifactPaths(t *testing.T) {
 	manifest := deploymentTestManifest()
 	manifest.OPS.Deployment.Runtime.PublicDirectory = "../public"
@@ -1177,12 +1202,79 @@ func TestUserSystemdScopeUsesSSHAccountManager(t *testing.T) {
 	if err := driver.restartRuntime(context.Background(), sshConfig, RuntimeSpec{Kind: "systemd", SystemdScope: "user"}, "app.service"); err != nil {
 		t.Fatalf("restartRuntime() error = %v", err)
 	}
+	if err := driver.restartRuntime(context.Background(), sshConfig, RuntimeSpec{Kind: "systemd", SystemdScope: "user", ServiceName: "declared.service"}, "stale-binding.service"); err != nil {
+		t.Fatalf("restartRuntime() with manifest service name error = %v", err)
+	}
 	log, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(log), "--user show --property=LoadState") || !strings.Contains(string(log), "--user restart -- app.service") || strings.Contains(string(log), "sudo") {
+	if !strings.Contains(string(log), "--user show --property=LoadState") || !strings.Contains(string(log), "--user restart -- app.service") || !strings.Contains(string(log), "--user restart -- declared.service") || strings.Contains(string(log), "--user restart -- stale-binding.service") || strings.Contains(string(log), "sudo") {
 		t.Fatalf("systemctl calls = %q, want user manager preflight and restart without sudo", log)
+	}
+}
+
+func TestVerifyRuntimeIdentityChecksActivatedExecutableAndListenerOwnership(t *testing.T) {
+	workDir := t.TempDir()
+	sshPath := filepath.Join(workDir, "ssh")
+	if err := os.WriteFile(sshPath, []byte("#!/bin/sh\nlast=\nfor arg do last=$arg; done\nexec /bin/sh -c \"$last\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(workDir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]string{
+		"systemctl": "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\ncase \"$*\" in *--property=ActiveState*) printf '%s' \"${FAKE_ACTIVE_STATE:-active}\" ;; *--property=MainPID*) printf '%s' \"${FAKE_MAIN_PID:-4242}\" ;; *) exit 2 ;; esac\n",
+		"readlink":  "#!/bin/sh\nlast=\nfor arg do last=$arg; done\ncase \"$last\" in /proc/*/exe) printf '%s\\n' \"$FAKE_RUNNING_EXE\" ;; *) printf '%s\\n' \"$last\" ;; esac\n",
+		"ss":        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SS_LOG\"\nprintf 'LISTEN 0 128 127.0.0.1:9639 0.0.0.0:* users:((\\\"app\\\",pid=%s,fd=3))\\n' \"$FAKE_LISTENER_PID\"\n",
+	}
+	for name, contents := range tools {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ssLog := filepath.Join(workDir, "ss.log")
+	t.Setenv("SS_LOG", ssLog)
+	systemctlLog := filepath.Join(workDir, "systemctl.log")
+	t.Setenv("SYSTEMCTL_LOG", systemctlLog)
+	t.Setenv("FAKE_MAIN_PID", "4242")
+	t.Setenv("FAKE_RUNNING_EXE", "/srv/ksef/releases/v0.1.136/bin/invoicerx")
+	t.Setenv("FAKE_LISTENER_PID", "4242")
+
+	driver := &VPSReleaseDriver{SSHPath: sshPath, HealthAttempts: 1}
+	sshConfig := VPSSSHConfig{Host: "vps.example.invalid", User: "site-user", Port: 22}
+	runtimeSpec := RuntimeSpec{Kind: "systemd", SystemdScope: "user", ServiceName: "ksef-nexss.service", ListenerPorts: []int{9639, 9090}}
+	if err := driver.verifyRuntimeIdentity(context.Background(), sshConfig, runtimeSpec, "stale-ksef.service", "/srv/ksef/releases/v0.1.136", []string{"bin/invoicerx"}); err != nil {
+		t.Fatalf("verifyRuntimeIdentity() for the activated process error = %v", err)
+	}
+	systemctlCalls, err := os.ReadFile(systemctlLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(systemctlCalls), "ksef-nexss.service") || strings.Contains(string(systemctlCalls), "stale-ksef.service") {
+		t.Fatalf("systemctl identity checks = %q, want manifest unit and no stale binding", systemctlCalls)
+	}
+	ssCalls, err := os.ReadFile(ssLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ssCalls), "sport = :9639") || !strings.Contains(string(ssCalls), "sport = :9090") {
+		t.Fatalf("listener checks = %q, want both KSeF TCP ports", ssCalls)
+	}
+
+	t.Setenv("FAKE_RUNNING_EXE", "/srv/ksef/releases/v0.1.114/bin/invoicerx")
+	err = driver.verifyRuntimeIdentity(context.Background(), sshConfig, runtimeSpec, "stale-ksef.service", "/srv/ksef/releases/v0.1.136", []string{"bin/invoicerx"})
+	if err == nil || !strings.Contains(err.Error(), "did not serve the activated release") || !strings.Contains(err.Error(), "/srv/ksef/releases/v0.1.136/bin/invoicerx") {
+		t.Fatalf("verifyRuntimeIdentity() with old executable error = %v, want activation identity failure", err)
+	}
+
+	t.Setenv("FAKE_RUNNING_EXE", "/srv/ksef/releases/v0.1.136/bin/invoicerx")
+	t.Setenv("FAKE_LISTENER_PID", "9999")
+	err = driver.verifyRuntimeIdentity(context.Background(), sshConfig, runtimeSpec, "stale-ksef.service", "/srv/ksef/releases/v0.1.136", []string{"bin/invoicerx"})
+	if err == nil || !strings.Contains(err.Error(), "did not serve the activated release") || !strings.Contains(err.Error(), "ksef-nexss.service") || !strings.Contains(err.Error(), "listener port 9639") || !strings.Contains(err.Error(), "MainPID 4242") {
+		t.Fatalf("verifyRuntimeIdentity() with foreign listener error = %v, want activation identity failure", err)
 	}
 }
 

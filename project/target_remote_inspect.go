@@ -261,9 +261,10 @@ func isSafeFolderEntryName(name string) bool {
 
 func (inspector sshTargetRemoteInspector) CheckBinding(ctx context.Context, sshConfig VPSSSHConfig, binding VPSProjectTarget, runtime RuntimeSpec) targetRemoteCheckReport {
 	checks := plannedBindingPathChecks(binding)
+	service := effectiveRuntimeServiceName(runtime, binding.Service)
 	report := targetRemoteCheckReport{
 		PathChecks:  checks,
-		ServiceName: binding.Service,
+		ServiceName: service,
 	}
 	if err := sshConfig.Validate(); err != nil {
 		report.Err = err
@@ -276,8 +277,8 @@ func (inspector sshTargetRemoteInspector) CheckBinding(ctx context.Context, sshC
 	for index, check := range checks {
 		env[fmt.Sprintf("NEXSS_OPS_CHECK_PATH_%d", index)] = check.Path
 	}
-	if runtime.Kind == "systemd" && binding.Service != "" {
-		env["NEXSS_OPS_CHECK_SERVICE"] = binding.Service
+	if runtime.Kind == "systemd" && service != "" {
+		env["NEXSS_OPS_CHECK_SERVICE"] = service
 		if runtime.SystemdScope != "" {
 			env["NEXSS_OPS_CHECK_SYSTEMD_SCOPE"] = runtime.SystemdScope
 		}
@@ -288,7 +289,7 @@ func (inspector sshTargetRemoteInspector) CheckBinding(ctx context.Context, sshC
 		annotateLocalPathMismatches(sshConfig, &report)
 		return report
 	}
-	parsed := parseRemoteCheckReport(output, checks, binding.Service)
+	parsed := parseRemoteCheckReport(output, checks, service)
 	annotateLocalPathMismatches(sshConfig, &parsed)
 	return parsed
 }
