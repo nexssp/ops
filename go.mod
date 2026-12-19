@@ -3,15 +3,15 @@ module github.com/nexssp/ops
 go 1.27.5
 
 require (
-	github.com/dlclark/regexp2/v2 v2.14.0
-	github.com/nats-io/nats-server/v2 v2.15.3
-	github.com/nexssp/flow v0.126.1
+	github.com/dlclark/regexp2/v2 v2.15.0
+	github.com/nats-io/nats-server/v2 v2.15.4
+	github.com/nexssp/flow v0.128.0
 	github.com/nexssp/kernel v1.1.1
-	github.com/nexssp/observability v0.13.3
-	github.com/nexssp/srcpack v0.13.1
-	github.com/nexssp/transport v0.26.0
-	github.com/zalando/go-keyring v0.2.8
-	golang.org/x/crypto v0.61.0
+	github.com/nexssp/observability v0.14.1
+	github.com/nexssp/srcpack v0.13.2
+	github.com/nexssp/transport v0.27.0
+	github.com/zalando/go-keyring v0.2.9
+	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
@@ -25,17 +25,17 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/expr-lang/expr v1.18.2 // indirect
-	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
+	github.com/gabriel-vasile/mimetype v1.4.17 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
 	github.com/go-playground/validator/v10 v10.30.6 // indirect
-	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	github.com/godbus/dbus/v5 v5.2.4 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
@@ -43,7 +43,7 @@ require (
 	github.com/nats-io/jwt/v2 v2.9.1 // indirect
 	github.com/nats-io/nkeys v0.5.1 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
-	github.com/nexssp/validation v0.7.0 // indirect
+	github.com/nexssp/validation v0.7.2 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
@@ -65,8 +65,8 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
 	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
