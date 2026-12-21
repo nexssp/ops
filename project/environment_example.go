@@ -11,6 +11,7 @@ type environmentExampleEntry struct {
 	name     string
 	value    string
 	note     string
+	example  string
 	enum     []string
 	required bool
 }
@@ -63,7 +64,7 @@ func RenderEnvironmentExample(manifest Manifest) ([]byte, error) {
 		if !exists {
 			return nil, fmt.Errorf("runtime environment binding %q references an unknown setup setting", binding.Name)
 		}
-		entry := environmentExampleEntry{name: binding.Name, enum: setting.Enum}
+		entry := environmentExampleEntry{name: binding.Name, enum: setting.Enum, example: setting.Example}
 		switch {
 		case setting.DefaultTemplate != "":
 			entry.note = "Target-specific default is resolved by OPS for the selected profile."
@@ -95,6 +96,9 @@ func RenderEnvironmentExample(manifest Manifest) ([]byte, error) {
 		for _, entry := range entries {
 			if entry.note != "" {
 				fmt.Fprintf(&output, "# %s\n", entry.note)
+			}
+			if entry.example != "" && entry.value == "" && entry.note == "" {
+				fmt.Fprintf(&output, "# Example placeholder (replace placeholders; not active): %s\n", entry.example)
 			}
 			line, err := environmentFile(map[string]string{entry.name: entry.value})
 			if err != nil {

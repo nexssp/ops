@@ -225,3 +225,25 @@ func assertEnvironmentExampleOrder(t *testing.T, text string, names []string) {
 		previous = position
 	}
 }
+
+func TestEnvironmentExampleShowsPlaceholderCommentWithoutSettingSecretDefault(t *testing.T) {
+	manifest := deploymentTestManifest()
+	const example = "postgres://postgres_user:password@localhost:5432/postgres_db?sslmode=disable"
+	manifest.OPS.Setup.Settings[0].Example = example
+
+	output, err := RenderEnvironmentExample(manifest)
+	if err != nil {
+		t.Fatalf("RenderEnvironmentExample() error = %v", err)
+	}
+	text := string(output)
+	wantComment := "# Example placeholder (replace placeholders; not active): " + example
+	if !strings.Contains(text, wantComment) {
+		t.Fatalf("environment example is missing the documented placeholder comment %q:\n%s", wantComment, text)
+	}
+	if !strings.Contains(text, "DATABASE_URL=\"\" # required") {
+		t.Fatalf("example placeholder must not become an active secret value:\n%s", text)
+	}
+	if strings.Contains(text, "DATABASE_URL=\"postgres://") {
+		t.Fatalf("environment example contains an active database URL:\n%s", text)
+	}
+}

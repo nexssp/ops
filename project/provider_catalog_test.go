@@ -145,6 +145,9 @@ func TestNormalizeCategoryProviderCatalog(t *testing.T) {
 	if settings["SMTP_USER"].Description == "" || settings["SMTP_PASS"].Description == "" {
 		t.Fatal("SMTP field pairing guidance was not expanded from catalog conditional notes")
 	}
+	if got, want := settings["DATABASE_URL"].Example, "postgres://postgres_user:password@localhost:5432/postgres_db?sslmode=disable"; got != want {
+		t.Errorf("PostgreSQL example placeholder = %q, want %q", got, want)
+	}
 	if settings["OPENAI_COMPATIBLE_1_API_KEY"].Provider != "openai_compatible_1" || settings["OPENAI_COMPATIBLE_2_API_KEY"].Provider != "openai_compatible_2" {
 		t.Fatal("OpenAI-compatible endpoint fields do not reference distinct provider instances")
 	}

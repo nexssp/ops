@@ -11,6 +11,7 @@ providers:
         type: string
         required: true
         secret: true
+        example: "postgres://postgres_user:password@localhost:5432/postgres_db?sslmode=disable"
         conditional_notes: Use a connection string for the application's database; OPS does not provision the database automatically.
       - name: DB_MAX_CONNS
         type: integer

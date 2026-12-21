@@ -453,6 +453,9 @@ func handleProjectProviders(args []string) error {
 			if field.ConditionalNotes != "" {
 				fmt.Printf("    Notes: %s\n", field.ConditionalNotes)
 			}
+			if field.Example != "" {
+				fmt.Printf("    Example placeholder (not active): %s\n", field.Example)
+			}
 		}
 		return nil
 	}

@@ -36,6 +36,7 @@ type catalogProviderDefinition struct {
 type catalogSettingDefinition struct {
 	Name             string      `yaml:"name"`
 	ConditionalNotes string      `yaml:"conditional_notes,omitempty"`
+	Example          string      `yaml:"example,omitempty"`
 	Type             SettingType `yaml:"type"`
 	Required         bool        `yaml:"required,omitempty"`
 	Default          string      `yaml:"default,omitempty"`
@@ -63,6 +64,7 @@ type ProviderCatalogField struct {
 	Default          string
 	Secret           bool
 	ConditionalNotes string
+	Example          string
 }
 
 // UnmarshalYAML accepts a legacy scalar provider ID or a provider/prefix mapping.
@@ -190,6 +192,7 @@ func exportedProviderCatalogEntry(id string, definition catalogProviderDefinitio
 			Default:          field.Default,
 			Secret:           field.Secret,
 			ConditionalNotes: field.ConditionalNotes,
+			Example:          field.Example,
 		})
 	}
 	return entry
@@ -251,6 +254,9 @@ func validateCatalogFields(providerID string, definitions []catalogSettingDefini
 		}
 		if len(definition.ConditionalNotes) > 4096 || hasControlCharacters(definition.ConditionalNotes) {
 			return fmt.Errorf("OPS provider catalog provider %q field %q has invalid conditional notes", providerID, name)
+		}
+		if len(definition.Example) > 4096 || hasControlCharacters(definition.Example) {
+			return fmt.Errorf("OPS provider catalog provider %q field %q has an invalid example placeholder", providerID, name)
 		}
 		if definition.Secret && definition.Default != "" {
 			return fmt.Errorf("OPS provider catalog provider %q secret field %q must not have a default", providerID, name)
@@ -384,6 +390,7 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 					Required:    field.Required,
 					Default:     field.Default,
 					Secret:      field.Secret,
+					Example:     field.Example,
 					Provider:    providerID,
 				}
 				if defaultValue, exists := setup.Defaults[setting.ID]; exists {
@@ -398,6 +405,11 @@ func normalizeBuiltinProviders(manifest Manifest) (Manifest, error) {
 				if index, exists := settingIndexes[setting.ID]; exists {
 					if !sameSetting(setup.Settings[index], setting) {
 						return Manifest{}, fmt.Errorf("provider %q conflicts with project setting %q", providerID, setting.ID)
+					}
+					// The provider owns the non-secret example placeholder. Preserve an
+					// explicit project example, otherwise fill it from the catalog.
+					if setup.Settings[index].Example == "" {
+						setup.Settings[index].Example = setting.Example
 					}
 				} else {
 					settingIndexes[setting.ID] = len(setup.Settings)

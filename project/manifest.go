@@ -109,6 +109,7 @@ type Setting struct {
 	ID              string            `yaml:"id" json:"id"`
 	Label           string            `yaml:"label,omitempty" json:"label,omitempty"`
 	Description     string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Example         string            `yaml:"example,omitempty" json:"example,omitempty"`
 	Format          string            `yaml:"format,omitempty" json:"format,omitempty"`
 	Pattern         string            `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 	Type            SettingType       `yaml:"type" json:"type"`
@@ -614,6 +615,9 @@ func Validate(manifest Manifest) error {
 		}
 		if len(setting.Description) > 4096 || hasControlCharacters(setting.Description) {
 			return fmt.Errorf("setting %q description must be at most 4096 characters and contain no control characters", setting.ID)
+		}
+		if len(setting.Example) > 4096 || hasControlCharacters(setting.Example) {
+			return fmt.Errorf("setting %q example must be at most 4096 characters and contain no control characters", setting.ID)
 		}
 		if (setting.Format == "") != (setting.Pattern == "") {
 			return fmt.Errorf("setting %q must declare both format and pattern, or neither", setting.ID)

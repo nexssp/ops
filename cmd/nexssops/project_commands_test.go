@@ -436,6 +436,13 @@ func TestProviderCatalogCLIListAndInfoUseEmbeddedCatalog(t *testing.T) {
 	if !strings.Contains(infoOutput, "ai/openai-compatible") || !strings.Contains(infoOutput, "OPENAI_COMPATIBLE_BASE_URL") || !strings.Contains(infoOutput, "not claim the project implements") {
 		t.Fatalf("providers info output does not expose catalog fields and scope: %s", infoOutput)
 	}
+
+	postgresOutput := captureProviderCommandOutput(t, func() error {
+		return handleProjectProviders([]string{"info", "database/postgresql"})
+	})
+	if !strings.Contains(postgresOutput, "postgres://postgres_user:password@localhost:5432/postgres_db?sslmode=disable") {
+		t.Fatalf("PostgreSQL provider info does not expose its example placeholder: %s", postgresOutput)
+	}
 }
 
 func TestProjectCommandsUseWorkspaceSelectorAndExplicitProjectWins(t *testing.T) {
