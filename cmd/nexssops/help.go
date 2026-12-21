@@ -150,6 +150,7 @@ func cliHelpCommandGroups() []helpCommandGroup {
 			{usage: "studio [file.nflow]", description: "Open a local Svelte Studio for a Flow file.", color: "35"},
 			{usage: "ui:studio [--force]", description: "Emit the app-embedded Studio SPA route.", color: "96"},
 			{usage: "help", description: "Show this command guide.", color: "37"},
+			{usage: "version|--version", description: "Show the installed NexssOps version.", color: "90"},
 		}},
 	}
 }

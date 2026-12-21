@@ -136,6 +136,8 @@ func main() {
 		}
 	case "help", "--help", "-h":
 		printHelp()
+	case "version", "--version":
+		printVersion(os.Stdout)
 	default:
 		fmt.Fprintf(os.Stderr, "❌ Unknown command %q\n", cmd)
 		fmt.Fprintf(os.Stderr, "💡 Run 'nexssops help' to see the available commands.\n")

@@ -37,6 +37,8 @@ Raw `go build` and module-proxy `go install ...@version` do not run the frontend
 
 Run `nexssops help` for the full syntax and options. The main commands are:
 
+Check the installed version with `nexssops version` or `nexssops --version`.
+
 ```sh
 # Inspect Go sources and report actions, routes, structs, and diagnostics
 nexssops analyze --scan ./path/to/go/module
