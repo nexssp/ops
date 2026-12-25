@@ -5,7 +5,12 @@ import (
 	"os"
 
 	flowcli "github.com/nexssp/flow/cli"
+	"github.com/nexssp/flow/native"
 )
+
+func init() {
+	flowcli.SetNativeFactories(native.Bundles, native.SelftestBundlesFrom)
+}
 
 func handleFlowRun(args []string) {
 	if len(args) == 0 {
