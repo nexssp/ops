@@ -9,6 +9,8 @@
   GeneratedAt string `json:"generated_at"`
 }
 
-@pipeline demo_nflow_echo :route="POST /api/demo/nflow-echo" :request-schema=DemoFlowRequest :response-schema=DemoFlowResponse
-  { message: .message, repeat: .repeat } -> demo.echo
+@pipeline demo_nflow_echo(request: DemoFlowRequest): DemoFlowResponse
+  :route="POST /api/demo/nflow-echo"
+  { message: .message, repeat: .repeat }
+    -> demo.echo
 @end

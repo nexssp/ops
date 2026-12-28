@@ -45,10 +45,10 @@ func List() action.AnyAction {
 @schema PublicListResponse {
   Items []PublicDetail `+"`json:\"items\" validate:\"required,dive\"`"+`
 }
-@pipeline catalog_create :route="POST /api/catalog" :request-schema=PublicCreateRequest :response-schema=PublicCreateResponse
+@pipeline catalog_create(request: PublicCreateRequest): PublicCreateResponse :route="POST /api/catalog"
   { name: .name, detail: .detail } -> catalog.create
 @end
-@pipeline catalog_list :route="GET /api/catalog" :response-schema=PublicListResponse
+@pipeline catalog_list(): PublicListResponse :route="GET /api/catalog"
   {} -> catalog.list
 @end
 `)
@@ -137,7 +137,7 @@ func TestNFlowBoundarySchemaRejectsUntypedPublicField(t *testing.T) {
 	writeFlow(t, root, "routes.nflow", `@schema BadPublicResponse {
   Payload any `+"`json:\"payload\"`"+`
 }
-@pipeline bad :route="GET /api/bad" :response-schema=BadPublicResponse
+@pipeline bad(): BadPublicResponse :route="GET /api/bad"
   runtime.noop
 @end
 `)
@@ -167,7 +167,7 @@ func TestNFlowSchemaRequiredMarkerDrivesGeneratedTypeScriptAndZod(t *testing.T) 
 @schema ResponseRequiredness {
 	Explicit! bool `+"`json:\"explicit,omitempty\"`"+`
 }
-@pipeline requiredness :route="POST /api/requiredness" :request-schema=RequestRequiredness :response-schema=ResponseRequiredness
+@pipeline requiredness(request: RequestRequiredness): ResponseRequiredness :route="POST /api/requiredness"
 	runtime.noop
 @end
 `)
@@ -226,10 +226,10 @@ func TestNFlowRequiredGETAndDELETEQueryArgumentsStayRequiredInGeneratedSDK(t *te
 	Reason! string `+"`json:\"reason\"`"+`
 	Limit int `+"`json:\"limit\"`"+`
 }
-@pipeline widgets_list :route="GET /api/widgets" :request-schema=WidgetListQuery :response-schema=string
+@pipeline widgets_list(request: WidgetListQuery): string :route="GET /api/widgets"
 	runtime.noop
 @end
-@pipeline widgets_delete :route="DELETE /api/widgets" :request-schema=WidgetDeleteQuery :response-schema=string
+@pipeline widgets_delete(request: WidgetDeleteQuery): string :route="DELETE /api/widgets"
 	runtime.noop
 @end
 `)
@@ -342,7 +342,7 @@ func TestNFlowPointerCollectionElementsRemainNullableInTypesAndSchemas(t *testin
 @schema Response {
 	OK! bool `+"`json:\"ok\"`"+`
 }
-@pipeline pointer_collections :route="POST /api/pointer-collections" :request-schema=Request :response-schema=Response
+@pipeline pointer_collections(request: Request): Response :route="POST /api/pointer-collections"
 	runtime.noop
 @end
 `)

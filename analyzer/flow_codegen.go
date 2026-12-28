@@ -246,7 +246,7 @@ func validateFlowPublicAPI(report *Report) []Diagnostic {
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
 			Rule:     "sdk/public-contract",
-			Message:  action.Name + ": has no response-schema; add an explicit NFlow response schema",
+			Message:  action.Name + ": has no response type; declare the response in the @pipeline signature",
 		})
 	}
 	return diagnostics

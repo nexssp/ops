@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/dlclark/regexp2/v2 v2.16.2
 	github.com/nats-io/nats-server/v2 v2.15.4
-	github.com/nexssp/flow v0.133.0
+	github.com/nexssp/flow v0.139.4
 	github.com/nexssp/kernel v1.1.2
 	github.com/nexssp/observability v0.14.2
 	github.com/nexssp/srcpack v0.13.2

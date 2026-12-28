@@ -7,4 +7,6 @@
 @assert: result.automation.external_changes_made == false
 @assert: result.response.page_on_call == (result.assessment.priority == "SEV-1" || result.assessment.priority == "SEV-2")
 
-normalize.pipeline.incident -> triage.pipeline.assess -> triage.pipeline.prepare_response
+normalize.pipeline.incident
+  -> triage.pipeline.assess
+  -> triage.pipeline.prepare_response

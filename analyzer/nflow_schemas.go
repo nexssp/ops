@@ -280,48 +280,16 @@ func sameSchemaDefinition(a, b StructDefinition) bool {
 	return true
 }
 
-func (a *flowAnalyzer) applyFlowPipelineSchemas(contract *ActionContract, modifiers []string, signature compiler.PipelineSignature, hasSignature bool, file string, line int) {
-	var requestName, responseName string
-	requestDeclared, responseDeclared := false, false
-	requestStrict, responseStrict := false, false
-	for _, raw := range modifiers {
-		key, value, hasValue := strings.Cut(strings.TrimSpace(raw), "=")
-		if !hasValue {
-			continue
-		}
-		key = strings.TrimSpace(compiler.ModifierName(key))
-		name := strings.TrimSpace(flowModifierValue(value))
-		strict := strings.HasPrefix(name, "!")
-		name = flowSchemaTypeExpression(name)
-		switch key {
-		case "request-schema", "in-schema":
-			requestDeclared, requestName, requestStrict = true, name, strict
-		case "response-schema", "out-schema":
-			responseDeclared, responseName, responseStrict = true, name, strict
-		}
-	}
-
-	if hasSignature {
-		signatureRequest, signatureHasRequest := flowPipelineSelectionType(signature.Input)
-		signatureResponse, signatureHasResponse := flowPipelineSelectionType(signature.Output)
-		if requestDeclared && (!signatureHasRequest || flowSchemaTypeExpression(requestName) != signatureRequest || requestStrict != signature.Input.Strict) {
-			a.addFlowPipelineSignatureConflict(file, line, contract.Name, "request", flowPipelineSelectionExpression(signature.Input), flowSchemaModifierExpression(requestName, requestStrict))
-		}
-		if responseDeclared && (!signatureHasResponse || flowSchemaTypeExpression(responseName) != signatureResponse || responseStrict != signature.Output.Strict) {
-			a.addFlowPipelineSignatureConflict(file, line, contract.Name, "response", flowPipelineSelectionExpression(signature.Output), flowSchemaModifierExpression(responseName, responseStrict))
-		}
-		requestName, requestDeclared = signatureRequest, signatureHasRequest
-		responseName, responseDeclared = signatureResponse, signatureHasResponse
-	} else if !requestDeclared && !responseDeclared {
+func (a *flowAnalyzer) applyFlowPipelineSchemas(contract *ActionContract, signature compiler.PipelineSignature, hasSignature bool, file string, line int) {
+	if !hasSignature {
 		return
 	}
+	requestName, requestDeclared := flowPipelineSelectionType(signature.Input)
+	responseName, responseDeclared := flowPipelineSelectionType(signature.Output)
 
 	contract.FlowSchemaDriven = true
-	contract.TypeSource = "nflow-schema"
-	if hasSignature {
-		contract.TypeSource = "nflow-signature"
-	}
-	// Clearing both sides first is deliberate: an absent schema modifier is
+	contract.TypeSource = "nflow-signature"
+	// Clearing both sides first is deliberate: an absent signature side is
 	// not permission to infer a request or response DTO from a Go action.
 	contract.ReqTypeName, contract.ReqType = "", TypeRef{}
 	contract.ResTypeName, contract.ResType = "", TypeRef{}
@@ -364,46 +332,6 @@ func flowPipelineSelectionType(selection compiler.PipelineSchemaSelection) (stri
 	}
 	// Strict controls runtime schema validation; it does not change the public JSON type.
 	return name, true
-}
-
-func flowSchemaTypeExpression(name string) string {
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "!"))
-}
-
-func flowPipelineSelectionExpression(selection compiler.PipelineSchemaSelection) string {
-	if selection.Name == "" {
-		return ""
-	}
-	var expression strings.Builder
-	if selection.Strict {
-		expression.WriteByte('!')
-	}
-	if selection.Array {
-		expression.WriteString("[]")
-	}
-	expression.WriteString(selection.Name)
-	return expression.String()
-}
-
-func flowSchemaModifierExpression(name string, strict bool) string {
-	if strict {
-		return "!" + name
-	}
-	return name
-}
-
-func (a *flowAnalyzer) addFlowPipelineSignatureConflict(file string, line int, action, side, signatureType, modifierType string) {
-	if signatureType == "" {
-		signatureType = "no " + side + " type"
-	}
-	a.diagnostics = append(a.diagnostics, Diagnostic{
-		Severity: SeverityError,
-		Rule:     "nflow/signature-schema-conflict",
-		Action:   action,
-		File:     file,
-		Line:     line,
-		Message:  fmt.Sprintf("NFlow route %s declares %s type %q in its @pipeline signature but %q in a schema modifier", action, side, signatureType, modifierType),
-	})
 }
 
 func (a *flowAnalyzer) findFlowSchema(name string) (string, StructDefinition, error) {

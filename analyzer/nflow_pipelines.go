@@ -82,7 +82,7 @@ func (a *flowAnalyzer) scanPreparedNFlowPipelines(prepared *compiler.PreparedSou
 			continue
 		}
 		signature, hasSignature := signatures[canonicalName]
-		a.applyFlowPipelineSchemas(contract, pipeline.modifiers, signature, hasSignature, file, pipeline.line)
+		a.applyFlowPipelineSchemas(contract, signature, hasSignature, file, pipeline.line)
 		a.mergePipelineContract(*contract, exposedName, file)
 	}
 	for _, imported := range prepared.SourceIndex().Imports {

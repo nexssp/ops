@@ -12,10 +12,10 @@ func TestNFlowTopLevelArrayResponseSchemasGenerateTypedAPI(t *testing.T) {
 	writeFlow(t, root, "routes.nflow", `@schema Widget {
   Name string `+"`json:\"name\" validate:\"required\"`"+`
 }
-@pipeline strings_list :route="GET /api/strings" :response-schema=[]string
+@pipeline strings_list(): []string :route="GET /api/strings"
   runtime.noop
 @end
-@pipeline widgets_list :route="GET /api/widgets" :response-schema=[]Widget
+@pipeline widgets_list(): []Widget :route="GET /api/widgets"
   runtime.noop
 @end
 `)
