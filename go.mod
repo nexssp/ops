@@ -3,13 +3,13 @@ module github.com/nexssp/ops
 go 1.27.5
 
 require (
-	github.com/dlclark/regexp2/v2 v2.16.2
+	github.com/dlclark/regexp2/v2 v2.19.0
 	github.com/nats-io/nats-server/v2 v2.15.4
-	github.com/nexssp/flow v0.139.4
+	github.com/nexssp/flow v0.140.0
 	github.com/nexssp/kernel v1.1.2
-	github.com/nexssp/observability v0.14.2
+	github.com/nexssp/observability v0.14.4
 	github.com/nexssp/srcpack v0.13.2
-	github.com/nexssp/transport v0.38.1
+	github.com/nexssp/transport v0.39.0
 	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
@@ -21,7 +21,7 @@ require (
 require (
 	github.com/antithesishq/antithesis-sdk-go v0.9.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/cenkalti/backoff/v7 v7.1.1 // indirect
+	github.com/cenkalti/backoff/v7 v7.1.5 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/expr-lang/expr v1.18.2 // indirect
